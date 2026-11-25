@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import {BillingButton} from '../views/Billing'
 import { Button } from './Button'
 import { IconSpark, IconBook } from './icons'
@@ -21,6 +22,13 @@ export interface TopBarProps {
 export function TopBar({
   title, subtitle, onOpenExternal, onNavigate, llm, user, onLogout, showBalance, loggingOut,
 }: TopBarProps) {
+  const accountMenu = useRef<HTMLDetailsElement>(null)
+  useEffect(() => {
+    const close = (e: PointerEvent) => { if (accountMenu.current && !accountMenu.current.contains(e.target as Node)) accountMenu.current.open = false }
+    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape' && accountMenu.current?.open) { accountMenu.current.open = false; accountMenu.current.querySelector('summary')?.focus() } }
+    document.addEventListener('pointerdown', close); document.addEventListener('keydown', escape)
+    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', escape) }
+  }, [])
   const balanceText = llm
     ? (llm.balance.hidden
       ? '—'
@@ -62,7 +70,7 @@ export function TopBar({
         </Button>
 
         <BillingButton key={user.id}/>
-        <div className="wb-topbar__user">
+        <details ref={accountMenu} className="wb-topbar__account"><summary aria-label="账号菜单"><span className="wb-topbar__avatar" aria-hidden>{user.displayName.slice(0,1)}</span><span>{user.displayName}</span><span aria-hidden>⌄</span></summary><div className="wb-topbar__user">
           <div className="wb-topbar__avatar" aria-hidden>
             {user.displayName.slice(0, 1)}
           </div>
@@ -73,7 +81,7 @@ export function TopBar({
             </div>
           </div>
           <button type="button" className="wb-topbar__logout" disabled={loggingOut} onClick={onLogout}>{loggingOut?'正在退出…':'退出'}</button>
-        </div>
+        </div></details>
       </div>
     </header>
   )

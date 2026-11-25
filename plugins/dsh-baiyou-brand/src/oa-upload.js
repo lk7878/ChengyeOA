@@ -50,7 +50,7 @@ export function bindOaUpload(ctx,inputActions,browser=window,anchor) {
    try{const data=await request(`/api/tasks/${taskId}/materials`);if(!dialog)return;updateBadge(data);materials.replaceChildren();
     for(const item of data.items||[]){
      const row=doc.createElement('div'),name=doc.createElement('strong'),info=doc.createElement('span'),retry=doc.createElement('button'),remove=doc.createElement('button')
-     name.textContent=item.name+' · v'+item.version;const labels={SAVED:'已保存',QUEUED:'等待解析',PARSING:'正在解析',READY:'可读取',FAILED:'解析失败',INTERRUPTED:'解析中断'}
+     row.dataset.state=item.status;name.textContent=item.name+' · v'+item.version;const labels={SAVED:'已保存',QUEUED:'等待解析',PARSING:'正在解析',READY:'可读取',FAILED:'解析失败',INTERRUPTED:'解析中断'}
      info.textContent=(labels[item.status]||item.status)+` · ${item.done||0}/${item.total||0} 页`+(item.startedAt?' · 已用 '+Math.max(0,Math.round((Date.parse(item.completedAt||new Date().toISOString())-Date.parse(item.startedAt))/1000))+' 秒':'')+(item.error?' · '+item.error:'')
      retry.textContent='重试失败页';retry.hidden=!['FAILED','INTERRUPTED'].includes(item.status);retry.onclick=async()=>{retry.disabled=true;try{await request(`/api/tasks/${taskId}/materials/retry`,{fileId:item.fileId,version:item.version});await refresh()}catch(e){status.textContent=e.message}finally{retry.disabled=false}}
      remove.textContent='从任务移除';remove.onclick=async()=>{if(!browser.confirm('仅从当前任务移除，OA 原文件保留。正在运行的会话将结束，需重新打开；历史回答不变。继续？'))return;remove.disabled=true;try{const result=await request(`/api/tasks/${taskId}/materials/remove`,{fileId:item.fileId,version:item.version});for(let i=saved.length-1;i>=0;i--)if(saved[i].fileId===item.fileId&&saved[i].version===item.version)saved.splice(i,1);insert.disabled=busy>0||!saved.length;status.textContent=result.message;await refresh()}catch(e){status.textContent=e.message}finally{remove.disabled=false}}
@@ -84,7 +84,7 @@ export function bindOaUpload(ctx,inputActions,browser=window,anchor) {
    }
    picker.value=''
   }
-  dialog.append(title,hint,picker,list,materials,status,insert,close);doc.body.append(dialog);dialog.showModal()
+  const header=doc.createElement('header'),body=doc.createElement('div'),footer=doc.createElement('footer');body.className='oa-upload-body';insert.className='oa-upload-primary';header.append(title,hint);body.append(picker,list,materials,status);footer.append(close,insert);dialog.append(header,body,footer);doc.body.append(dialog);dialog.showModal()
  }
  doc.addEventListener('click',click,true)
  return()=>{disposed=true;browser.clearInterval(timer);browser.clearTimeout(badgeTimer);badge.remove();doc.removeEventListener('click',click,true);dialog?.remove();dialog=null}

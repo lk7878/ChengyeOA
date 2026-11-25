@@ -22,6 +22,7 @@ try{
   if(expired){status=401;data={error:'expired'}}
   else if(p==='/api/me')data={user:{id:account,username:account,displayName:'成员'+account,roles:['case_owner'],status:'active'}}
   else if(p==='/api/my-presets'){if(kbDelay)await new Promise(r=>setTimeout(r,kbDelay));status=kbFailure?503:200;data=kbFailure?{error:'模拟网络失败'}:{defaultKind:'general',items:['general','disability','injury','malpractice','traffic'].map((id,i)=>({id,name:['通用法律','伤残鉴定','伤情鉴定','医疗损害','交通事故'][i],hint:'测试预设',version:1,available:revoked?[]:libraries,recommended:revoked?[]:['law']}))}}
+  else if(p.startsWith('/api/billing/'))data=p==='/api/billing/admin'?{prices:[],connections:[],users:[],grants:{}}:{cost:'0.00',pending:0,canFinance:false}
   else if(p==='/api/directory/users')data={users:[]}
   else if(p==='/api/cases')data={cases:[]}
   else if(p==='/api/oa/cases')data=revoked?[]:[{id:'c1',caseNo:'CASE1',title:'关联案件',status:'PROCESSING'},{id:'c2',caseNo:'CASE2',title:'另一案件',status:'PROCESSING'}]
@@ -37,7 +38,8 @@ try{
   await route.fulfill({status,json:data})
  })
  const title=page.getByLabel('任务名称'),sidebar=page.getByRole('navigation',{name:'主要栏目'}),law=page.getByLabel('法律法规库',{exact:true})
- const task=async()=>{await sidebar.getByRole('button',{name:'AI助手',exact:true}).click();await expect(title).toBeEnabled()}
+ const openCreate=async()=>{if(!await title.isVisible())await page.getByRole('button',{name:'＋ 新建任务',exact:true}).click()}
+ const task=async()=>{await sidebar.getByRole('button',{name:'AI助手',exact:true}).click();await openCreate();await expect(title).toBeEnabled()}
  const knowledge=()=>sidebar.getByRole('button',{name:'知识库',exact:true}).click()
  await page.goto(base+'?caseId=c1');await expect(title).toBeEnabled();await expect(page.getByLabel('关联 OA 案件')).toHaveValue('c1')
  await title.fill('保留草稿');await page.getByLabel('测试材料.docx',{exact:true}).check();await page.getByLabel('测试材料.docx版本').selectOption('1');await law.uncheck()
@@ -45,24 +47,24 @@ try{
  await expect(title).toHaveValue('保留草稿');await expect(page.getByLabel('测试材料.docx版本')).toHaveValue('1');await expect(law).not.toBeChecked();if(process.env.UI_SNAPSHOT_DIR)await page.screenshot({path:path.join(process.env.UI_SNAPSHOT_DIR,'draft.png'),fullPage:true});assertions++
  await page.reload();await expect(title).toBeEnabled();await expect(title).toHaveValue('保留草稿');await expect(law).not.toBeChecked();assertions++
  await page.goBack();await expect(page.getByRole('heading',{name:'知识库概览'})).toBeVisible();await page.goForward();await expect(title).toHaveValue('保留草稿');assertions++
- await expect(sidebar.getByRole('button',{name:'专项能力'})).toHaveCount(0);await page.getByLabel('办案类型').selectOption('injury');await expect(sidebar.getByRole('button',{name:'AI助手'})).toHaveAttribute('aria-current','page');await expect(title).toBeEnabled();await expect(title).toHaveValue('');await title.fill('专项草稿');await task();await expect(title).toHaveValue('保留草稿');assertions++
- failCreate=true;await page.getByRole('button',{name:/创建任务 · 已选/}).click();await expect(page.getByRole('alert')).toContainText('模拟创建失败');await page.reload();await expect(title).toHaveValue('保留草稿');await expect(title).toBeEnabled();assertions++
- account='b';await page.reload();await expect(title).toBeEnabled();await expect(title).toHaveValue('');await title.fill('B 的草稿');account='a';await page.reload();await expect(title).toHaveValue('保留草稿');await expect(title).toBeEnabled();assertions++
- failCreate=false;await page.getByRole('button',{name:/创建任务 · 已选/}).click();await expect(title).toHaveValue('');assert.deepEqual(creates.at(-1).knowledgeBases,[]);assert.deepEqual(creates.at(-1).inputs,[{fileId:'f1',version:1}]);assert.equal(await page.evaluate(()=>sessionStorage.getItem('wb:task-draft:v1:a:general')),null);assertions++
- await title.fill('撤权校验');await page.getByLabel('关联 OA 案件').selectOption('c1');await page.getByLabel('测试材料.docx',{exact:true}).check();await law.check();revoked=true;await page.reload();await expect(title).toBeEnabled();await expect(title).toHaveValue('撤权校验');await expect(page.getByLabel('关联 OA 案件')).toHaveValue('');await expect(page.getByRole('button',{name:'创建任务 · 已选 0 个版本'})).toBeVisible();await expect(page.getByText('草稿中已失效的案件、文件版本或知识库授权已移除，请核对后创建任务。')).toBeVisible();assertions++
+ await expect(sidebar.getByRole('button',{name:'专项能力'})).toHaveCount(0);await page.getByLabel('办案类型').selectOption('injury');await expect(sidebar.getByRole('button',{name:'AI助手'})).toHaveAttribute('aria-current','page');await expect(title).toBeEnabled();await expect(title).toHaveValue('');await openCreate();await title.fill('专项草稿');await task();await expect(title).toHaveValue('保留草稿');assertions++
+ failCreate=true;await page.getByRole('button',{name:'创建任务',exact:true}).click();await expect(page.getByRole('alert')).toContainText('模拟创建失败');await page.reload();await expect(title).toHaveValue('保留草稿');await expect(title).toBeEnabled();assertions++
+ account='b';await page.reload();await expect(title).toBeEnabled();await expect(title).toHaveValue('');await openCreate();await title.fill('B 的草稿');account='a';await page.reload();await expect(title).toHaveValue('保留草稿');await expect(title).toBeEnabled();assertions++
+ failCreate=false;await page.getByRole('button',{name:'创建任务',exact:true}).click();await expect(title).toHaveValue('');assert.deepEqual(creates.at(-1).knowledgeBases,[]);assert.deepEqual(creates.at(-1).inputs,[{fileId:'f1',version:1}]);assert.equal(await page.evaluate(()=>sessionStorage.getItem('wb:task-draft:v1:a:general')),null);assertions++
+ await openCreate();await title.fill('撤权校验');await page.getByLabel('关联 OA 案件').selectOption('c1');await page.getByLabel('测试材料.docx',{exact:true}).check();await law.check();revoked=true;await page.reload();await expect(title).toBeEnabled();await expect(title).toHaveValue('撤权校验');await expect(page.getByLabel('关联 OA 案件')).toHaveValue('');await expect(page.getByRole('button',{name:'创建任务',exact:true})).toBeVisible();await expect(page.getByText('草稿中已失效的案件、文件版本或知识库授权已移除，请核对后创建任务。')).toBeVisible();assertions++
  revoked=false;kbFailure=true;await page.reload();await expect(page.getByRole('button',{name:'重新校验草稿'})).toBeVisible();await expect(title).toHaveCount(0);kbFailure=false;await page.getByRole('button',{name:'重新校验草稿'}).click();await expect(title).toBeEnabled();assertions++
  expired=true;await page.reload();await expect(page.getByText('登录已失效，请通过 OA 重新进入。')).toBeVisible();expired=false;await page.reload();await expect(title).toHaveValue('撤权校验');assertions++
  // Explicit case links override only the case association, retaining the saved task draft.
  await page.goto(base+'?view=cases_general&caseId=c2');await expect(title).toBeEnabled();await expect(title).toHaveValue('撤权校验');await expect(page.getByLabel('关联 OA 案件')).toHaveValue('c2');assertions++
- await page.getByLabel('测试材料.docx',{exact:true}).check();await page.getByLabel('测试材料.docx版本').selectOption('1');versionRemoved=true;await page.reload();await expect(title).toBeEnabled();await expect(page.getByRole('button',{name:'创建任务 · 已选 0 个版本'})).toBeVisible();versionRemoved=false;assertions++
+ await page.getByLabel('测试材料.docx',{exact:true}).check();await page.getByLabel('测试材料.docx版本').selectOption('1');versionRemoved=true;await page.reload();await expect(title).toBeEnabled();await expect(page.getByRole('button',{name:'创建任务',exact:true})).toBeVisible();versionRemoved=false;assertions++
  versionDelay=500;await page.getByLabel('测试材料.docx',{exact:true}).click();await page.getByLabel('测试材料.docx（正在读取版本…）',{exact:true}).click();await page.waitForTimeout(600);await expect(page.getByLabel('测试材料.docx',{exact:true})).not.toBeChecked();versionDelay=0;assertions++
  kbDelay=400;await knowledge();await expect(page.getByText('正在加载知识库…',{exact:true})).toBeVisible();await expect(page.getByText('暂无获授权的知识库，请联系管理员分配阅读权限。')).not.toBeVisible();await expect(page.getByRole('button',{name:/法律法规库.*份已发布/})).toBeVisible();kbDelay=0;assertions++
  await page.getByRole('button',{name:/临床知识库.*份已发布/}).click();await page.getByLabel('按文件名称筛选').fill('临床');await expect(page.getByRole('button',{name:/临床文档/})).toBeVisible();await page.getByRole('button',{name:'下一页',exact:true}).click();await expect(page).toHaveURL(/kbPage=2/);await page.reload();await expect(page.getByLabel('按文件名称筛选')).toHaveValue('临床');await expect(page.getByRole('status').filter({hasText:'第 2 / 5 页'})).toBeVisible();await task();await knowledge();await expect(page.getByLabel('按文件名称筛选')).toHaveValue('临床');await expect(page.getByRole('status').filter({hasText:'第 2 / 5 页'})).toBeVisible();assertions++
  if(process.env.UI_SNAPSHOT_DIR)await page.screenshot({path:path.join(process.env.UI_SNAPSHOT_DIR,'knowledge.png'),fullPage:true});submissionsFailure=true;await page.getByRole('button',{name:'刷新知识库'}).click();assert.equal(requests.some(([,p])=>p==='/api/submissions'),false);await expect(page.getByRole('button',{name:/临床文档/})).toBeVisible();submissionsFailure=false;assertions++
- await page.getByRole('button',{name:/法律法规库.*份已发布/}).click();await page.getByLabel('检索内容').fill('测试');slowSearch=true;await page.getByRole('button',{name:'检索已发布知识'}).click();await page.getByRole('button',{name:/临床知识库.*份已发布/}).click();await page.waitForTimeout(850);await expect(page.getByText('旧库搜索结果')).not.toBeVisible();assertions++
- kbFailure=true;await page.getByRole('button',{name:'刷新知识库'}).click();await expect(page.getByText(/知识库加载失败：模拟网络失败/)).toBeVisible();await expect(page.getByText('暂无获授权的知识库，请联系管理员分配阅读权限。')).not.toBeVisible();kbFailure=false;revoked=true;await page.getByRole('button',{name:'刷新知识库'}).click();await expect(page.getByText('暂无获授权的知识库，请联系管理员分配阅读权限。')).toBeVisible();assertions++
+ await page.getByRole('button',{name:/法律法规库.*份已发布/}).click();await page.getByRole('button',{name:'检索正文',exact:true}).click();await page.getByLabel('检索内容').fill('测试');slowSearch=true;await page.getByRole('button',{name:'检索已发布知识'}).click();await page.getByLabel('目标知识库').selectOption('clinical');await page.waitForTimeout(850);await expect(page.getByText('旧库搜索结果')).not.toBeVisible();assertions++
+ kbFailure=true;await page.getByRole('button',{name:'浏览文件',exact:true}).click();await page.getByRole('button',{name:'刷新知识库'}).click();await expect(page.getByText(/知识库加载失败：模拟网络失败/)).toBeVisible();await expect(page.getByText('暂无获授权的知识库，请联系管理员分配阅读权限。')).not.toBeVisible();kbFailure=false;revoked=true;await page.getByRole('button',{name:'刷新知识库'}).click();await expect(page.getByText('暂无获授权的知识库，请联系管理员分配阅读权限。')).toBeVisible();assertions++
  await page.goto(base+'?view=settings');await expect(page).toHaveURL(/view=dashboard/);await expect(page.getByRole('heading',{name:'概览',exact:true})).toBeVisible();await page.goto(base+'?view=invalid');await expect(page.getByRole('heading',{name:'概览',exact:true})).toBeVisible();assertions++
- await page.getByRole('button',{name:'退出',exact:true}).click();await expect(page.getByRole('link',{name:'通过 OA 登录'})).toBeVisible();assert.equal(await page.evaluate(()=>Object.keys(sessionStorage).some(k=>k.startsWith('wb:task-draft:v1:a:'))),false);assert.ok(await page.evaluate(()=>sessionStorage.getItem('wb:task-draft:v1:b:general')));assertions++
+ await page.getByLabel('账号菜单',{exact:true}).click();await page.getByRole('button',{name:'退出',exact:true}).click();await expect(page.getByRole('link',{name:'通过 OA 登录'})).toBeVisible();assert.equal(await page.evaluate(()=>Object.keys(sessionStorage).some(k=>k.startsWith('wb:task-draft:v1:a:'))),false);assert.ok(await page.evaluate(()=>sessionStorage.getItem('wb:task-draft:v1:b:general')));assertions++
  // The administrator must see who matched without opening a collapsed select.
  const grant={kinds:[],defaultKind:null,readers:[],exceptions:{},revision:'r1'}
  const directory=['罗致洪','罗茂君'].map((name,i)=>({id:String(i),username:['chengyelzh','chengyelmj'][i],employee:{name},smartCaseEligible:true,account:grant}))
@@ -118,6 +120,22 @@ try{
   await expect(removeTask).toBeInViewport({ratio:1})
  }
  assertions++
+ // Collapsing the creation panel and changing material tabs retain the draft.
+ await openCreate();await title.fill('界面切换保留草稿')
+ await page.getByRole('button',{name:'直接上传材料',exact:true}).click()
+ await expect(page.getByRole('button',{name:'开始对话并上传材料'})).toBeVisible()
+ await page.getByRole('button',{name:'收起新建',exact:true}).click();await expect(title).toBeHidden()
+ await openCreate();await expect(title).toHaveValue('界面切换保留草稿')
+ await page.getByRole('button',{name:'从 OA 选择材料',exact:true}).click()
+ await expect(page.getByLabel('测试材料.docx',{exact:true})).toBeVisible();assertions++
+ for(const dark of [false,true]){
+  await page.evaluate(dark=>document.body.toggleAttribute('data-ds-dark-theme',dark),dark)
+  await page.getByRole('button',{name:'收起新建',exact:true}).click()
+  await expect(removeTask).toBeVisible()
+  if(process.env.UI_SNAPSHOT_DIR)await page.screenshot({path:process.env.UI_SNAPSHOT_DIR+`/tasks-${dark?'dark':'light'}.png`})
+  await openCreate()
+ }
+ await page.evaluate(()=>document.body.removeAttribute('data-ds-dark-theme'))
  // Freeze the clock after mounting so each poll and state transition is observable.
  let taskStatus='READY', pollCount=0, taskResponse=200
  await page.clock.install()
@@ -128,7 +146,7 @@ try{
  })
  await page.reload()
  await expect(page.getByRole('heading',{name:/轮询校验/})).toBeVisible()
- await page.getByLabel('任务名称').fill('轮询期间的草稿')
+ await openCreate();await page.getByLabel('任务名称').fill('轮询期间的草稿')
  const baseline=pollCount
  await page.clock.runFor(5000);assert.equal(pollCount,baseline)
  taskStatus='RUNNING';await page.clock.runFor(10000)
