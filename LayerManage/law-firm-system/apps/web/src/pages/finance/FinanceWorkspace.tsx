@@ -1,3 +1,4 @@
+import CaseFinanceTasks from './CaseFinanceTasks';
 import { useEffect, useState } from 'react';
 import { Alert, Button, Input, Space, Spin } from 'antd';
 import { Link, useSearchParams } from 'react-router';
@@ -10,6 +11,7 @@ import type { BusinessSource } from '@/features/crm/business-sources';
 
 export function FinanceTablePage({ source }: { source: BusinessSource }) {
   const [params] = useSearchParams();
+  if (source === 'PAYMENTS' && params.get('caseFinance') === '1') return <CaseFinanceTasks />;
   if (params.get('caseNo') && !params.get(source === 'COSTS' ? 'case' : 'contract'))
     return <FinanceWorkspace />;
   return <BusinessWorkspacePage source={source} />;
@@ -89,7 +91,8 @@ export default function FinanceWorkspace() {
       {record && !record.contractId && (
         <Alert
           type="info"
-          title="该案件尚未关联合同，可登记案件成本；收款、发票和退款需先在案件中关联合同。"
+          action={<Link to={'/payments?caseFinance=1&caseNo=' + encodeURIComponent(caseNo)}>案件财务待办</Link>}
+          title="无需合同的案件审批通过后，可从收款管理的“案件财务待办”登记收款和发票。"
         />
       )}
       {(!caseNo || record) && (

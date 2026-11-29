@@ -1044,8 +1044,12 @@ model AnalysisEngagement {
 
 model Payment {
   id            String    @id @default(uuid())
+  financeTaskId String?
+  financeTask CaseFinanceTask? @relation(fields: [financeTaskId], references: [id], onDelete: Restrict)
+  payerName String?
+  invoiceFiles Json @default("[]")
   paymentNo     String    @unique
-  contractId    String
+  contractId    String?
   paymentPlanId String?
   customerId    String
   amount        Decimal   @db.Decimal(18, 2)
@@ -1069,7 +1073,7 @@ model Payment {
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
-  contract       Contract        @relation(fields: [contractId], references: [id])
+  contract       Contract?        @relation(fields: [contractId], references: [id], onDelete: Restrict)
   paymentPlan    PaymentPlan?    @relation(fields: [paymentPlanId], references: [id])
   customer       Customer        @relation(fields: [customerId], references: [id])
   refundRequests RefundRequest[]
@@ -1210,6 +1214,7 @@ model Case {
   createdBy String? // U5-B: unknown historical creators remain null
   branchId String?
   updatedBy String?
+  financeTask CaseFinanceTask?
   id           String    @id @default(uuid())
   caseNo       String    @unique
   contractDisplayId Int @unique @default(autoincrement())
@@ -2671,6 +2676,8 @@ model WorkflowInstance {
 
 // Registration snapshots are reviewed through the existing approval inbox.
 model CaseRegistration {
+  financeTask CaseFinanceTask?
+  contractRequired Boolean @default(true)
   numberCode String?
   sealReviewerId String?
   id String @id @default(uuid())
@@ -3072,4 +3079,25 @@ model CaseSource {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@map("case_source")
+}
+
+// Approved registration financial handoff; never a receipt or invoice by itself.
+model CaseFinanceTask {
+  registration CaseRegistration @relation(fields: [registrationId], references: [id], onDelete: Restrict)
+  id String @id @default(uuid())
+  caseId String @unique
+  registrationId String @unique
+  caseNo String
+  customerName String
+  customerId String
+  branchId String?
+  professionalTeamId String?
+  createdBy String
+  amount Decimal @db.Decimal(18,2)
+  snapshot Json
+  createdAt DateTime @default(now())
+  case Case @relation(fields: [caseId], references: [id], onDelete: Restrict)
+  payments Payment[]
+  @@index([branchId])
+  @@map("case_finance_task")
 }

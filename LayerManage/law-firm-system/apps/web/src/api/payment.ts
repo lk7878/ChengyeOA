@@ -19,7 +19,8 @@ export interface PaymentView {
   linkedCase?: { id: string; caseNo: string; title: string } | null;
   id: string;
   paymentNo: string;
-  contractId: string;
+  contractId: string | null;
+  financeTaskId?: string | null;
   paymentPlanId: string | null;
   customerId: string;
   amount: string;

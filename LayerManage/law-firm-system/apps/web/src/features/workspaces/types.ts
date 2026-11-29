@@ -110,6 +110,7 @@ export interface TableDetail {
   employeeId: string | null;
 }
 export interface RecordRow {
+  canDeleteOwnDraft?: boolean;
   readonlyFields?: string[];
   lifecycle?: {caseId: string; caseNo: string; contractId: string | null};
   displayValues?: Record<string, string>;

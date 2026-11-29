@@ -1,3 +1,4 @@
+import { createFinanceHandoff } from '../finance/case-finance-service';
 import { createSealRequest } from './seal-service';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { AuthorizationContext } from '../authorization/authorization-service';
@@ -80,11 +81,12 @@ export async function syncRegistration(tx: Prisma.TransactionClient, id: string,
   const status = request.workflow!.status;
   if (status === 'PENDING' || request.status !== 'PENDING') return;
   if (status === 'APPROVED') {
-    await createSealRequest(tx, request, actor.actorUserId);
+    if (request.contractRequired) await createSealRequest(tx, request, actor.actorUserId);
     // Workflow approval and acceptance commit atomically; a retry must never accept twice.
     const changed = await tx.case.updateMany({ where: { id: request.caseId, deletedAt: null, status: 'PENDING', version: request.caseVersion },
       data: { status: 'ACCEPTED', version: { increment: 1 }, updatedBy: actor.actorUserId } });
     check(changed.count === 1, '案件内容或状态已变化，请刷新', 409);
+    await createFinanceHandoff(tx, request.caseId, request.id, request.submittedBy);
     await tx.operationLog.create({ data: { userId: actor.actorUserId, action: 'CASE_STATUS', targetType: 'CASE', targetId: request.caseId,
       oldValues: JSON.stringify({ status: 'PENDING', version: request.caseVersion }),
       newValues: JSON.stringify({ status: 'ACCEPTED', version: request.caseVersion + 1, workflowInstanceId: id }), ip: actor.ip } });

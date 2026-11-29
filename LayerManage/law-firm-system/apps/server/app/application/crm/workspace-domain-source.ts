@@ -1,4 +1,5 @@
 import { handlingLawyers } from '../case/handling-lawyer';
+import { ownRegistrationDraftWhere } from '../case/own-registration-draft';
 import { contractInvoiceProjection } from '../finance/invoice-worksheet-projection';
 import { qualityCaseScope } from '../quality/quality-scope';
 import { sopTaskScope } from '../sop/execution-scope';
@@ -370,7 +371,7 @@ export class WorkspaceDomainSource {
         )),
     );
   }
-  private compile(raw: unknown, alias: 'b' | 'l' | 'c' | 'k' | 'i' = 'b'): Prisma.Sql {
+  private compile(raw: unknown, alias: 'b' | 'l' | 'c' | 'k' | 'i' | 'ft' = 'b'): Prisma.Sql {
     const clauses = Object.entries(object(raw)).map(([key, value]): Prisma.Sql => {
       if (key === 'AND' || key === 'OR') {
         const children = Array.isArray(value) ? value : [value];
@@ -382,12 +383,15 @@ export class WorkspaceDomainSource {
       }
       if (key === 'sourceLead' && alias === 'b') return this.compile(value, 'l');
       if (key === 'contract' && alias === 'b') return this.compile(value, 'c');
-      if (key === 'case' && alias === 'b') return this.compile(value, 'k');
+      if (key === 'case' && (alias === 'b' || alias === 'ft')) return this.compile(value, 'k');
+      if (key === 'financeTask' && alias === 'b') return this.compile(value, 'ft');
       if (key === 'item' && alias === 'b') return this.compile(value, 'i');
       if (
         ![
           'id',
           'caseId',
+          'contractId',
+          'status',
           'sourceLeadId',
           'employeeId',
           'createdBy',
@@ -477,7 +481,7 @@ export class WorkspaceDomainSource {
       select: { id: true },
     });
     const ids = organizations.map((o) => o.id);
-    let organization = Prisma.sql`${Prisma.raw(financial ? 'c."branchId"' : 'b."branchId"')} IN (${Prisma.join(ids)})`;
+    let organization = Prisma.sql`${Prisma.raw(source === 'PAYMENTS' ? 'COALESCE(c."branchId",ft."branchId")' : financial ? 'c."branchId"' : 'b."branchId"')} IN (${Prisma.join(ids)})`;
     if (['CONTRACTS', 'NEGOTIATIONS', 'CASES'].includes(source) || financial) {
       // Optional organization fields must not hide newly created business records.
       // Financial worksheets anchor through the contract, not the financial operator.
@@ -488,8 +492,8 @@ export class WorkspaceDomainSource {
       });
       if (workspace && !workspace.owner.employeeId && !creators.includes(workspace.ownerId))
         creators.push(workspace.ownerId);
-      const branchColumn = Prisma.raw(financial ? 'c."branchId"' : 'b."branchId"');
-      const creatorColumn = Prisma.raw(financial ? 'c."createdBy"' : 'b."createdBy"');
+      const branchColumn = Prisma.raw(source === 'PAYMENTS' ? 'COALESCE(c."branchId",ft."branchId")' : financial ? 'c."branchId"' : 'b."branchId"');
+      const creatorColumn = Prisma.raw(source === 'PAYMENTS' ? 'COALESCE(c."createdBy",ft."createdBy")' : financial ? 'c."createdBy"' : 'b."createdBy"');
       organization = Prisma.sql`(${organization} OR (${branchColumn} IS NULL AND
         ${creators.length ? Prisma.sql`${creatorColumn} IN (${Prisma.join(creators)})` : Prisma.sql`FALSE`}))`;
       // Canonical business permissions and data scopes remain intersected below.
@@ -566,13 +570,14 @@ export class WorkspaceDomainSource {
         (b."sourceLeadId" IS NULL AND (${creators.length ? Prisma.sql`b."createdBy" IN (${Prisma.join(creators.map((u) => u.id))})` : Prisma.sql`FALSE`}
           OR b."createdBy" = ${this.actor.userId})))`;
     }
-    return Prisma.sql`${this.compile(domain)} AND ${['CHANNELS', 'CASES', 'INVOICES', 'REFUNDS', 'PERFORMANCES', 'INVENTORY_ITEMS', 'INVENTORY_MOVEMENTS', 'INVENTORY_STOCKTAKES'].includes(source) ? Prisma.sql`TRUE` : Prisma.sql`b."deletedAt" IS NULL`} AND ${financial ? Prisma.sql`c."deletedAt" IS NULL` : Prisma.sql`TRUE`} AND ${organization}
+    return Prisma.sql`${this.compile(domain)} AND ${['CHANNELS', 'CASES', 'INVOICES', 'REFUNDS', 'PERFORMANCES', 'INVENTORY_ITEMS', 'INVENTORY_MOVEMENTS', 'INVENTORY_STOCKTAKES'].includes(source) ? Prisma.sql`TRUE` : Prisma.sql`b."deletedAt" IS NULL`} AND ${source === 'PAYMENTS' ? Prisma.sql`((c.id IS NOT NULL AND c."deletedAt" IS NULL) OR (ft.id IS NOT NULL AND k."deletedAt" IS NULL))` : financial ? Prisma.sql`c."deletedAt" IS NULL` : Prisma.sql`TRUE`} AND ${organization}
       AND ${access.selfOnly ? Prisma.sql`b."createdBy" = ${this.actor.userId}` : Prisma.sql`TRUE`}`;
   }
   from(source: DomainSource) {
     if (source === 'INVENTORY_MOVEMENTS' || source === 'INVENTORY_STOCKTAKES')
       return Prisma.sql`${Prisma.raw(domainSources[source].table)} b JOIN inventory_item i ON i.id = b."itemId"`;
-    if (source === 'PAYMENTS' || source === 'INVOICES' || source === 'REFUNDS')
+    if (source === 'PAYMENTS') return Prisma.sql`payment b LEFT JOIN contract c ON c.id=b."contractId" LEFT JOIN case_finance_task ft ON ft.id=b."financeTaskId" LEFT JOIN "case" k ON k.id=ft."caseId"`;
+    if (source === 'INVOICES' || source === 'REFUNDS')
       return Prisma.sql`${Prisma.raw(domainSources[source].table)} b JOIN contract c ON c.id = b."contractId"`;
     if (source === 'COSTS') return Prisma.sql`cost_entry b LEFT JOIN "case" k ON k.id = b."caseId"`;
     return source === 'CUSTOMERS'
@@ -592,15 +597,15 @@ export class WorkspaceDomainSource {
     }
     if (table.source === 'PAYMENTS') {
       const invoice = contractInvoiceProjection(Prisma.sql`b."contractId"`);
-      linked.invoiceStatus = invoice.status;
-      linked.invoiceNo = invoice.numbers;
+      linked.invoiceStatus = Prisma.sql`CASE WHEN b."contractId" IS NULL THEN b."invoiceStatus" ELSE ${invoice.status} END`;
+      linked.invoiceNo = Prisma.sql`CASE WHEN b."contractId" IS NULL THEN b."invoiceNo" ELSE ${invoice.numbers} END`;
     }
     if (table.source === 'CASES') {
       const invoice = contractInvoiceProjection(Prisma.sql`p."contractId"`);
       // Authorized case rows expose read-only receipts for their contract, never finance write access.
-      linked.receiptTotal = Prisma.sql`(SELECT COALESCE(sum(p.amount),0) FROM payment p WHERE p."contractId"=b."contractId" AND p."deletedAt" IS NULL AND p.status IN ('CONFIRMED','REFUNDED'))`;
-      linked.receiptDetails = Prisma.sql`(SELECT COALESCE(jsonb_agg(jsonb_build_object('id',p.id,'number',p."paymentNo",'amount',p.amount::text,'paidAt',p."paidAt",'invoiceNo',${invoice.numbers},'invoiceStatus',${invoice.status},'files',${fields.some(f=>object(f.options).businessKey==='receiptFiles')?Prisma.sql`p."voucherFiles"`:Prisma.sql`'[]'::jsonb`}) ORDER BY p."paidAt" NULLS LAST,p."createdAt",p.id),'[]'::jsonb) FROM payment p WHERE p."contractId"=b."contractId" AND p."deletedAt" IS NULL AND p.status IN ('CONFIRMED','REFUNDED'))`;
-      linked.receiptFiles = Prisma.sql`(SELECT COALESCE(jsonb_agg(f.value),'[]'::jsonb) FROM payment p CROSS JOIN LATERAL jsonb_array_elements(p."voucherFiles") f WHERE p."contractId"=b."contractId" AND p."deletedAt" IS NULL AND p.status IN ('CONFIRMED','REFUNDED'))`;
+      linked.receiptTotal = Prisma.sql`(SELECT COALESCE(sum(p.amount),0) FROM payment p WHERE (p."contractId"=b."contractId" OR p."financeTaskId" IN (SELECT id FROM case_finance_task WHERE "caseId"=b.id)) AND p."deletedAt" IS NULL AND p.status IN ('CONFIRMED','REFUNDED'))`;
+      linked.receiptDetails = Prisma.sql`(SELECT COALESCE(jsonb_agg(jsonb_build_object('id',p.id,'number',p."paymentNo",'amount',p.amount::text,'paidAt',p."paidAt",'invoiceNo',CASE WHEN p."contractId" IS NULL THEN p."invoiceNo" ELSE ${invoice.numbers} END,'invoiceStatus',CASE WHEN p."contractId" IS NULL THEN p."invoiceStatus" ELSE ${invoice.status} END,'files',${fields.some(f=>object(f.options).businessKey==='receiptFiles')?Prisma.sql`p."voucherFiles"`:Prisma.sql`'[]'::jsonb`}) ORDER BY p."paidAt" NULLS LAST,p."createdAt",p.id),'[]'::jsonb) FROM payment p WHERE (p."contractId"=b."contractId" OR p."financeTaskId" IN (SELECT id FROM case_finance_task WHERE "caseId"=b.id)) AND p."deletedAt" IS NULL AND p.status IN ('CONFIRMED','REFUNDED'))`;
+      linked.receiptFiles = Prisma.sql`(SELECT COALESCE(jsonb_agg(f.value),'[]'::jsonb) FROM payment p CROSS JOIN LATERAL jsonb_array_elements(p."voucherFiles") f WHERE (p."contractId"=b."contractId" OR p."financeTaskId" IN (SELECT id FROM case_finance_task WHERE "caseId"=b.id)) AND p."deletedAt" IS NULL AND p.status IN ('CONFIRMED','REFUNDED'))`;
       // Linked cases read the authorized customer; unlinked cases keep their manual contact value.
       linked['intake.customerPhone'] = this.actor.permissionCodes.includes('customer.read')
         ? Prisma.sql`CASE WHEN b."contractId" IS NULL OR EXISTS(SELECT 1 FROM case_seal_request csr WHERE csr."caseId"=b.id) THEN b."intakeData"->>'customerPhone' ELSE (SELECT u.phone FROM (SELECT b.id,b.phone FROM customer b LEFT JOIN lead l ON l.id=b."sourceLeadId" WHERE ${await this.scope('CUSTOMERS', access)}) u WHERE u.id=b."customerId") END`
@@ -740,6 +745,9 @@ export class WorkspaceDomainSource {
     const linkedCases = source === 'CASES' && rows.length
       ? await this.db.case.findMany({ where: { id: { in: rows.map(r => r.id) }, contractId: { not: null } }, select: { id: true } }) : [];
     const linkedIds = new Set(linkedCases.map(r => r.id));
+    const ownDraftIds = new Set(source === 'CASES' && ids.size
+      ? (await this.db.case.findMany({ where: { AND: [{ id: { in: [...ids] } }, ownRegistrationDraftWhere(this.actor.userId)] }, select: { id: true } })).map(r => r.id)
+      : []);
     const linkedFieldIds = fields.filter(f => ['intake.contractNumber', 'intake.signedDate', 'intake.region', 'intake.customerPhone'].includes(String(object(f.options).businessKey))).map(f => f.id);
     const customerField = fields.find((f) => object(f.options).businessKey === 'customerId');
     const labels = new Map<string, string>();
@@ -841,6 +849,7 @@ export class WorkspaceDomainSource {
       return {
         ...row,
         writable: ids.has(row.id),
+        ...(source === 'CASES' ? { canDeleteOwnDraft: ownDraftIds.has(row.id) } : {}),
         readonlyFields: linkedIds.has(row.id) ? linkedFieldIds : [],
         ...(Object.keys(displayValues).length ? { displayValues } : {}),
       };

@@ -1,11 +1,14 @@
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
 import { buildOrganizationScopeWhere } from '../authorization/resource-scope-resolvers';
 import { creatorIdsInOrganizations } from '../authorization/creator-organization';
 import { PermissionCode } from '../../domain/authorization/authorization-types';
+import { caseFinanceScope } from './case-finance-scope';
 /** Shared structural subset of Payment/InvoiceRequest/RefundRequest Prisma where inputs. */
 export interface FinancialRecordScope {
   id?: { in: string[] };
+  contractId?: null;
+  financeTask?: Prisma.CaseFinanceTaskWhereInput;
   OR?: FinancialRecordScope[];
   createdBy?: { in: string[] };
   contract?: {
@@ -46,6 +49,9 @@ export async function buildFinancialRecordScopeWhere(
       organizations.map((org) => org.id),
     );
     if (creators.length) clauses.push({ contract: { branchId: null, createdBy: { in: creators } } });
+  }
+  if (resource === 'payment') {
+    clauses.push({ contractId: null, financeTask: await caseFinanceScope(db, actor, permission) });
   }
   return clauses.length ? { OR: clauses } : { id: { in: [] } };
 }

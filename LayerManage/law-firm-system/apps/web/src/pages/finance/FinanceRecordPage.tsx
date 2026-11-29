@@ -309,7 +309,7 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
                         {
                           key: 'contract',
                           label: '关联合同',
-                          children: hasPermission('contract.read') ? (
+                          children: !record.contractId ? '无需合同' : hasPermission('contract.read') ? (
                             <Link to={'/contracts/' + record.contractId}>打开关联合同</Link>
                           ) : (
                             '按单据权限查看'
@@ -317,6 +317,7 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
                         },
                       ]
                     : []),
+                  ...('financeTaskId' in record && record.financeTaskId ? [{ key: 'financeTask', label: '案件财务待办', children: <Link to="/payments?caseFinance=1">查看案件财务待办</Link> }] : []),
                   ...('linkedCase' in record && record.linkedCase
                     ? [
                         {

@@ -25,6 +25,7 @@ import { exact, fail, text } from '../application/collaboration/collaboration-po
 export default class CollaborationController extends Controller {
   async caseRegistration() { this.respond(await new CaseRegistrationService(this.ctx.prisma, this.ctx.state.authorization).detail(this.ctx.params.tableId, this.ctx.params.recordId)); }
   async submitCaseRegistration() { this.respond(await new CaseRegistrationService(this.ctx.prisma, this.ctx.state.authorization).submit(this.ctx.params.tableId, this.ctx.params.recordId, this.ctx.request.body)); }
+  async deleteOwnCaseDraft() { this.respond(await new CaseRegistrationService(this.ctx.prisma, this.ctx.state.authorization).deleteOwnDraft(this.ctx.params.tableId, this.ctx.params.recordId, this.ctx.request.body)); }
   private worksheets() { return new WorksheetPermissions(this.ctx.prisma,this.ctx.state.authorization); }
   async policyCatalog() { this.respond(await this.worksheets().catalog()); }
   async policySettings() { this.respond(await this.worksheets().settings(this.ctx.params.tableId)); }

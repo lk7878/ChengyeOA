@@ -10,10 +10,11 @@ import { check } from '../../domain/workflow/schema';
 import { requireCaseAccess } from './case-scope';
 import { isCaseRegistrar } from './registration-policy';
 import { notifyDeliveryChange } from '../collaboration/delivery-change';
+import { ownRegistrationDraftWhere } from './own-registration-draft';
 
 export class CaseRegistrationService {
   constructor(readonly db: PrismaClient, readonly actor: AuthorizationContext) {}
-  private async access(tableId: string, caseId: string, write = false, tx: Prisma.TransactionClient = this.db) {
+  private async access(tableId: string, caseId: string, write = false, tx: Prisma.TransactionClient = this.db, requireApproval = true) {
     const actor = await worksheetContext(tx, await new AuthorizationContextLoader(tx).load(this.actor.userId), tableId);
     const table = await new CollaborationService(this.db, actor).tableAccess(tableId, tx, write ? 2 : 1);
     check(table.table.source === 'CASES', '请选择案件管理表', 400);
@@ -22,7 +23,7 @@ export class CaseRegistrationService {
     const record = await new CollaborationService(this.db, actor).record(tableId, caseId);
     if (write) {
       check(record.record.writable !== false, '没有此案件的登记编辑权限', 403);
-      check(actor.permissionCodes.includes('approval.apply') && actor.permissionCodes.includes('approval.read'), '没有提交审批权限', 403);
+      if (requireApproval) check(actor.permissionCodes.includes('approval.apply') && actor.permissionCodes.includes('approval.read'), '没有提交审批权限', 403);
     }
     return { actor, row, record, fields: table.fields };
   }
@@ -59,8 +60,27 @@ export class CaseRegistrationService {
       needsNumber: !row.contractId, numberingOptions, sealReviewers: await sealReviewers(this.db),
     };
   }
-  async submit(tableId: string, caseId: string, input: { version: number; reviewerId: string; numberCode?: string; sealReviewerId?: string }) {
-    check(input && Object.keys(input).every(k => ['version', 'reviewerId', 'numberCode', 'sealReviewerId'].includes(k)) && Number.isInteger(input.version), '登记提交参数无效');
+  async deleteOwnDraft(tableId: string, caseId: string, input: { version: number }) {
+    check(input && Object.keys(input).every(k => k === 'version') && Number.isInteger(input.version), '删除草稿参数无效');
+    return this.db.$transaction(async tx => {
+      // Registration submission takes this same lock, so delete cannot race with submission.
+      await tx.$queryRaw`SELECT id FROM "case" WHERE id=${caseId} FOR UPDATE`;
+      const { actor, row, record } = await this.access(tableId, caseId, true, tx, false);
+      await new CollaborationService(this.db, actor).assertRecordEdit(tableId, caseId, tx);
+      check(record.record.version === input.version, '案件已变化，请刷新后再操作', 409);
+      check(await tx.case.findFirst({ where: { AND: [{ id: caseId }, ownRegistrationDraftWhere(actor.userId)] }, select: { id: true } }),
+        '仅可删除本人未提交、已撤回或已退回且没有关联业务的登记草稿', 409);
+      await tx.case.update({ where: { id: caseId }, data: { deletedAt: new Date(), updatedBy: actor.userId, version: { increment: 1 } } });
+      await tx.operationLog.create({ data: { userId: actor.userId, action: 'CASE_DELETE', targetType: 'CASE', targetId: caseId,
+        oldValues: JSON.stringify({ caseNo: row.caseNo, version: row.version }), newValues: JSON.stringify({ reason: 'OWN_REGISTRATION_DRAFT' }) } });
+      await notifyDeliveryChange(tx, actor.userId, caseId);
+      return { id: caseId };
+    });
+  }
+  async submit(tableId: string, caseId: string, input: { version: number; reviewerId: string; numberCode?: string; sealReviewerId?: string; contractRequired?: boolean }) {
+    check(input && Object.keys(input).every(k => ['version', 'reviewerId', 'numberCode', 'sealReviewerId', 'contractRequired'].includes(k)) && Number.isInteger(input.version), '登记提交参数无效');
+    check(input.contractRequired === undefined || typeof input.contractRequired === 'boolean', '合同办理方式无效');
+    const contractRequired = input.contractRequired !== false;
     return this.db.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM "case" WHERE id=${caseId} FOR UPDATE`;
       const { actor, row, record, fields } = await this.access(tableId, caseId, true, tx);
@@ -68,8 +88,10 @@ export class CaseRegistrationService {
       check(row.status === 'PENDING', '仅待受理案件可提交登记审批', 409);
       check(!await tx.caseRegistration.count({ where: { caseId, status: 'PENDING' } }), '该案件已有登记申请待审批，请勿重复提交', 409);
       check((await this.reviewers(actor.userId, tableId, caseId)).some(u => u.id === input.reviewerId), '请选择有效的案件管理员', 403);
-      check((await sealReviewers(tx)).some(u => u.id === input.sealReviewerId), '请选择有效的印章管理员', 403);
-      if (!row.contractId) numberPrefix(input.numberCode || '', new Date().getFullYear());
+      check(contractRequired || !row.contractId, '已关联合同的案件不能选择无需合同', 409);
+      check(contractRequired || (!input.numberCode && !input.sealReviewerId), '无需合同不应指定编号或印章管理员');
+      if (contractRequired) check((await sealReviewers(tx)).some(u => u.id === input.sealReviewerId), '请选择有效的印章管理员', 403);
+      if (contractRequired && !row.contractId) numberPrefix(input.numberCode || '', new Date().getFullYear());
       const values = record.record.values as Record<string, unknown>;
       const registration = fields.filter(f => f.id in values).map(f => `${f.name}：${typeof values[f.id] === 'object' ? JSON.stringify(values[f.id]) : String((record.record as { displayValues?: Record<string, unknown> }).displayValues?.[f.id] ?? values[f.id] ?? '')}`).join('\n');
       for (const field of fields.filter(f => f.required && f.id in values)) {
@@ -77,11 +99,11 @@ export class CaseRegistrationService {
         check(value !== null && value !== undefined && value !== '' && (!Array.isArray(value) || value.length > 0), `请先填写${field.name}`);
       }
       await tx.case.update({ where: { id: caseId }, data: { registrationRequired: true } });
-      const request = await tx.caseRegistration.create({ data: { caseId, tableId, caseVersion: row.version, recordVersion: record.record.version, submittedBy: actor.userId, reviewerId: input.reviewerId, numberCode: row.contractId ? null : input.numberCode, sealReviewerId: input.sealReviewerId } });
+      const request = await tx.caseRegistration.create({ data: { contractRequired, caseId, tableId, caseVersion: row.version, recordVersion: record.record.version, submittedBy: actor.userId, reviewerId: input.reviewerId, numberCode: row.contractId ? null : input.numberCode, sealReviewerId: input.sealReviewerId } });
       const workflowInstanceId = await new WorkflowService(this.db, actor).startManaged(tx, {
         businessType: 'CASE_REGISTRATION', sourceId: request.id,
         title: `案件登记审批 · ${row.caseNo}`, reviewerId: input.reviewerId,
-        content: { caseNo: row.caseNo, title: row.title, registration: registration + '\n合同编号类别：' + (row.contractId ? '沿用关联合同' : input.numberCode) },
+        content: { caseNo: row.caseNo, title: row.title, registration: registration + '\n合同编号类别：' + (!contractRequired ? '无需合同；审批通过后转财务待办' : row.contractId ? '沿用关联合同' : input.numberCode) },
         fields: [{ key: 'caseNo', label: '案件编号', type: 'text' }, { key: 'title', label: '案件名称', type: 'text' }, { key: 'registration', label: '提交的案件登记信息', type: 'textarea', maxLength: 20000 }],
       });
       await notifyDeliveryChange(tx, actor.userId, caseId);

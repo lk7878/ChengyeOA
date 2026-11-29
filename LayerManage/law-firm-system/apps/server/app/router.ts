@@ -6,6 +6,11 @@ import { requireAnyPermission } from './middleware/requireAnyPermission';
 export default (app: Application) => {
   const { router, controller } = app;
   const casePayAccess = requireAnyPermission(['case.read', 'performance.read']);
+  router.get('/api/v1/case-finance', controller.caseFinance.index);
+  router.get('/api/v1/case-finance/:id', controller.caseFinance.detail);
+  router.post('/api/v1/case-finance/:id/payments', controller.caseFinance.payment);
+  router.post('/api/v1/case-finance-payments/:id/invoice', controller.caseFinance.invoice);
+  router.get('/api/v1/case-finance-payments/:id/files/:fileId', controller.caseFinance.file);
   router.get('/api/v1/case-seals', controller.caseSeal.index);
   router.get('/api/v1/case-seals/:id', controller.caseSeal.detail);
   router.post('/api/v1/case-seals/:id/number', controller.caseSeal.correct);
@@ -487,6 +492,7 @@ export default (app: Application) => {
   // 案件模块（SPEC-033：+requirePermission 门禁；移除 destroy——案件业务不可删，归档替代；路由 15→22）
   router.get('/api/v1/tables/:tableId/records/:recordId/case-registration', requirePermission('case.read'), controller.collaboration.caseRegistration);
   router.post('/api/v1/tables/:tableId/records/:recordId/case-registration', requirePermission('case.update'), controller.collaboration.submitCaseRegistration);
+  router.post('/api/v1/tables/:tableId/records/:recordId/case-registration/delete-draft', requirePermission('case.update'), controller.collaboration.deleteOwnCaseDraft);
   router.get('/api/v1/case-sources', controller.case.sources);
   router.post('/api/v1/case-sources', controller.case.saveSource);
   router.post('/api/v1/cases/intake-customers/search', requirePermission('case.create'), controller.case.searchIntakeCustomers);

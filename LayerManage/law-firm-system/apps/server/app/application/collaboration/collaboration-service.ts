@@ -559,6 +559,10 @@ export class CollaborationService {
       AND ${rowPredicate(rules, fields, this.actor.userId, this.actor.employeeId)}`);
     return rows.map(row => row.id);
   }
+  async assertRecordEdit(tableId: string, recordId: string, tx: Tx = this.db) {
+    const { table, access } = await this.tableAccess(tableId, tx, 2);
+    await this.checkRowWrite(table, access, tx, recordId, [], 'edit');
+  }
   private async checkRowWrite(table: CollabTable & {fields:CollabField[]}, access: Access, tx: Tx, id: string,
     fieldIds: string[], action: 'edit'|'add'|'remove') {
     if (access.prospectAssignment) {
@@ -2094,7 +2098,9 @@ export class CollaborationService {
         ).filter((id) => permitted.has(id));
     }
     for (const rec of projected) {
-      const row=rec as typeof rec & {readonlyFields?:string[];displayValues?:Record<string,string>};
+      const row=rec as typeof rec & {readonlyFields?:string[];displayValues?:Record<string,string>;canDeleteOwnDraft?:boolean};
+      if (row.canDeleteOwnDraft && access.scopedRules && !access.scopedRules.some(({ rule, ids }) =>
+        (!ids || ids.has(row.id)) && ruleAllowsWrite(rule, [], 'edit'))) row.canDeleteOwnDraft = false;
       const medicalLink=fields.find(f=>object(f.options).medicalRelation);
       if(medicalLink&&row.values[medicalLink.id])row.readonlyFields=[...(row.readonlyFields??[]),...fields.filter(f=>object(f.options).medicalAutofill).map(f=>f.id)];
       for (const f of fields) {

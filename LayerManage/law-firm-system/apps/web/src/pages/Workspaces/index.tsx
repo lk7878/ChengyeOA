@@ -1154,6 +1154,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                   </Dropdown>
                 </div>
                 <div className="workspace-toolbar">
+                  {detail.table.source === 'PAYMENTS' && <Button onClick={() => navigate('/payments?caseFinance=1')}>案件财务待办</Button>}
                   <Button
                     type="primary"
                     icon={<PlusOutlined aria-hidden="true" />}
@@ -1457,7 +1458,20 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                               {row.lifecycle && <Button size="small" onClick={()=>navigate('/cases/'+row.lifecycle!.caseId)}>关联案件</Button>}
                               {canRequestRefund && detail.table.lifecycleKind === 'CASE_REFUNDS' && row.lifecycle?.contractId && <Button size="small" onClick={()=>navigate('/refunds?'+new URLSearchParams({contract:row.lifecycle!.contractId!,case:row.lifecycle!.caseId,caseNo:row.lifecycle!.caseNo,workspace:detail.access.workspaceId}))}>查看财务退款</Button>}
                               {isBusinessSource(detail.table.source) && detail.table.source !== 'FOLLOWS' && <Button size="small" disabled={inlineDirty} onClick={() => { if (isBusinessSource(detail.table.source)) navigate(businessSources[detail.table.source].path + '/' + row.id); }}>办理</Button>}
-                              {!detail.canDeleteRecords && <span className="workspace-muted" title="当前角色没有删除权限，或此业务流水须通过作废、冲销等业务操作处理">删除受限</span>}
+                              {!detail.canDeleteRecords && row.canDeleteOwnDraft && <Button size="small" danger disabled={inlineDirty} onClick={() => {
+                                Modal.confirm({
+                                  title: '删除本人登记草稿？',
+                                  content: '删除后此案件不再显示，原始材料和历史记录保留。仅限本人未提交、已撤回或已退回，且尚未受理、未关联其他业务的登记草稿。',
+                                  okText: '删除草稿', cancelText: '取消', okButtonProps: { danger: true },
+                                  onOk: async () => {
+                                    try {
+                                      await post(`/tables/${tableId}/records/${row.id}/case-registration/delete-draft`, { version: row.version });
+                                      refresh();
+                                    } catch (e) { message.error(errorMessage(e)); throw e; }
+                                  },
+                                });
+                              }}>删除草稿</Button>}
+                              {!detail.canDeleteRecords && !row.canDeleteOwnDraft && <span className="workspace-muted" title="当前角色没有删除权限，或此业务流水须通过作废、冲销等业务操作处理">删除受限</span>}
                               {detail.canDeleteRecords && <Button size="small" danger disabled={inlineDirty || detail.access.level < 2} onClick={() => {
                                 const key = crypto.randomUUID();
                                 Modal.confirm({

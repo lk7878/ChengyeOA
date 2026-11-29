@@ -15,12 +15,9 @@ export const paymentWorksheetKeys = [
   'voucherFiles',
 ];
 export const refundExecutionKeys = ['actualAmount', 'paidAt', 'voucherFiles'];
-export function financeMoney(raw: unknown) {
-  if (!/^[0-9]+(?:\.[0-9]{1,2})?$/.test(String(raw))) fail('COLLAB_INVALID_VALUE', 422);
-  const value = new Prisma.Decimal(String(raw));
-  if (!value.greaterThan(0) || value.greaterThan('9999999999999999.99')) fail('COLLAB_INVALID_VALUE', 422);
-  return value;
-}
+export { financeMoney } from './finance-money';
+import { financeMoney } from './finance-money';
+import { paymentSourceActive } from './case-finance-scope';
 
 /** Canonical finance writes; table permissions are checked by the caller, domain scopes here. */
 export class WorksheetFinance {
@@ -45,10 +42,11 @@ export class WorksheetFinance {
       'payment',
     );
     const probe = await tx.payment.findFirst({
-      where: { id, AND: [scope, { contract: { deletedAt: null } }] },
+      where: { id, AND: [scope, paymentSourceActive] },
     });
     if (!probe) fail('COLLAB_NOT_FOUND', 404);
-    await tx.$queryRaw`SELECT id FROM contract WHERE id=${probe.contractId} FOR UPDATE`;
+    if (probe.contractId) await tx.$queryRaw`SELECT id FROM contract WHERE id=${probe.contractId} FOR UPDATE`;
+    else await tx.$queryRaw`SELECT id FROM case_finance_task WHERE id=${probe.financeTaskId} FOR UPDATE`;
     const row = await tx.payment.findUniqueOrThrow({ where: { id } });
     if (row.version !== version || Boolean(row.deletedAt) !== (mode === 'restore'))
       fail('COLLAB_RECORD_CONFLICT', 409);
@@ -75,7 +73,15 @@ export class WorksheetFinance {
       else (data as Record<string, unknown>)[key] = value == null ? null : String(value).slice(0, 1000);
     }
     const nextAmount = patch.amount === undefined ? row.amount : financeMoney(patch.amount);
-    if (row.status === 'CONFIRMED') {
+    if (!row.contractId) {
+      if (row.invoiceStatus === 'ISSUED') fail('COLLAB_USE_BUSINESS_ACTION', 409);
+      if (mode !== 'delete') {
+        const task = await tx.caseFinanceTask.findUniqueOrThrow({ where: { id: row.financeTaskId! } });
+        const used = await tx.payment.aggregate({ where: { financeTaskId: task.id, id: { not: id }, deletedAt: null, status: { in: ['PENDING', 'CONFIRMED'] } }, _sum: { amount: true } });
+        if ((used._sum.amount ?? new Prisma.Decimal(0)).plus(nextAmount).gt(task.amount)) fail('FINANCE_RECEIPT_EXCEEDS_AMOUNT', 409);
+      }
+    }
+    if (row.status === 'CONFIRMED' && row.contractId) {
       const delta =
         mode === 'delete'
           ? row.amount.negated()

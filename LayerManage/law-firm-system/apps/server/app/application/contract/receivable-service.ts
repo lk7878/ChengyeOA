@@ -1,3 +1,5 @@
+import { CaseFinanceService } from '../finance/case-finance-service';
+import { paymentSourceActive } from '../finance/case-finance-scope';
 import { paymentContractScope } from './payment-contract-choices';
 import { createOnce } from '../finance/domain-mutation';
 import { notifyDeliveryChange } from '../collaboration/delivery-change';
@@ -400,13 +402,15 @@ export class ReceivableService {
     // idempotencyKey 仅作接口位校验（S8 先例）：CONFIRMED 重放由翻转谓词覆盖。
     normalizeOptionalText(input.idempotencyKey, 100);
     const paymentId = normalizeRequiredText(id, 1, 100);
+    const source = await this.prisma.payment.findUnique({ where: { id: paymentId }, select: { contractId: true, financeTaskId: true } });
+    if (source?.financeTaskId && !source.contractId) return projectPayment(await new CaseFinanceService(this.prisma, this.authorizationContext).changePayment(paymentId, 'confirm'));
     const scopeWhere = await this.buildRecordScopeWhere('payment.confirm');
 
     return this.prisma.$transaction(async tx => {
       const payment = await tx.payment.findFirst({
         where: { id: paymentId, deletedAt: null, AND: [scopeWhere, { contract: { deletedAt: null } }] },
       });
-      if (!payment) {
+      if (!payment || !payment.contractId) {
         throw new ContractError(CONTRACT_ERROR_CODES.PAYMENT_NOT_FOUND, 404, 'payment not found');
       }
 
@@ -452,7 +456,7 @@ export class ReceivableService {
         }
       } else {
         const plans = await tx.paymentPlan.findMany({
-          where: { contractId: payment.contractId, status: { in: ['PENDING', 'PARTIAL'] } },
+          where: { contractId: payment.contractId!, status: { in: ['PENDING', 'PARTIAL'] } },
           orderBy: [{ dueDate: 'asc' }, { period: 'asc' }],
         });
         for (const plan of plans) {
@@ -526,13 +530,15 @@ export class ReceivableService {
     // idempotencyKey 仅作接口位校验（S8 先例）：VOIDED 重放由翻转谓词覆盖。
     normalizeOptionalText(input.idempotencyKey, 100);
     const paymentId = normalizeRequiredText(id, 1, 100);
+    const source = await this.prisma.payment.findUnique({ where: { id: paymentId }, select: { contractId: true, financeTaskId: true } });
+    if (source?.financeTaskId && !source.contractId) return projectPayment(await new CaseFinanceService(this.prisma, this.authorizationContext).changePayment(paymentId, 'void', reason));
     const scopeWhere = await this.buildRecordScopeWhere('payment.void');
 
     return this.prisma.$transaction(async tx => {
       const payment = await tx.payment.findFirst({
         where: { id: paymentId, deletedAt: null, AND: [scopeWhere, { contract: { deletedAt: null } }] },
       });
-      if (!payment) {
+      if (!payment || !payment.contractId) {
         throw new ContractError(CONTRACT_ERROR_CODES.PAYMENT_NOT_FOUND, 404, 'payment not found');
       }
 
@@ -611,7 +617,7 @@ export class ReceivableService {
     const pageSize = normalizePageSize(query.pageSize);
     const scopeWhere = await this.buildRecordScopeWhere('payment.read');
 
-    const filters: Prisma.PaymentWhereInput[] = [{ AND: [scopeWhere, { contract: { deletedAt: null } }] }, { deletedAt: null }];
+    const filters: Prisma.PaymentWhereInput[] = [{ AND: [scopeWhere, paymentSourceActive] }, { deletedAt: null }];
     if (query.status !== undefined) {
       filters.push({ status: normalizeAllowedValue(query.status, PAYMENT_STATUS) });
     }
@@ -621,7 +627,10 @@ export class ReceivableService {
     if (customerId) filters.push({ customerId });
 
     const caseNo = normalizeOptionalText(query.caseNo, 100);
-    if (caseNo) filters.push({ contract: { case: await financialCaseFilter(this.prisma, this.authorizationContext, caseNo) } });
+    if (caseNo) filters.push({ OR: [
+      { contract: { case: this.authorizationContext.permissionCodes.includes('case.read') ? await financialCaseFilter(this.prisma, this.authorizationContext, caseNo) : { id: { in: [] } } } },
+      { contractId: null, financeTask: { caseNo } },
+    ] });
 
     const where: Prisma.PaymentWhereInput = { AND: filters };
     const [total, rows] = await this.prisma.$transaction([
@@ -654,7 +663,7 @@ export class ReceivableService {
     const paymentId = normalizeRequiredText(id, 1, 100);
     const scopeWhere = await this.buildRecordScopeWhere('payment.read');
     const payment = await this.prisma.payment.findFirst({
-      where: { id: paymentId, deletedAt: null, AND: [scopeWhere, { contract: { deletedAt: null } }] },
+      where: { id: paymentId, deletedAt: null, AND: [scopeWhere, paymentSourceActive] },
     });
     if (!payment) {
       throw new ContractError(CONTRACT_ERROR_CODES.PAYMENT_NOT_FOUND, 404, 'payment not found');
@@ -708,7 +717,7 @@ export class ReceivableService {
   }
 
   private async createWithPaymentNoRetry(
-    data: Omit<Prisma.PaymentUncheckedCreateInput, 'paymentNo'>,
+    data: Omit<Prisma.PaymentUncheckedCreateInput, 'paymentNo' | 'contractId'> & { contractId: string },
     contract: Pick<Contract, 'branchId' | 'professionalTeamId'>,
     idempotencyKey: string | null,
     caseNo: string | null,
@@ -736,7 +745,7 @@ export class ReceivableService {
           const payload: PaymentCreatedV1 = {
             paymentId: payment.id,
             paymentNo: payment.paymentNo,
-            contractId: payment.contractId,
+            contractId: payment.contractId!,
             customerId: payment.customerId,
             status: 'PENDING',
           };
@@ -750,7 +759,7 @@ export class ReceivableService {
               // 审计只落标识符+金额：method/account/remark 自由文本落行不落审计（裁决⑥）。
               newValues: JSON.stringify({
                 paymentNo: payment.paymentNo,
-                contractId: payment.contractId,
+                contractId: payment.contractId!,
                 amount: payment.amount.toFixed(2),
               }),
               ip: this.actor.ip,

@@ -116,6 +116,8 @@ test('lawyer registration freezes submitted content; designated manager rejects,
     assert.equal(await db.contractReadGrant.count({where:{userId:lawyer.userId,contractId:contract.id}}),1);
     const task = await db.caseSealRequest.findUniqueOrThrow({where:{caseId:row.id}});
     assert.equal(await db.caseSealRequest.count(),1);
+    assert.equal(await db.caseFinanceTask.count({ where: { caseId: row.id } }), 1);
+    assert.equal(await db.payment.count(), 0);
     assert.equal((task.snapshot as {intake:{caseSource:string}}).intake.caseSource,'门市');
     assert.equal((await editor.record(table.id,row.id)).record.writable,false);
     const seal = new CaseSealService(db,sealer);

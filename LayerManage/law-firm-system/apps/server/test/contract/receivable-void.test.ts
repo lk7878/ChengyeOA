@@ -36,6 +36,7 @@ import { clearTestApplicationData, createTestPrisma } from '../helpers/test-data
 let prisma: PrismaClient;
 
 const PAYMENT_PERMISSIONS: PermissionCode[] = [
+  'contract.read',
   'payment.read',
   'payment.create',
   'payment.confirm',

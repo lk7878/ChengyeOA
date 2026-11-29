@@ -20,7 +20,8 @@ export interface PaymentView {
   linkedCase?: { id: string; caseNo: string; title: string } | null;
   id: string;
   paymentNo: string;
-  contractId: string;
+  contractId: string | null;
+  financeTaskId?: string | null;
   paymentPlanId: string | null;
   customerId: string;
   amount: string;
@@ -59,12 +60,13 @@ export interface PaymentPlanView {
 }
 
 /** Payment 全字段投影：amount 以 toFixed(2) 输出（formatAmount 共享 contract-projection 纪律）。 */
-export function projectPayment(payment: Payment & { contract?: { case: { id: string; caseNo: string; title: string } | null } }): PaymentView {
+export function projectPayment(payment: Payment & { contract?: { case: { id: string; caseNo: string; title: string } | null } | null }): PaymentView {
   return {
     ...( payment.contract ? { linkedCase: payment.contract.case } : {}),
     id: payment.id,
     paymentNo: payment.paymentNo,
     contractId: payment.contractId,
+    financeTaskId: payment.financeTaskId,
     paymentPlanId: payment.paymentPlanId,
     customerId: payment.customerId,
     amount: formatAmount(payment.amount),

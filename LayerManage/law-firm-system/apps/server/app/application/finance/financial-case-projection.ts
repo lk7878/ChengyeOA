@@ -4,7 +4,7 @@ import { buildCaseScopeWhere } from '../case/case-scope';
 import { MasterDataError } from '../../domain/master-data/master-data-errors';
 
 type LinkedCase = { id: string; caseNo: string; title: string };
-type WithCase = { contract: { case: LinkedCase | null } };
+type WithCase = { contract: { case: LinkedCase | null } | null };
 
 /** Linked labels obey their own case authorization; a finance grant is not a case grant. */
 export async function projectFinancialCases<T extends WithCase>(
@@ -12,7 +12,7 @@ export async function projectFinancialCases<T extends WithCase>(
   actor: AuthorizationContext,
   rows: T[],
 ): Promise<T[]> {
-  const ids = rows.flatMap((row) => (row.contract.case ? [row.contract.case.id] : []));
+  const ids = rows.flatMap((row) => (row.contract?.case ? [row.contract?.case.id] : []));
   if (!ids.length) return rows;
   const visible = actor.permissionCodes.includes('case.read')
     ? await db.case.findMany({
@@ -23,10 +23,10 @@ export async function projectFinancialCases<T extends WithCase>(
   const allowed = new Set(visible.map((row) => row.id));
   return rows.map((row) => ({
     ...row,
-    contract: {
+    contract: row.contract ? {
       ...row.contract,
-      case: row.contract.case && allowed.has(row.contract.case.id) ? row.contract.case : null,
-    },
+      case: row.contract?.case && allowed.has(row.contract?.case.id) ? row.contract?.case : null,
+    } : null,
   }));
 }
 
