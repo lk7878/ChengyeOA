@@ -1,3 +1,4 @@
+import { assertFinanceContractEligible } from '../contract/finance-contract-eligibility';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
 import { DataScopeService } from '../authorization/data-scope-service';
@@ -176,10 +177,8 @@ async function addReceived(
   actor: string,
 ) {
   const contract = await tx.contract.findUniqueOrThrow({ where: { id: contractId } });
-  if (
-    !['SIGNED', 'EFFECTIVE'].includes(contract.status) ||
-    contract.receivedAmount.plus(amount).greaterThan(contract.amount)
-  )
+  await assertFinanceContractEligible(tx, contractId);
+  if (contract.receivedAmount.plus(amount).greaterThan(contract.amount))
     fail('PAYMENT_AMOUNT_EXCEEDED', 409);
   const plans = await tx.paymentPlan.findMany({
     where: { contractId, ...(planId ? { id: planId } : { status: { in: ['PENDING', 'PARTIAL'] } }) },

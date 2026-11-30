@@ -1,3 +1,4 @@
+import { assertFinanceContractEligible } from './finance-contract-eligibility';
 import { CaseFinanceService } from '../finance/case-finance-service';
 import { paymentSourceActive } from '../finance/case-finance-scope';
 import { paymentContractScope } from './payment-contract-choices';
@@ -40,8 +41,8 @@ import { assertFinancialCaseLink, financialCaseFilter, projectFinancialCases } f
 // 范围（自裁决 S15，沿 Task 7 S2 先例）：payment.* 动作级范围经 buildContractScopeWhere
 //   以 resource='payment' 解析、锚定合同列（Payment 查询经 { contract: … } 关系包裹）；
 //   不可见统一 404 不泄露存在性（CONTRACT_NOT_FOUND / PAYMENT_NOT_FOUND）。
-// 登记 createPayment：合同探查（范围包裹+deletedAt null）→ 状态门禁（裁决：仅
-//   SIGNED/EFFECTIVE 放行，其余 CONTRACT_STATE_TRANSITION_INVALID 409——草稿禁收款）→
+// 登记 createPayment：合同探查（范围包裹+deletedAt null）→ 统一财务状态门禁
+//   （已签署/生效，或案件登记已批准的待签署合同；普通草稿禁收款）→
 //   paymentPlanId 4a 探针（plan 存在且 plan.contractId===contractId，否则
 //   VALIDATION_FAILED 400）→ 金额>0 且 scale≤2 → paymentNo=nextPaymentNo() P2002 碰撞
 //   重试上限 2（lead 先例 BUSINESS_NO_RETRY_LIMIT；Payment 无唯一 FK 幂等挡板，与 Task 8
@@ -322,8 +323,8 @@ export class ReceivableService {
 
   /**
    * 收款登记：payment.create → 规范化 → 合同探查（payment.create 动作级范围+未删，
-   * 不可见/不存在 CONTRACT_NOT_FOUND 404 不泄露）→ 状态门禁（仅 SIGNED/EFFECTIVE，
-   * 其余 CONTRACT_STATE_TRANSITION_INVALID 409——裁决：草稿合同禁收款）→ paymentPlanId
+   * 不可见/不存在 CONTRACT_NOT_FOUND 404 不泄露）→ 统一财务状态门禁（已签署/生效
+   * 或案件登记已批准的待签署合同，其余 CONTRACT_STATE_TRANSITION_INVALID 409）→ paymentPlanId
    * 4a 探针（属该合同否则 VALIDATION_FAILED 400）→ 同事务建档（paymentNo 碰撞重试
    * 上限 2）+ payment.created v1（恰 5 键）+ OperationLog（标识符+金额 only——
    * 自由文本落行不落审计）。customerId 抄自合同（冗余双锚，schema 必填列）。
@@ -424,6 +425,8 @@ export class ReceivableService {
       if (contract.status === 'TERMINATED') {
         throw new ContractError(CONTRACT_ERROR_CODES.PAYMENT_STATE_INVALID, 409, 'cannot confirm payment for terminated contract');
       }
+
+      if (payment.status === 'PENDING') await assertFinanceContractEligible(tx, contract.id);
 
       // 幂等翻转：where 含 status:'PENDING'（+version 钉住探查读）。败者 count=0 → 重读：
       // 已 CONFIRMED → 返回现状投影零重冲（零事件零审计）；其他 → VERSION_CONFLICT 409。
@@ -731,14 +734,7 @@ export class ReceivableService {
           // 通过后 terminate 先胜 → 锁后重验 TERMINATED → 409，杜绝 PENDING 固化到已终止
           // 合同）。锁序 Contract→Payment 与 confirmPayment/void/refund 同序，无交叉持锁路径。
           await tx.$queryRaw`SELECT id FROM contract WHERE id = ${data.contractId} FOR UPDATE`;
-          const freshContract = await tx.contract.findUniqueOrThrow({ where: { id: data.contractId } });
-          if (freshContract.status !== 'SIGNED' && freshContract.status !== 'EFFECTIVE') {
-            throw new ContractError(
-              CONTRACT_ERROR_CODES.CONTRACT_STATE_TRANSITION_INVALID,
-              409,
-              `cannot register payment for contract in status ${freshContract.status}`,
-            );
-          }
+          await assertFinanceContractEligible(tx, data.contractId);
           const payment = await tx.payment.create({
             data: { ...data, paymentNo: nextPaymentNo() },
           });

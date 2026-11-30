@@ -41,9 +41,22 @@ test('finance read-only cannot create or load create choices', () => {
 test('a saved link outside the current finance scope clears its selection', async () => {
   mocks.get.mockResolvedValue({ total: 0, list: [] });
   render(<MemoryRouter initialEntries={['/?contract=out-of-scope']}><FinanceCreatePage kind="invoice" /></MemoryRouter>);
-  await screen.findByText('该合同当前不在可办理的财务范围内，请重新选择。');
+  await screen.findByText('该合同不存在或不在你的财务授权范围内，请联系管理员核对组织范围。');
   expect(screen.queryByText('合成客户')).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '保存单据' }));
   await screen.findByText('关联合同为必填项');
   expect(mocks.create).not.toHaveBeenCalled();
+});
+
+test('in-scope business state failure is distinct from permission failure', async () => {
+  mocks.get.mockResolvedValue({ total: 0, list: [], unavailableReason: 'BUSINESS_STATE' });
+  render(<MemoryRouter initialEntries={['/?contract=draft']}><FinanceCreatePage kind="payment" /></MemoryRouter>);
+  await screen.findByText(/合同业务状态暂不支持办理/);
+  expect(mocks.create).not.toHaveBeenCalled();
+});
+for (const kind of ['payment', 'invoice'] as const) test(`${kind} can select an approved case awaiting signature`, async () => {
+  mocks.get.mockResolvedValue({ total: 1, list: [{ ...choice, status: 'PENDING_SIGN' }] });
+  render(<MemoryRouter initialEntries={['/?contract=contract-one']}><FinanceCreatePage kind={kind} /></MemoryRouter>);
+  await screen.findByText('合成客户');
+  expect(screen.getByRole('button', { name: '保存单据' })).not.toBeDisabled();
 });

@@ -1,6 +1,7 @@
 import { Prisma, PrismaClient } from '@prisma/client';
 import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
 import { DataScopeService } from '../authorization/data-scope-service';
+import { financeContractEligible } from './finance-contract-eligibility';
 import { buildContractScopeWhere } from './contract-scope';
 
 export type FinanceContractPermission = 'payment.read' | 'payment.create' | 'invoice.read' | 'invoice.create';
@@ -23,9 +24,10 @@ export function paymentContractScope(db: PrismaClient, actor: AuthorizationConte
 export async function financeContractChoices(db: PrismaClient, actor: AuthorizationContext,
   input: { page: number; keyword: string; id?: string }, permission: FinanceContractPermission) {
   const contains = { contains: input.keyword, mode: 'insensitive' as const };
+  const scope = await financeContractScope(db, actor, permission);
   const where: Prisma.ContractWhereInput = { AND: [
-    await financeContractScope(db, actor, permission),
-    { status: { in: ['SIGNED', 'EFFECTIVE'] } },
+    scope,
+    financeContractEligible,
     ...(input.id ? [{ id: input.id }] : []),
     ...(input.keyword ? [{ OR: [
       { contractNo: contains }, { customer: { name: contains } },
@@ -41,8 +43,13 @@ export async function financeContractChoices(db: PrismaClient, actor: Authorizat
     }),
     db.contract.count({ where }),
   ]);
+  // Only reveal business-state failure after the exact id passes the finance scope.
+  const unavailableReason = input.id && total === 0
+    ? await db.contract.findFirst({ where: { AND: [scope, { id: input.id }] }, select: { id: true } })
+      ? 'BUSINESS_STATE' : 'NOT_ACCESSIBLE'
+    : undefined;
   const orgs = await db.organization.findMany({ where: { id: { in: rows.flatMap(r => r.branchId ? [r.branchId] : []) } }, select: { id: true, name: true } });
-  return { total, list: rows.map(row => {
+  return { total, unavailableReason, list: rows.map(row => {
     const caseNo = row.case && !row.case.deletedAt ? row.case.caseNo : undefined;
     return { id: row.id, contractNo: row.contractNo, customerName: row.customer.name,
       label: [row.contractNo, row.customer.name, caseNo].filter(Boolean).join('｜'),

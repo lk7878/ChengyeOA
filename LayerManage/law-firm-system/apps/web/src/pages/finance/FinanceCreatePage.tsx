@@ -60,6 +60,12 @@ interface Values {
   caseId?: string;
   channelId?: string;
 }
+function financeUnavailableMessage(reason?: string) {
+  return reason === 'BUSINESS_STATE'
+    ? '合同业务状态暂不支持办理：需案件登记审批通过或合同已签署、生效；作废、终止及未审批草稿不可办理。'
+    : '该合同不存在或不在你的财务授权范围内，请联系管理员核对组织范围。';
+}
+
 export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
   const financial = kind === 'payment' || kind === 'invoice';
   const canCreate = useAuthStore((s) => s.hasPermission(`${kind}.create`));
@@ -190,8 +196,8 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
   useEffect(() => {
     if (!financial || !contractId || !canCreate) return;
     let active = true;
-    void get<{ list: FinanceChoice[] }>('/finance-contracts?' + new URLSearchParams({ id: contractId, permission: `${kind}.create` }))
-      .then(data => { if (active) { setPaymentContract(data.list[0]); if (!data.list.length) { form.setFieldValue('contractId', undefined); setError('该合同当前不在可办理的财务范围内，请重新选择。'); } } })
+    void get<{ list: FinanceChoice[]; unavailableReason?: string }>('/finance-contracts?' + new URLSearchParams({ id: contractId, permission: `${kind}.create` }))
+      .then(data => { if (active) { setPaymentContract(data.list[0]); if (!data.list.length) { form.setFieldValue('contractId', undefined); setError(financeUnavailableMessage(data.unavailableReason)); } } })
       .catch(e => { if (active) { setPaymentContract(undefined); setError(requestErrorMessage(e)); } });
     return () => { active = false; };
   }, [kind, contractId, financial, canCreate, form, revision]);
@@ -283,11 +289,11 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
       if (kind !== 'cost') {
         if (!values.contractId || (!financial && !canReadContract)) throw new Error('请选择有权读取的关联合同。');
         const target = financial ? { id: values.contractId } : (await contractApi.detail(values.contractId)).data;
-        const available = await get<{ total: number }>(
+        const available = await get<{ total: number; unavailableReason?: string }>(
           financial ? '/finance-contracts?' + new URLSearchParams({ id: target.id, permission: `${kind}.create` }) :
           '/collaboration/contract-choices?' + new URLSearchParams({ workspaceId: values.workspaceId, id: target.id }),
         );
-        if (!available.total) throw new Error('合同当前不可登记：请核对合同状态与授权后重新选择。');
+        if (!available.total) throw new Error(financial ? financeUnavailableMessage(available.unavailableReason) : '合同当前不可登记：请核对合同状态与授权后重新选择。');
         const common = {
           contractId: target.id,
           amount: values.amount,

@@ -1,3 +1,4 @@
+import { assertFinanceContractEligible } from '../contract/finance-contract-eligibility';
 import { notifyDeliveryChange } from '../collaboration/delivery-change';
 import { createOnce } from './domain-mutation';
 import { buildFinancialRecordScopeWhere, FinancialRecordScope } from './financial-record-scope';
@@ -162,6 +163,7 @@ export class InvoiceService {
     return this.prisma.$transaction(async tx => {
       const invoice = await this.probeInvoice(tx, invoiceId, scopeWhere);
       const contract = await this.lockContract(tx, invoice.contractId);
+      if (invoice.status !== 'APPROVED') await assertFinanceContractEligible(tx, contract.id);
 
       this.assertTransitionOrReplay(invoice, 'approve', 'APPROVED');
       const flipped = await tx.invoiceRequest.updateMany({
@@ -279,6 +281,7 @@ export class InvoiceService {
     return this.prisma.$transaction(async tx => {
       const invoice = await this.probeInvoice(tx, invoiceId, scopeWhere);
       const contract = await this.lockContract(tx, invoice.contractId);
+      if (invoice.status !== 'COMPLETED') await assertFinanceContractEligible(tx, contract.id);
 
       this.assertTransitionOrReplay(invoice, 'complete', 'COMPLETED');
       const flipped = await tx.invoiceRequest.updateMany({
@@ -469,6 +472,7 @@ export class InvoiceService {
         return await createOnce(this.prisma, { actorId: this.actor.actorUserId, key: idempotencyKey, operation: 'invoice.create', normalized: { ...data, amount: new Prisma.Decimal(String(data.amount)).toFixed(2), caseNo } }, async tx => {
           // 额度不变量：合同行 FOR UPDATE 内校验（并发超开防线）；持锁后重读合同取新鲜 amount。
           const contract = await this.lockContract(tx, data.contractId);
+          await assertFinanceContractEligible(tx, contract.id);
           const occupied = await this.sumOccupyingAmount(tx, contract.id);
           if (occupied.plus(data.amount).greaterThan(contract.amount)) {
             throw new FinanceError(
