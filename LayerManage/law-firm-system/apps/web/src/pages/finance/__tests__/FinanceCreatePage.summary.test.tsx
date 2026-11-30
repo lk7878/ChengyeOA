@@ -59,4 +59,6 @@ for (const kind of ['payment', 'invoice'] as const) test(`${kind} can select an 
   render(<MemoryRouter initialEntries={['/?contract=contract-one']}><FinanceCreatePage kind={kind} /></MemoryRouter>);
   await screen.findByText('合成客户');
   expect(screen.getByRole('button', { name: '保存单据' })).not.toBeDisabled();
+  expect(screen.getByText('待签署（案件登记已审批）')).toBeInTheDocument();
+  expect(screen.queryByText('已生效')).not.toBeInTheDocument();
 });

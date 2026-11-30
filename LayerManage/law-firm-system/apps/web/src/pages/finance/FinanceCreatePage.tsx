@@ -472,7 +472,7 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
               { key: 'outstanding', label: '待收金额', children: `${paymentContract.outstandingAmount} 元` },
               { key: 'terms', label: '付款约定', children: paymentContract.paymentTerms || '未设置' },
               { key: 'amount', label: '合同金额', children: `${paymentContract.amount} 元` },
-              { key: 'status', label: '合同状态', children: paymentContract.status === 'SIGNED' ? '已签署' : '已生效' },
+              { key: 'status', label: '合同状态', children: paymentContract.status === 'PENDING_SIGN' ? '待签署（案件登记已审批）' : paymentContract.status === 'SIGNED' ? '已签署' : paymentContract.status === 'EFFECTIVE' ? '已生效' : paymentContract.status },
               { key: 'org', label: '合同所属组织', children: paymentContract.organizationName },
             ]} />
           )}
