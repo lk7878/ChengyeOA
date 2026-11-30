@@ -8,6 +8,9 @@ export interface FinanceChoice {
   remaining?: string;
   contractNo?: string;
   customerName?: string;
+  caseId?: string;
+  contractId?: string | null;
+  financeTaskId?: string;
   caseNo?: string;
   lawyerName?: string;
   receivedAmount?: string;

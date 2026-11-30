@@ -29,6 +29,7 @@ export const CASE_COMMUNICATION_TYPES = ['PHONE', 'MEETING', 'WECHAT', 'EMAIL', 
 export type CaseCommunicationType = (typeof CASE_COMMUNICATION_TYPES)[number];
 
 export interface CreateCaseInput {
+  idempotencyKey?: string;
   worksheetId?:string;
   worksheetValues?:Record<string,unknown>;
   branchId?: string;

@@ -1,3 +1,4 @@
+import { financeCaseChoices } from '../../app/application/finance/finance-case-choices';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
@@ -38,7 +39,14 @@ test('approved case permits finance before signature, with scope, state, confirm
     assert.equal((await choices(denied)).unavailableReason, 'NOT_ACCESSIBLE');
     await assert.rejects(new ReceivableService(db, { actorUserId: user.id }, denied).createPayment(input), { code: 'CONTRACT_NOT_FOUND' });
     await assert.rejects(new InvoiceService(db, { actorUserId: user.id }, denied).createInvoice({ contractId: contract.id, amount: '100' }), { code: 'CONTRACT_NOT_FOUND' });
-    const receipt = await payment.createPayment(input);
+    const caseChoices = await financeCaseChoices(db, actor, { page: 1, keyword: String(row.contractDisplayId).padStart(3, '0') }, 'payment.create');
+    assert.equal(caseChoices.list[0].id, row.id);
+    assert.equal('title' in caseChoices.list[0], false);
+    assert.equal((await financeCaseChoices(db, denied, { page: 1, keyword: '' }, 'payment.create')).total, 0);
+    await assert.rejects(payment.createPayment({ ...input, caseId: randomUUID() }), { code: 'FINANCE_CASE_MISMATCH' });
+    await assert.rejects(invoice.createInvoice({ contractId: contract.id, caseId: randomUUID(), amount: '100' }), { code: 'FINANCE_CASE_MISMATCH' });
+    const receipt = await payment.createPayment({ ...input, caseId: row.id });
+    assert.equal((await db.payment.findUniqueOrThrow({ where: { id: receipt.id } })).caseId, row.id);
     assert.equal(receipt.status, 'PENDING');
     assert.equal((await db.contract.findUniqueOrThrow({ where: { id: contract.id } })).receivedAmount.toFixed(2), '0.00');
     const confirmed = await payment.confirmPayment(receipt.id, {});
@@ -49,7 +57,8 @@ test('approved case permits finance before signature, with scope, state, confirm
     const excess = await payment.createPayment({ ...input, amount: '1000' });
     await assert.rejects(payment.confirmPayment(excess.id, {}), { code: 'PAYMENT_AMOUNT_EXCEEDED' });
     assert.equal((await db.payment.findUniqueOrThrow({ where: { id: excess.id } })).status, 'PENDING');
-    const issued = await invoice.createInvoice({ contractId: contract.id, amount: '100' });
+    const issued = await invoice.createInvoice({ contractId: contract.id, caseId: row.id, amount: '100' });
+    assert.equal((await db.invoiceRequest.findUniqueOrThrow({ where: { id: issued.id } })).caseId, row.id);
     await invoice.approveInvoice(issued.id, {});
     assert.equal((await invoice.completeInvoice(issued.id, { invoiceNo: 'SYNTHETIC-001' })).status, 'COMPLETED');
     await assert.rejects(invoice.createInvoice({ contractId: contract.id, amount: '1000' }), { code: 'INVOICE_AMOUNT_EXCEEDED' });

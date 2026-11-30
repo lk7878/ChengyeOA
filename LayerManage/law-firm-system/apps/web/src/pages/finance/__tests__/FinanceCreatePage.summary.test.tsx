@@ -7,11 +7,12 @@ vi.mock('@/features/workspaces/api', () => ({ get: mocks.get }));
 vi.mock('@/api/contract', () => ({ contractApi: { detail: mocks.detail, plans: mocks.plans } }));
 vi.mock('@/api/invoice', () => ({ invoiceApi: { create: mocks.create } }));
 vi.mock('@/stores/authStore', () => ({ useAuthStore: (select: (s: { hasPermission: (p: string) => boolean }) => unknown) => select({ hasPermission: p => mocks.permissions.includes(p) }) }));
-const choice = { id: 'contract-one', label: 'TEST-001｜合成客户｜CA-001', contractNo: 'TEST-001', customerName: '合成客户', caseNo: 'CA-001', amount: '1000.00', receivedAmount: '100.00', outstandingAmount: '900.00', status: 'EFFECTIVE', organizationName: '总所' };
+const choice = { id: 'contract-one', label: 'TEST-001｜合成客户｜CA-001', contractNo: 'TEST-001', customerName: '合成客户', caseId: 'case-one', caseNo: 'CA-001', amount: '1000.00', receivedAmount: '100.00', outstandingAmount: '900.00', status: 'EFFECTIVE', organizationName: '总所' };
 beforeEach(() => {
   vi.clearAllMocks(); mocks.permissions = ['payment.create', 'payment.read', 'invoice.create'];
   mocks.get.mockImplementation(async (url: string) => {
-    if (!url.startsWith('/finance-contracts?')) throw new Error('Unexpected endpoint: ' + url);
+    if (url.startsWith('/finance-cases?')) return { total: 1, list: [{ id: 'case-one', caseId: 'case-one', caseNo: 'CA-001', contractId: 'contract-one', label: 'CA-001｜合成客户' }] };
+    if (!(url.startsWith('/finance-contracts?') || url.startsWith('/finance-cases?'))) throw new Error('Unexpected endpoint: ' + url);
     return { total: 1, list: [choice] };
   });
   mocks.plans.mockResolvedValue({ data: [] });
@@ -24,11 +25,11 @@ for (const kind of ['payment', 'invoice'] as const) test(`${kind} loads scoped s
   expect(screen.queryByLabelText('财务工作区')).not.toBeInTheDocument();
   expect(screen.getByRole('combobox', { name: '关联合同' })).not.toBeDisabled();
   expect(mocks.detail).not.toHaveBeenCalled();
-  expect(mocks.get.mock.calls.every(([url]) => url.startsWith('/finance-contracts?'))).toBe(true);
+  expect(mocks.get.mock.calls.every(([url]) => (url.startsWith('/finance-contracts?') || url.startsWith('/finance-cases?')))).toBe(true);
   if (kind === 'invoice') {
     fireEvent.change(screen.getByRole('spinbutton', { name: '单据金额' }), { target: { value: '25.50' } });
     fireEvent.click(screen.getByRole('button', { name: '保存单据' }));
-    await waitFor(() => expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ contractId: 'contract-one', caseNo: 'CA-001', amount: '25.5', idempotencyKey: expect.any(String) })));
+    await waitFor(() => expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ contractId: 'contract-one', caseId: 'case-one', amount: '25.5', idempotencyKey: expect.any(String) })));
   }
 });
 test('finance read-only cannot create or load create choices', () => {
@@ -61,4 +62,21 @@ for (const kind of ['payment', 'invoice'] as const) test(`${kind} can select an 
   expect(screen.getByRole('button', { name: '保存单据' })).not.toBeDisabled();
   expect(screen.getByText('待签署（案件登记已审批）')).toBeInTheDocument();
   expect(screen.queryByText('已生效')).not.toBeInTheDocument();
+});
+
+test('case UUID resolves a finance summary and is submitted instead of a mutable number', async () => {
+  render(<MemoryRouter initialEntries={['/?case=case-one']}><FinanceCreatePage kind="invoice" /></MemoryRouter>);
+  await screen.findByText('合成客户');
+  fireEvent.change(screen.getByRole('spinbutton', { name: '单据金额' }), { target: { value: '20' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存单据' }));
+  await waitFor(() => expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ caseId: 'case-one', contractId: 'contract-one' })));
+  expect(mocks.create.mock.calls[0][0]).not.toHaveProperty('caseNo');
+  expect(mocks.detail).not.toHaveBeenCalled();
+});
+test('no-contract case links to its stable financial task and prevents a contract invoice submission', async () => {
+  mocks.get.mockResolvedValue({ total: 1, list: [{ id: 'case-one', caseId: 'case-one', contractId: null, financeTaskId: 'task-one', label: '无需合同案件' }] });
+  render(<MemoryRouter initialEntries={['/?case=case-one']}><FinanceCreatePage kind="invoice" /></MemoryRouter>);
+  const link = await screen.findByRole('link', { name: '办理该案件收款与发票' });
+  expect(link).toHaveAttribute('href', '/payments?caseFinance=1&task=task-one');
+  expect(screen.getByRole('button', { name: '保存单据' })).toBeDisabled();
 });

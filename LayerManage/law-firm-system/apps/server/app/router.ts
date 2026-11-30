@@ -6,7 +6,10 @@ import { requireAnyPermission } from './middleware/requireAnyPermission';
 export default (app: Application) => {
   const { router, controller } = app;
   const casePayAccess = requireAnyPermission(['case.read', 'performance.read']);
+  router.get('/api/v1/case-numbering', controller.case.numbering);
+  router.post('/api/v1/case-numbering', controller.case.saveNumbering);
   router.get('/api/v1/finance-contracts', controller.caseFinance.contracts);
+  router.get('/api/v1/finance-cases', controller.caseFinance.cases);
   router.get('/api/v1/case-finance', controller.caseFinance.index);
   router.get('/api/v1/case-finance/:id', controller.caseFinance.detail);
   router.post('/api/v1/case-finance/:id/payments', controller.caseFinance.payment);

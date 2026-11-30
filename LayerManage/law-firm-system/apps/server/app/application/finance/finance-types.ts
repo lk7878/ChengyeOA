@@ -4,6 +4,7 @@ import type { InvoiceStatus, RefundRequestStatus, RefundRequestType, CostCategor
 export type { PagedResult } from '../crm/lead-types';
 
 export interface CreateInvoiceInput {
+  caseId?: string;
   caseNo?: string;
   contractId: string;
   amount: string | number;
@@ -22,6 +23,7 @@ export interface CompleteInvoiceInput {
 }
 
 export interface ListInvoicesQuery {
+  caseId?: string;
   caseNo?: string;
   page?: number;
   pageSize?: number;
@@ -31,6 +33,7 @@ export interface ListInvoicesQuery {
 }
 
 export interface CreateRefundRequestInput {
+  caseId?: string;
   caseNo?: string;
   type: RefundRequestType;
   contractId: string;
@@ -49,6 +52,7 @@ export interface RefundActionInput {
 }
 
 export interface ListRefundRequestsQuery {
+  caseId?: string;
   caseNo?: string;
   page?: number;
   pageSize?: number;

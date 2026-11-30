@@ -11,6 +11,7 @@ export type InvoiceStatus = (typeof INVOICE_STATUSES)[number];
 
 /** 镜像 apps/server app/application/finance/finance-projection.ts InvoiceRequestView（日期传输层为 ISO 串）。 */
 export interface InvoiceView {
+  caseId?: string | null;
   linkedCase?: { id: string; caseNo: string; title: string } | null;
   id: string;
   requestNo: string;
@@ -34,6 +35,7 @@ export interface InvoiceView {
 
 /** 镜像 finance-types.ts CreateInvoiceInput；amount 必填正数 scale≤2。 */
 export interface CreateInvoiceInput {
+  caseId?: string;
   caseNo?: string;
   contractId: string;
   amount: string | number;
@@ -55,6 +57,7 @@ export interface CompleteInvoiceInput {
 
 /** 镜像 finance-types.ts ListInvoicesQuery。 */
 export interface ListInvoicesQuery {
+  caseId?: string;
   caseNo?: string;
   page?: number;
   pageSize?: number;

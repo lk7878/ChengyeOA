@@ -2,7 +2,7 @@ import { assertFinanceContractEligible } from '../contract/finance-contract-elig
 import { notifyDeliveryChange } from '../collaboration/delivery-change';
 import { createOnce } from './domain-mutation';
 import { buildFinancialRecordScopeWhere, FinancialRecordScope } from './financial-record-scope';
-import { assertFinancialCaseLink, financialCaseFilter, projectFinancialCases } from './financial-case-projection';
+import { canonicalFinanceCase, assertFinancialCaseLink, financialCaseFilter, projectFinancialCases } from './financial-case-projection';
 // SPEC-011 Task 5: invoice-service —— 开票申请全生命周期（FIN-02），finance 模块首个服务层件。
 // 形态逐段镜像 contract/receivable-service.ts 收款段（Task 9 先例）：3 参构造
 // (prisma, actor, authorizationContext) + 可选 outbox；requireAction 每公开方法第一行；
@@ -113,7 +113,7 @@ export class InvoiceService {
    */
   async createInvoice(input: CreateInvoiceInput): Promise<InvoiceRequestView> {
     this.authorization.requireAction(this.authorizationContext, 'invoice.create');
-    assertExactKeys(input, ['contractId', 'caseNo', 'amount', 'reason', 'idempotencyKey']);
+    assertExactKeys(input, ['contractId', 'caseId', 'caseNo', 'amount', 'reason', 'idempotencyKey']);
     const contractId = normalizeRequiredText(input.contractId, 1, 100);
     const amount = normalizeInvoiceAmount(input.amount);
     const reason = normalizeOptionalText(input.reason, 500);
@@ -126,6 +126,7 @@ export class InvoiceService {
     if (!contract) {
       throw new ContractError(CONTRACT_ERROR_CODES.CONTRACT_NOT_FOUND, 404, 'contract not found');
     }
+    const requestedCaseId = normalizeOptionalText(input.caseId, 100);
     const caseNo = normalizeOptionalText(input.caseNo, 100);
     await assertFinancialCaseLink(this.prisma, this.authorizationContext, contractId, caseNo, 'invoice.create');
 
@@ -136,7 +137,7 @@ export class InvoiceService {
       reason,
       status: 'PENDING',
       createdBy: this.actor.actorUserId,
-    }, idempotencyKey, caseNo);
+    }, idempotencyKey, caseNo, requestedCaseId);
     return projectInvoiceRequest(created);
   }
 
@@ -325,7 +326,7 @@ export class InvoiceService {
    */
   async listInvoices(query: ListInvoicesQuery): Promise<PagedResult<InvoiceRequestView>> {
     this.authorization.requireAction(this.authorizationContext, 'invoice.read');
-    assertExactKeys(query, ['page', 'pageSize', 'status', 'contractId', 'customerId', 'caseNo']);
+    assertExactKeys(query, ['page', 'pageSize', 'status', 'contractId', 'customerId', 'caseId', 'caseNo']);
     const page = normalizePage(query.page);
     const pageSize = normalizePageSize(query.pageSize);
     const scopeWhere = await this.buildRecordScopeWhere('invoice.read');
@@ -339,6 +340,8 @@ export class InvoiceService {
     const customerId = normalizeOptionalText(query.customerId, 100);
     if (customerId) filters.push({ customerId });
 
+    const caseId = normalizeOptionalText(query.caseId, 100);
+    if (caseId) filters.push({ caseId });
     const caseNo = normalizeOptionalText(query.caseNo, 100);
     if (caseNo) filters.push({ contract: { case: await financialCaseFilter(this.prisma, this.authorizationContext, caseNo) } });
 
@@ -465,11 +468,11 @@ export class InvoiceService {
     reason: string | null;
     status: 'PENDING';
     createdBy: string;
-  }, idempotencyKey: string | null, caseNo: string | null): Promise<InvoiceRequest> {
+  }, idempotencyKey: string | null, caseNo: string | null, requestedCaseId: string | null): Promise<InvoiceRequest> {
     const replayScope = await this.buildRecordScopeWhere('invoice.create');
     for (let attempt = 0; attempt < INVOICE_NO_RETRY_LIMIT; attempt += 1) {
       try {
-        return await createOnce(this.prisma, { actorId: this.actor.actorUserId, key: idempotencyKey, operation: 'invoice.create', normalized: { ...data, amount: new Prisma.Decimal(String(data.amount)).toFixed(2), caseNo } }, async tx => {
+        return await createOnce(this.prisma, { actorId: this.actor.actorUserId, key: idempotencyKey, operation: 'invoice.create', normalized: { ...data, amount: new Prisma.Decimal(String(data.amount)).toFixed(2), caseNo, ...(requestedCaseId ? { caseId: requestedCaseId } : {}) } }, async tx => {
           // 额度不变量：合同行 FOR UPDATE 内校验（并发超开防线）；持锁后重读合同取新鲜 amount。
           const contract = await this.lockContract(tx, data.contractId);
           await assertFinanceContractEligible(tx, contract.id);
@@ -482,7 +485,7 @@ export class InvoiceService {
             );
           }
           const invoice = await tx.invoiceRequest.create({
-            data: { ...data, requestNo: nextInvoiceNo() },
+            data: { ...data, caseId: await canonicalFinanceCase(tx, data.contractId, requestedCaseId), requestNo: nextInvoiceNo() },
           });
           const payload: InvoiceRequestedV1 = {
             invoiceRequestId: invoice.id,

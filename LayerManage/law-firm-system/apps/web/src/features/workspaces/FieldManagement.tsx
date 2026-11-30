@@ -1,3 +1,4 @@
+import { CaseNumbering } from './CaseNumbering';
 import { useEffect, useState } from 'react';
 import { Alert, Button, Form, Input, Space, Spin, Tabs, Tag, Typography } from 'antd';
 import Modal from '@/components/DraggableModal';
@@ -21,6 +22,7 @@ export function FieldManagement({ tableId, version, canManage, onCreate, onEdit,
   const [reload, setReload] = useState(0);
   const [confirm, setConfirm] = useState<{ action: 'stop' | 'restore' | 'delete'; field: ManagedField; report?: Report }>();
   const [confirmationName, setConfirmationName] = useState('');
+  const [numbering, setNumbering] = useState(false);
   const [presentation, setPresentation] = useState<ManagedField>();
   const [form] = Form.useForm();
   useEffect(() => {
@@ -57,6 +59,7 @@ export function FieldManagement({ tableId, version, canManage, onCreate, onEdit,
   if (!canManage) return <Alert type="info" title="需要表格管理权限才能配置、停用或恢复字段。" />;
   const fields = data?.fields.filter(f => f.stopped === (tab === 'stopped')) ?? [];
   return <>
+    {numbering && <CaseNumbering onClose={() => setNumbering(false)} />}
     {error && <Alert type="error" title={error} showIcon />}
     <Space><Button type="primary" onClick={onCreate} disabled={busy}>＋新增字段</Button><Button onClick={() => { setLoading(true); setError(''); setReload(x => x + 1); }} disabled={busy}>刷新字段</Button></Space>
     <Tabs activeKey={tab} onChange={setTab} items={[
@@ -74,6 +77,7 @@ export function FieldManagement({ tableId, version, canManage, onCreate, onEdit,
             if (!field.system) { onEdit(field); return; }
             form.setFieldsValue({ name: field.name, helpText: field.options.helpText ?? '' }); setPresentation(field);
           }}>{field.system ? '展示配置' : '配置'}</Button>
+          {data?.superAdmin && field.options.businessSource === 'CASES' && ['caseNo', 'contractDisplayId'].includes(String(field.options.businessKey)) && <Button onClick={() => setNumbering(true)} disabled={busy}>编号规则</Button>}
           <Button danger={!field.stopped} disabled={busy || !field.stopped && field.core || field.system && !data?.superAdmin}
             onClick={() => void requestConfirmation(field, field.stopped ? 'restore' : 'stop')}>{field.stopped ? '恢复' : '停用'}</Button>
           {data?.superAdmin && field.stopped && !field.system && !field.core && <Button danger disabled={busy} onClick={() => void requestConfirmation(field, 'delete')}>彻底删除</Button>}

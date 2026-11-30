@@ -199,7 +199,7 @@ export function validateOptions(type: string, raw: unknown): ObjectValue {
   }
   if (type === 'RELATION') {
     if (options.targetSource !== undefined) {
-      choice(options.targetSource, ['LEADS', 'CHANNELS']);
+      choice(options.targetSource, ['LEADS', 'CHANNELS', 'CASES']);
       if (options.targetTableId !== undefined) fail('COLLAB_INVALID_OPTIONS');
     } else text(options.targetTableId);
   } else if (options.targetSource !== undefined) fail('COLLAB_INVALID_OPTIONS');

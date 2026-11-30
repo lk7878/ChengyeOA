@@ -17,6 +17,7 @@ export type PaymentPlanStatus = 'PENDING' | 'PARTIAL' | 'RECEIVED' | 'OVERDUE';
 
 /** Payment 输出视图：全字段投影（无 L3 字段，金额不脱敏），不含 deletedAt。 */
 export interface PaymentView {
+  caseId?: string | null;
   linkedCase?: { id: string; caseNo: string; title: string } | null;
   id: string;
   paymentNo: string;
@@ -64,6 +65,7 @@ export function projectPayment(payment: Payment & { contract?: { case: { id: str
   return {
     ...( payment.contract ? { linkedCase: payment.contract.case } : {}),
     id: payment.id,
+    caseId: payment.caseId,
     paymentNo: payment.paymentNo,
     contractId: payment.contractId,
     financeTaskId: payment.financeTaskId,

@@ -1,3 +1,4 @@
+import { seedCaseNumbering } from '../helpers/case-numbering';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID as key } from 'node:crypto';
@@ -38,6 +39,7 @@ test('source dictionary is global business metadata; only superadmin maintains i
     const customer = await new CaseIntakeCustomerService(db,{actorUserId:a.userId},a).create({name:'来源合成客户',phone:'13800000001'});
     const service = new CaseService(db,{actorUserId:a.userId},caseCustomerContext(a));
     const input={customerId:customer.customer.id,lawyerId:a.employeeId!,caseType:'合成纠纷',branchId:org.id,intakeData:{caseSource:'侵权中心'}};
+    await seedCaseNumbering(db, [org.id]);
     const row=await service.createCase(input);
     assert.equal(row.intakeData.caseSource,'侵权中心');
     assert.equal((await db.case.findUniqueOrThrow({where:{id:row.id}})).branchId,org.id);

@@ -1,3 +1,4 @@
+import { seedCaseNumbering } from '../helpers/case-numbering';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID as key } from 'node:crypto';
@@ -30,6 +31,7 @@ for (const explicitBranch of [true, false])
       await db.organization.create({
         data: { id, code: id === org ? 'HQ' : 'BRANCH', name: '验收分所', type: 'BRANCH', path: '/' + id },
       });
+    await seedCaseNumbering(db, [org, foreign]);
     const createAccount = async (
       name: string,
       organizationId: string,
@@ -154,8 +156,10 @@ for (const explicitBranch of [true, false])
         customerId: customer.id,
         lawyerId: account.employee.id,
         caseType: '民事',
-        branchId,
+        branchId: account === outsider ? foreign : org,
       });
+      // Simulate a historical unscoped case after the new explicit-organization creation path.
+      if (!explicitBranch) await db.case.update({ where: { id: c.id }, data: { branchId: null } });
       const negotiation = await account.negotiations.createNegotiation({
         customerId: customer.id,
         negotiatorEmployeeId: account.employee.id,

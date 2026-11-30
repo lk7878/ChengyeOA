@@ -17,7 +17,7 @@ import { MasterDataError } from '../domain/master-data/master-data-errors';
 import { assertExactKeys } from '../domain/master-data/master-data-validation';
 
 const CREATE_BODY_KEYS = [
-  'contractId', 'caseNo', 'paymentPlanId', 'amount', 'method', 'account', 'paidAt', 'remark', 'idempotencyKey',
+  'contractId', 'caseId', 'caseNo', 'paymentPlanId', 'amount', 'method', 'account', 'paidAt', 'remark', 'idempotencyKey',
 ] as const;
 const CONFIRM_BODY_KEYS = ['idempotencyKey'] as const;
 // SPEC-011 Task 10（FIN-03 冲销侧）：voidPayment 白名单（brief 逐字）。
@@ -67,13 +67,14 @@ export default class PaymentController extends Controller {
 }
 
 function parsePaymentListQuery(input: unknown): ListPaymentsQuery {
-  assertExactKeys(input, ['page', 'pageSize', 'status', 'contractId', 'customerId', 'caseNo']);
+  assertExactKeys(input, ['page', 'pageSize', 'status', 'contractId', 'customerId', 'caseId', 'caseNo']);
   const query: ListPaymentsQuery = {};
   if (input.page !== undefined) query.page = parseQueryInteger(input.page);
   if (input.pageSize !== undefined) query.pageSize = parseQueryInteger(input.pageSize);
   if (input.status !== undefined) query.status = input.status as PaymentStatus;
   if (input.contractId !== undefined) query.contractId = input.contractId as string;
   if (input.customerId !== undefined) query.customerId = input.customerId as string;
+  if (input.caseId !== undefined) query.caseId = input.caseId as string;
   if (input.caseNo !== undefined) query.caseNo = input.caseNo as string;
   return query;
 }

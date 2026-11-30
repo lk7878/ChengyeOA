@@ -16,6 +16,7 @@ import { formatAmount } from '../contract/contract-projection';
 
 /** InvoiceRequest 输出视图：全字段投影（无 deletedAt——模型本无该列），amount toFixed(2)。 */
 export interface InvoiceRequestView {
+  caseId?: string | null;
   linkedCase?: { id: string; caseNo: string; title: string } | null;
   id: string;
   requestNo: string;
@@ -91,6 +92,7 @@ export function projectInvoiceRequest(invoice: InvoiceRequest & { contract?: { c
   return {
     ...( invoice.contract ? { linkedCase: invoice.contract.case } : {}),
     id: invoice.id,
+    caseId: invoice.caseId,
     requestNo: invoice.requestNo,
     contractId: invoice.contractId,
     customerId: invoice.customerId,

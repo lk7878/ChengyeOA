@@ -1,3 +1,8 @@
+import { assertNoCaseBusinessReferences } from './case-business-references';
+import { attachFinanceCase } from '../finance/financial-case-projection';
+import { createOnce } from '../finance/domain-mutation';
+import { randomUUID } from 'node:crypto';
+import { allocateCaseNumber, caseNumberSearch } from './case-numbering';
 import { validateCaseSource } from './case-sources';
 import { assertRegistrationEditable, assertRegistrationApproved } from './registration-policy';
 import { check } from '../../domain/workflow/schema';
@@ -28,7 +33,6 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
 import { DataScopeService } from '../authorization/data-scope-service';
 import { AuditActor } from '../master-data/master-data-types';
-import { makeBusinessNo } from '../crm/business-no';
 import { CASE_ERROR_CODES, CaseError } from '../../domain/case/case-errors';
 import { MasterDataError } from '../../domain/master-data/master-data-errors';
 import {
@@ -269,16 +273,17 @@ export class CaseService {
           ip: this.actor.ip,
         },
       });
+      await attachFinanceCase(tx, caseId, contractId);
       await notifyDeliveryChange(tx, this.actor.actorUserId, updated.id);
       return (await projectLinkedIntake(this.prisma, this.authorizationContext, [projectCase(updated)], tx))[0];
     });
   }
 
-  /** 新建案件：case.create → 校验（title/caseType 必填、customerId/lawyerId 存在）→ caseNo=CA 随机码 → status PENDING + 审计。 */
+  /** 新建案件：case.create → 校验（title/caseType 必填、customerId/lawyerId 存在）→ caseNo=所属所年度流水 → status PENDING + 审计。 */
   async createCase(input: CreateCaseInput): Promise<CaseView> {
     this.authorization.requireAction(this.authorizationContext, 'case.create');
     assertExactKeys(input, [
-      'worksheetId','worksheetValues',
+      'idempotencyKey','worksheetId','worksheetValues',
       'branchId',
       'intakeData',
       'conflictReview',
@@ -356,10 +361,12 @@ export class CaseService {
     }
 
     const title = suppliedTitle ?? (customer.name + ' · ' + caseType).slice(0, 100);
-    const caseNo = makeBusinessNo('CA');
+    const caseId = randomUUID();
+    const idempotencyKey = normalizeOptionalText(input.idempotencyKey, 100);
+    let persisted = false;
     try {
-      persistAttachments(attachments);
-      return await this.prisma.$transaction(async (tx) => {
+      return await createOnce(this.prisma, { actorId: this.actor.actorUserId, key: idempotencyKey, operation: 'case.create', normalized: input }, async (tx) => {
+        persisted = true; persistAttachments(attachments);
         if (intakeData.handlingLawyer) {
           const table = input.worksheetId ? await tx.collabTable.findUnique({
             where: { id: input.worksheetId }, select: { base: { select: { workspace: { select: { organizationId: true } } } } },
@@ -383,9 +390,10 @@ export class CaseService {
         }
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(713427891)`;
         const risk = await screenParties(tx, undefined, customerId, intakeData, !!contractId);
+        const caseNo = await allocateCaseNumber(tx, caseId, branchId);
         const created = await tx.case.create({
           data: {
-            caseNo,
+            id: caseId, caseNo,
             createdBy: this.actor.actorUserId,
             branchId,
             updatedBy: this.actor.actorUserId,
@@ -413,6 +421,7 @@ export class CaseService {
             fee: contractId ? (await tx.contract.findUniqueOrThrow({where:{id:contractId},select:{amount:true}})).amount : fee ?? undefined,
           },
         });
+        await attachFinanceCase(tx, created.id, contractId);
         if (input.worksheetId !== undefined) {
           const {CollaborationService} = await import('../collaboration/collaboration-service');
           const svc = new CollaborationService(this.prisma,this.authorizationContext);
@@ -438,9 +447,12 @@ export class CaseService {
         if (attachments.length)
           await requireCaseAccess(this.prisma, this.authorizationContext, created.id, 'case.file.manage', tx);
         return (await projectLinkedIntake(this.prisma, this.authorizationContext, [projectCase(created)], tx))[0];
+      }, async (tx, targetId) => {
+        const existing = await requireCaseAccess(this.prisma, this.authorizationContext, targetId, 'case.create', tx);
+        return (await projectLinkedIntake(this.prisma, this.authorizationContext, [projectCase(existing)], tx))[0];
       });
     } catch (error) {
-      cleanAttachments(attachments);
+      if (persisted) cleanAttachments(attachments);
       throw error;
     }
   }
@@ -678,6 +690,7 @@ export class CaseService {
     });
     if (!row) throw new CaseError(CASE_ERROR_CODES.CASE_NOT_FOUND, 404, 'case not found');
     if (row.version !== version) throw new MasterDataError('VERSION_CONFLICT', 409);
+    await assertNoCaseBusinessReferences(tx, id);
     if (['CLOSED', 'ARCHIVED'].includes(row.status))
       throw new CaseError(CASE_ERROR_CODES.CASE_STATE_INVALID, 409, 'case is already closed');
     if (
@@ -752,7 +765,7 @@ export class CaseService {
     if (keyword)
       where.OR = [
         { title: { contains: keyword } },
-        { caseNo: { contains: keyword } },
+        ...caseNumberSearch(keyword),
         { caseType: { contains: keyword } },
         { customer: { name: { contains: keyword } } },
         ...['contractNumber', 'region', 'caseCategory'].map((key) => ({

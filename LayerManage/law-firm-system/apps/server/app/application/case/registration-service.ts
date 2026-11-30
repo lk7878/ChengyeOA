@@ -1,3 +1,4 @@
+import { assertNoCaseBusinessReferences } from './case-business-references';
 import { sealReviewers } from './seal-service';
 import { numberingOptions, numberPrefix } from './registration-number';
 import { PrismaClient, Prisma } from '@prisma/client';
@@ -70,6 +71,7 @@ export class CaseRegistrationService {
       check(record.record.version === input.version, '案件已变化，请刷新后再操作', 409);
       check(await tx.case.findFirst({ where: { AND: [{ id: caseId }, ownRegistrationDraftWhere(actor.userId)] }, select: { id: true } }),
         '仅可删除本人未提交、已撤回或已退回且没有关联业务的登记草稿', 409);
+      await assertNoCaseBusinessReferences(tx, caseId);
       await tx.case.update({ where: { id: caseId }, data: { deletedAt: new Date(), updatedBy: actor.userId, version: { increment: 1 } } });
       await tx.operationLog.create({ data: { userId: actor.userId, action: 'CASE_DELETE', targetType: 'CASE', targetId: caseId,
         oldValues: JSON.stringify({ caseNo: row.caseNo, version: row.version }), newValues: JSON.stringify({ reason: 'OWN_REGISTRATION_DRAFT' }) } });

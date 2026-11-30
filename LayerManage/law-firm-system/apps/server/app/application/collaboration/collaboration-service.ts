@@ -1,3 +1,5 @@
+import { caseNumberSearch } from '../case/case-numbering';
+import { buildCaseScopeWhere } from '../case/case-scope';
 import { paymentContractChoices } from '../contract/payment-contract-choices';
 import { fieldProtection, fieldStopped, presentedField } from './field-management-policy';
 import { fieldDependencies } from './field-dependencies';
@@ -2034,7 +2036,16 @@ export class CollaborationService {
   private async businessReferences(table: CollabTable, access: Access, field: CollabField, tx: Tx,
     ids?: string[], keyword = '', limit?: number) {
     if (ids && !ids.length) return [];
-    const source = choice(object(field.options).targetSource, ['LEADS', 'CHANNELS']);
+    const source = choice(object(field.options).targetSource, ['LEADS', 'CHANNELS', 'CASES']);
+    if (source === 'CASES') {
+      if (!this.actor.permissionCodes.includes('case.read')) return [];
+      const rows = await tx.case.findMany({ where: { AND: [
+        await buildCaseScopeWhere(this.db, this.actor, 'case.read'), { deletedAt: null },
+        ...(ids ? [{ id: { in: ids } }] : []),
+        ...(keyword ? [{ OR: [...caseNumberSearch(keyword), { title: { contains: keyword, mode: 'insensitive' as const } }] }] : []),
+      ] }, select: { id: true, caseNo: true, title: true }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], ...(limit ? { take: limit } : {}) });
+      return rows.map(r => ({ id: r.id, label: r.caseNo + ' · ' + r.title }));
+    }
     const labelKeys = source === 'LEADS' ? ['leadNo', 'name'] : ['code', 'name'];
     const columns = businessFields(source).filter(f => labelKeys.includes(String(f.options.businessKey)))
       .map((f): CollabField => ({...f, id: String(f.options.businessKey), tableId: table.id, archived: false, defaultValue: null}));
@@ -2567,6 +2578,7 @@ export class CollaborationService {
       }
       if (field.type === 'RELATION' && Array.isArray(value)) {
         if (object(field.options).targetSource) {
+          if (object(field.options).targetSource === 'CASES' && value.length) await tx.$queryRaw(Prisma.sql`SELECT id FROM "case" WHERE id IN (${Prisma.join([...value as string[]].sort())}) ORDER BY id FOR SHARE`);
           const table = await tx.collabTable.findUniqueOrThrow({where:{id:tableId}});
           const targets = await this.businessReferences(table,access,field,tx,value as string[]);
           if (targets.length !== value.length) fail('COLLAB_RELATION_UNAVAILABLE',422,{fieldId:field.id});

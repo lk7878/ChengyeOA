@@ -1,3 +1,4 @@
+import { caseNumberSearch } from '../case/case-numbering';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
 import { DataScopeService } from '../authorization/data-scope-service';
@@ -31,7 +32,7 @@ export async function financeContractChoices(db: PrismaClient, actor: Authorizat
     ...(input.id ? [{ id: input.id }] : []),
     ...(input.keyword ? [{ OR: [
       { contractNo: contains }, { customer: { name: contains } },
-      { case: { deletedAt: null, caseNo: contains } },
+      { case: { deletedAt: null, OR: caseNumberSearch(input.keyword) } },
     ] }] : []),
   ] };
   const [rows, total] = await Promise.all([
@@ -39,7 +40,7 @@ export async function financeContractChoices(db: PrismaClient, actor: Authorizat
       take: 20, skip: (input.page - 1) * 20,
       // Do not include contract content, case title, narrative, notes or attachments.
       select: { id: true, contractNo: true, customer: { select: { name: true } }, amount: true, receivedAmount: true, paymentTerms: true, status: true, branchId: true,
-        case: { select: { caseNo: true, deletedAt: true, lawyer: { select: { name: true } } } } },
+        case: { select: { id: true, caseNo: true, deletedAt: true, lawyer: { select: { name: true } } } } },
     }),
     db.contract.count({ where }),
   ]);
@@ -53,7 +54,7 @@ export async function financeContractChoices(db: PrismaClient, actor: Authorizat
     const caseNo = row.case && !row.case.deletedAt ? row.case.caseNo : undefined;
     return { id: row.id, contractNo: row.contractNo, customerName: row.customer.name,
       label: [row.contractNo, row.customer.name, caseNo].filter(Boolean).join('｜'),
-      caseNo, lawyerName: row.case && !row.case.deletedAt ? row.case.lawyer?.name : undefined,
+      caseId: row.case && !row.case.deletedAt ? row.case.id : undefined, caseNo, lawyerName: row.case && !row.case.deletedAt ? row.case.lawyer?.name : undefined,
       amount: row.amount.toFixed(2), receivedAmount: row.receivedAmount.toFixed(2),
       outstandingAmount: Prisma.Decimal.max(row.amount.minus(row.receivedAmount), 0).toFixed(2), paymentTerms: row.paymentTerms, status: row.status,
       organizationName: orgs.find(o => o.id === row.branchId)?.name ?? '未设置',

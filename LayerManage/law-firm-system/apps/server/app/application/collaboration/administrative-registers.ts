@@ -9,7 +9,7 @@ export const administrativeNames: Record<AdministrativeKind, string> = {
 };
 type Spec = [name: string, type: string, required?: boolean];
 const definitions: Record<AdministrativeKind, Spec[]> = {
-  ADMIN_SEAL: [['序号','AUTONUMBER'],['申请时间','DATETIME'],['申请人','TEXT',true],['申请事项','LONG_TEXT'],['申请附件','FILE'],['审核意见','LONG_TEXT']],
+  ADMIN_SEAL: [['序号','AUTONUMBER'],['申请时间','DATETIME'],['申请人','TEXT',true],['申请事项','LONG_TEXT'],['申请附件','FILE'],['审核意见','LONG_TEXT'],['关联案件','RELATION']],
   // Preserve the names and incoming/outgoing field mapping explicitly supplied in the acceptance document.
   ADMIN_SENT: [['序号','AUTONUMBER'],['收文日期','DATETIME',true],['来文单位','TEXT',true],['来文字号','TEXT'],['文件标题','LONG_TEXT',true],['密级','SINGLE_SELECT'],['紧急程度','SINGLE_SELECT'],['收文份数','NUMBER'],['上传附件','FILE'],['收文人','TEXT',true],['处理意见','LONG_TEXT'],['承办部门/人','TEXT'],['办理时限','DATETIME'],['办理结果/状态','SINGLE_SELECT'],['备注','LONG_TEXT']],
   ADMIN_RECEIVED: [['序号','AUTONUMBER'],['发文日期','DATETIME',true],['发文字号','TEXT'],['文件标题','LONG_TEXT',true],['密级','SINGLE_SELECT'],['紧急程度','SINGLE_SELECT'],['主送单位','TEXT',true],['抄送单位','TEXT'],['印发份数','NUMBER',true],['附件清单','LONG_TEXT'],['上传附件','FILE'],['签发人','TEXT'],['承办部门/人','TEXT'],['发文方式','SINGLE_SELECT'],['签收人/回执情况','LONG_TEXT'],['归档份数/位置','TEXT'],['备注','LONG_TEXT']],
@@ -26,7 +26,7 @@ export function administrativeFields(kind: AdministrativeKind) {
     name,type,required,position,
     defaultValue: (name === '收文份数' ? 1 : ['密级','紧急程度'].includes(name) ? '普通' : name === '办理结果/状态' ? '待处理' : name === '完成状态' ? '未开始' : Prisma.DbNull) as Prisma.InputJsonValue | typeof Prisma.DbNull,
     options: {
-      inventoryKey:name, ...(position === 0 ? {primary:true}:{}),
+      inventoryKey:name, ...(name === '关联案件' ? { targetSource: 'CASES' } : {}), ...(position === 0 ? {primary:true}:{}),
       ...(['收文日期','发文日期','办理时限'].includes(name)?{dateOnly:true}:{}),
       ...(['申请时间','会议时间'].includes(name)?{dateMinute:true}:{}),
       ...(['申请时间','收文日期','发文日期'].includes(name)?{defaultNow:true}:{}),

@@ -46,3 +46,15 @@ test('core field shows an explanation and allows superadmin display configuratio
   expect(screen.getByRole('button', { name: '停 用' })).toBeDisabled();
   expect(screen.getByRole('button', { name: '展示配置' })).toBeEnabled();
 });
+
+test('number rule entry follows business identity rather than renamed labels and is superadmin only', async () => {
+  const numbered = { ...field, stopped: false, system: true, name: '用户自定义名称', options: { businessSource: 'CASES', businessKey: 'caseNo' } };
+  vi.mocked(get).mockResolvedValue({ fields: [numbered], version: 2, superAdmin: false });
+  const first = render(<FieldManagement {...props} />);
+  await screen.findByText('用户自定义名称');
+  expect(screen.queryByRole('button', { name: '编号规则' })).not.toBeInTheDocument();
+  first.unmount();
+  vi.mocked(get).mockResolvedValue({ fields: [numbered], version: 2, superAdmin: true });
+  render(<FieldManagement {...props} />);
+  expect(await screen.findByRole('button', { name: '编号规则' })).toBeEnabled();
+});

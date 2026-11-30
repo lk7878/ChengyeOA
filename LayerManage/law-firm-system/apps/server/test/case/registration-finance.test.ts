@@ -104,6 +104,7 @@ for (const grantMode of ['direct', 'worksheet'] as const) test(`no-contract regi
     const input = { amount: '600', payerName: '合成付款人', paidAt: '2026-11-29', idempotencyKey: key() };
     await assert.rejects(denied.createPayment(task.id, input));
     const receipt = await financial.createPayment(task.id, input);
+    assert.equal((await db.payment.findUniqueOrThrow({ where: { id: receipt.id } })).caseId, row.id);
     assert.equal((await financial.createPayment(task.id, input)).id, receipt.id);
     assert.equal((await db.payment.findUniqueOrThrow({ where: { id: receipt.id } })).status, 'PENDING');
     await assert.rejects(financial.createPayment(task.id, { ...input, amount: '500', idempotencyKey: key() }));

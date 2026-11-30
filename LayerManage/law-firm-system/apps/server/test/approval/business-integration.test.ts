@@ -1,3 +1,4 @@
+import { seedCaseNumbering } from '../helpers/case-numbering';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -347,7 +348,8 @@ test('finance queries join by unique case number and existing contract records l
       entryDate: new Date(),
     },
   });
-  const row = await cases.createCase({
+  const numberingOrganizationId = await seedCaseNumbering(db);
+  const row = await cases.createCase({ branchId: numberingOrganizationId,
     title: '案件',
     customerId: customer.id,
     lawyerId: lawyer.id,
@@ -369,7 +371,7 @@ test('finance queries join by unique case number and existing contract records l
   );
   const added = await invoices.createInvoice({ contractId: contract.id, caseNo: row.caseNo, amount: '10' });
   assert.equal(added.contractId, contract.id);
-  const other = await cases.createCase({
+  const other = await cases.createCase({ branchId: numberingOrganizationId,
     title: '其他案件',
     customerId: customer.id,
     lawyerId: lawyer.id,

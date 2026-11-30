@@ -137,6 +137,7 @@ export interface VoidContractInput {
 
 export interface ContractListQuery {
   branchId?: string;
+  caseId?: string;
   caseNo?: string;
   page?: number;
   pageSize?: number;
@@ -197,6 +198,7 @@ export interface ContractView {
 // ==================== Task 9: 收款（登记/确认/列表，FIN-01） ====================
 
 export interface CreatePaymentInput {
+  caseId?: string;
   caseNo?: string;
   contractId: string;
   /** 指定冲抵期次；提供时须属该合同（4a 探针，否则 VALIDATION_FAILED 400）。 */
@@ -224,6 +226,7 @@ export interface ConfirmPaymentInput {
 }
 
 export interface ListPaymentsQuery {
+  caseId?: string;
   caseNo?: string;
   page?: number;
   pageSize?: number;

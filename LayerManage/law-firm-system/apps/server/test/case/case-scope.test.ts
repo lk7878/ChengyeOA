@@ -1,3 +1,4 @@
+import { seedCaseNumbering } from '../helpers/case-numbering';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID as key } from 'node:crypto';
@@ -175,6 +176,7 @@ test('creator SELF applies to list, detail, task, communication and file links; 
 
 test('creation records the true actor, controlled transitions reject stale versions and closed case child writes', async () => {
   const user = services(staff);
+  await seedCaseNumbering(db, [org]);
   const created = await user.cases.createCase({
     title: '员工录入',
     customerId,
@@ -382,6 +384,7 @@ test('worksheet editor can edit assigned lead cases without widening global case
   const ctx = {method:'POST',path:'/api/v1/cases',prisma:db,state:{authorization:raw},request:{body:{worksheetId:table.id}}};
   await middleware()(ctx as never,async()=>undefined);
   assert.equal(ctx.state.authorization.permissionCodes.includes('case.create'),true);
+  await seedCaseNumbering(db, [org]);
   const created = await services(ctx.state.authorization).cases.createCase({worksheetId:table.id,
     customerId,branchId:org,lawyerId:staff.employeeId!,caseType:'民事'});
   assert.equal(created.createdBy,staff.userId);

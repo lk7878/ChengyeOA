@@ -1,3 +1,4 @@
+import { caseNumberSearch } from '../case/case-numbering';
 import { createHash, randomUUID } from 'node:crypto';
 import { OfficePolicy, Prisma, PrismaClient, WorkflowInstance } from '@prisma/client';
 import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
@@ -29,7 +30,7 @@ export class OfficeService {
     if (!this.actor.permissionCodes.includes('case.read')) return [];
     const search = String(input.search ?? '').trim().slice(0,100);
     const rows = await this.db.case.findMany({where:{AND:[{deletedAt:null},await buildCaseScopeWhere(this.db,this.actor,'case.read'),
-      input.id ? {id:input.id} : search ? {OR:[{caseNo:{contains:search,mode:'insensitive'}},{title:{contains:search,mode:'insensitive'}},{customer:{name:{contains:search,mode:'insensitive'}}}]} : {}]},
+      input.id ? {id:input.id} : search ? {OR:[...caseNumberSearch(search),{title:{contains:search,mode:'insensitive'}},{customer:{name:{contains:search,mode:'insensitive'}}}]} : {}]},
       select:{id:true,caseNo:true,title:true,customer:{select:{name:true}}},orderBy:{createdAt:'desc'},take:30});
     return rows.map(r=>({id:r.id,name:[r.caseNo,r.customer.name,r.title].filter(Boolean).join(' · ')}));
   }

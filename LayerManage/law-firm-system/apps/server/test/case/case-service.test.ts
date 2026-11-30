@@ -1,3 +1,4 @@
+import { seedCaseNumbering } from '../helpers/case-numbering';
 // SPEC-033 Task 2: case 域服务契约测试（案件生命周期 + 任务状态机 + 沟通记录）。
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -27,6 +28,7 @@ const CASE_PERMISSIONS: PermissionCode[] = [
 ];
 
 const prisma = createTestPrisma();
+let numberingOrganizationId: string;
 
 test.before(async () => {
   await prisma.$connect();
@@ -34,6 +36,7 @@ test.before(async () => {
 
 test.beforeEach(async () => {
   await clearTestApplicationData(prisma);
+  numberingOrganizationId = await seedCaseNumbering(prisma);
 });
 
 test.after(async () => {
@@ -125,6 +128,7 @@ test('editing persists every intake field, exact money, customer/lawyer names an
   await prisma.employeeAssignment.create({ data: { employeeId: lawyerId, organizationId: departmentId, positionId: position.id, assignmentType: 'PRIMARY', startedAt: new Date('2020-01-01') } });
   const intakeData: CaseIntake = {};
   for (const [key, , kind] of INTAKE_FIELDS.filter(field => !field[2].startsWith('formula'))) intakeData[key] = kind === 'datetime' ? '2026-09-14T02:30:00.000Z' : kind === 'boolean' ? 'true' : kind === 'user' ? lawyerId : kind === 'multi' ? JSON.stringify([INTAKE_OPTIONS[key][0]]) : kind === 'integerRatio' ? '25' : kind === 'number' ? '123.45' : kind === 'money' ? '123.45' : kind === 'ratio' ? '25.00' : kind === 'department' ? department.id : kind === 'select' ? INTAKE_OPTIONS[key][0] : key === 'customerPhone' ? '13800000001' : `字段-${key}`;
+  await prisma.caseSource.create({ data: { name: '字段-caseSource' } });
   intakeData.agencyProcedure = '代书';
   delete intakeData.customProcedure;
   const updated = await service.updateCase(id, { customerId, lawyerId, fee: '9999999999999999.99', intakeData, description: '完整描述', version: 1 });
@@ -143,7 +147,7 @@ test('editing attachments is atomic, rejects foreign files and cleans replaced d
   const context = caseContext('files', { permissionCodes: [...CASE_PERMISSIONS, 'case.file.manage', 'case.file.read'] });
   const service = new CaseService(prisma, actor('files'), context);
   const file = { fileName: '合同.pdf', fileType: 'application/pdf', category: '合同附件' as const, base64: Buffer.from('original').toString('base64') };
-  const created = await service.createCase({ title: '带附件', caseType: '民事', customerId: await seedCustomer(), lawyerId: await seedEmployee(), attachments: [file] });
+  const created = await service.createCase({ branchId: numberingOrganizationId,  title: '带附件', caseType: '民事', customerId: await seedCustomer(), lawyerId: await seedEmployee(), attachments: [file] });
   const stored = await prisma.caseFile.findFirstOrThrow({ where: { caseId: created.id } });
   const disk = path.join(process.cwd(), 'var/storage/case-files', stored.filePath);
   const failing = prisma.$extends({ query: { operationLog: { create: async () => { throw new Error('injected audit failure'); } } } });
@@ -195,19 +199,19 @@ test('deletion rolls back on audit failure and preserves the selected case child
   assert.ok(await prisma.operationLog.findFirst({ where: { targetId: id, action: 'CASE_DELETE' } }));
 });
 
-test('createCase persists a PENDING case with CA number and audit, and validates customer/lawyer', async () => {
+test('createCase persists a PENDING case with configured case number and audit, and validates customer/lawyer', async () => {
   const userId = 'case-admin';
   const actorUser = actor(userId);
   const service = serviceFor(userId, actorUser);
   const customerId = await seedCustomer();
   const lawyerId = await seedEmployee();
 
-  const view = await service.createCase({
+  const view = await service.createCase({ branchId: numberingOrganizationId,
     title: '合同纠纷案', customerId, lawyerId, caseType: '合同纠纷', priority: 'HIGH', fee: '12000.00',
   });
   assert.equal(view.status, 'PENDING');
   assert.equal(view.priority, 'HIGH');
-  assert.ok(view.caseNo.startsWith('CA'), 'case number uses the CA prefix');
+  assert.ok(view.caseNo.startsWith('CY-TEST0-'), 'case number uses the configured organization prefix');
   assert.equal(view.fee, '12000.00');
   assert.equal(view.tasks.length, 0);
 
@@ -216,14 +220,14 @@ test('createCase persists a PENDING case with CA number and audit, and validates
 
   // 客户不存在 → 400。
   await assert.rejects(
-    () => service.createCase({ title: 'x', customerId: randomUUID(), caseType: '民事' }),
+    () => service.createCase({ branchId: numberingOrganizationId,  title: 'x', customerId: randomUUID(), caseType: '民事' }),
     { name: 'MasterDataError' },
   );
 
   // 无 case.create → 403。
   await assert.rejects(
     () => serviceFor(userId, actorUser, { permissionCodes: ['case.read'] })
-      .createCase({ title: 'x', customerId, caseType: '民事' }),
+      .createCase({ branchId: numberingOrganizationId,  title: 'x', customerId, caseType: '民事' }),
     { name: 'AuthorizationError' },
   );
 });
@@ -232,12 +236,12 @@ test('case intake and categorized attachments persist atomically and missing law
   const customerId = await seedCustomer(), lawyerId = await seedEmployee();
   const service = serviceFor('intake-user', actor('intake-user'), { permissionCodes: [...CASE_PERMISSIONS, 'case.file.manage'] });
   const input = { title: '扩展建档', customerId, lawyerId, caseType: '合同纠纷' };
-  await assert.rejects(() => service.createCase({ ...input, lawyerId: undefined }), { code: 'VALIDATION_FAILED' });
-  await assert.rejects(() => service.createCase({ ...input, customerId: '' }), { code: 'VALIDATION_FAILED' });
-  await assert.rejects(() => service.createCase({ ...input, intakeData: { departmentId: 'missing' } }), { code: 'VALIDATION_FAILED' });
+  await assert.rejects(() => service.createCase({ branchId: numberingOrganizationId,  ...input, lawyerId: undefined }), { code: 'VALIDATION_FAILED' });
+  await assert.rejects(() => service.createCase({ branchId: numberingOrganizationId,  ...input, customerId: '' }), { code: 'VALIDATION_FAILED' });
+  await assert.rejects(() => service.createCase({ branchId: numberingOrganizationId,  ...input, intakeData: { departmentId: 'missing' } }), { code: 'VALIDATION_FAILED' });
   const attachments = [{ fileName: '合同.pdf', fileType: 'application/pdf', category: '合同附件' as const, base64: Buffer.from('test document').toString('base64') }];
-  await assert.rejects(() => serviceFor('no-files', actor('no-files')).createCase({ ...input, attachments }), { name: 'AuthorizationError' });
-  const row = await service.createCase({ ...input, intakeData: { fixedAgencyFee: '12.30', signedDate: '2026-09-14', caseCategory: '民事', totalReceivedAmount: '1000', riskAgencyRatio: '20' }, attachments });
+  await assert.rejects(() => serviceFor('no-files', actor('no-files')).createCase({ branchId: numberingOrganizationId,  ...input, attachments }), { name: 'AuthorizationError' });
+  const row = await service.createCase({ branchId: numberingOrganizationId,  ...input, intakeData: { fixedAgencyFee: '12.30', signedDate: '2026-09-14', caseCategory: '民事', totalReceivedAmount: '1000', riskAgencyRatio: '20' }, attachments });
   const stored = await service.getCase(row.id);
   assert.equal(stored.intakeData.fixedAgencyFee, '12.30');
   assert.equal(stored.intakeData.riskAgencyRatio, '20.00');
@@ -253,7 +257,7 @@ test('case intake and categorized attachments persist atomically and missing law
   const before = fs.readdirSync(storage).sort();
   const failing = prisma.$extends({ query: { operationLog: { async create() { throw new Error('simulated transaction failure'); } } } });
   const failingService = new CaseService(failing as unknown as typeof prisma, actor('intake-user'), caseContext('intake-user', { permissionCodes: [...CASE_PERMISSIONS, 'case.file.manage'] }));
-  await assert.rejects(() => failingService.createCase({ ...input, attachments }), /simulated transaction failure/);
+  await assert.rejects(() => failingService.createCase({ branchId: numberingOrganizationId,  ...input, attachments }), /simulated transaction failure/);
   assert.deepEqual(fs.readdirSync(storage).sort(), before);
   assert.equal(await prisma.case.count(), 1);
   assert.equal(await prisma.caseFile.count(), 1);
@@ -388,15 +392,15 @@ test('screening distinguishes a reversed pair, a shared name and a retired case;
   const customerId=await seedCustomer(),other=await seedCustomer();
   await prisma.customer.update({where:{id:other},data:{name:'客户乙'}});
   const lawyerId=await seedEmployee();
-  const first=await svc.createCase({customerId,lawyerId,caseType:'合同纠纷',intakeData:{opposingParty:'第三人、客户乙',region:'重庆'}});
+  const first=await svc.createCase({ branchId: numberingOrganizationId, customerId,lawyerId,caseType:'合同纠纷',intakeData:{opposingParty:'第三人、客户乙',region:'重庆'}});
   assert.equal(first.title,'客户甲 · 合同纠纷');
   const input={customerId:other,lawyerId,caseType:'买卖纠纷',intakeData:{opposingParty:' 客户甲 ',region:'重庆'}};
   const screen=()=>svc.screenConflict({customerId:other,intakeData:input.intakeData});
   const red=await screen();
   assert.equal(red.level,'RED'); assert.equal(red.count,1);assert.equal(red.sameRegion,1);
   assert.equal((await svc.screenConflict({customerId:other})).level,'YELLOW');
-  await assert.rejects(svc.createCase(input),{code:'CASE_CONFLICT_REVIEW_REQUIRED'});
-  const saved=await svc.createCase({...input,conflictReview:{fingerprint:red.fingerprint,reason:'已逐一核实当事人身份及代理事项'}});
+  await assert.rejects(svc.createCase({ branchId: numberingOrganizationId, ...input }),{code:'CASE_CONFLICT_REVIEW_REQUIRED'});
+  const saved=await svc.createCase({ branchId: numberingOrganizationId, ...input,conflictReview:{fingerprint:red.fingerprint,reason:'已逐一核实当事人身份及代理事项'}});
   assert.equal(await prisma.operationLog.count({where:{targetId:saved.id,action:'CASE_CONFLICT_REVIEW'}}),1);
   await prisma.case.update({where:{id:first.id},data:{deletedAt:new Date()}});
   assert.equal((await svc.screenConflict({id:saved.id,customerId:other,intakeData:input.intakeData})).level,'GREEN');

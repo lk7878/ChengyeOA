@@ -12,40 +12,41 @@ import type { BusinessSource } from '@/features/crm/business-sources';
 export function FinanceTablePage({ source }: { source: BusinessSource }) {
   const [params] = useSearchParams();
   if (source === 'PAYMENTS' && params.get('caseFinance') === '1') return <CaseFinanceTasks />;
-  if (params.get('caseNo') && !params.get(source === 'COSTS' ? 'case' : 'contract'))
+  if ((params.get('caseNo') || params.get('case')) && !params.get(source === 'COSTS' ? 'case' : 'contract'))
     return <FinanceWorkspace />;
   return <BusinessWorkspacePage source={source} />;
 }
 export default function FinanceWorkspace() {
   const [params, setParams] = useSearchParams();
   const caseNo = params.get('caseNo') || '';
+  const caseId = params.get('case') || '';
+  const lookup = caseId || caseNo;
   const hasPermission = useAuthStore((s) => s.hasPermission);
   const canReadCase = hasPermission('case.read');
   const [resolved, setResolved] = useState<{ number: string; record?: Case; error?: string }>();
   const [revision, setRevision] = useState(0);
   useEffect(() => {
-    if (!caseNo || !canReadCase) return;
+    if (!lookup || !canReadCase) return;
     let active = true;
-    void caseApi
-      .list({ caseNo, page: 1, pageSize: 1 })
+    void (caseId ? caseApi.detail(caseId).then(r => ({ data: { list: [r.data] } })) : caseApi.list({ caseNo, page: 1, pageSize: 1 }))
       .then((result) => {
         if (active)
           setResolved({
-            number: caseNo,
+            number: lookup,
             record: result.data.list[0],
             error: result.data.list.length ? undefined : '未找到可访问的案件，请核对编号。',
           });
       })
       .catch((e) => {
-        if (active) setResolved({ number: caseNo, error: requestErrorMessage(e) });
+        if (active) setResolved({ number: lookup, error: requestErrorMessage(e) });
       });
     const timer = window.setInterval(() => setRevision((n) => n + 1), 5000);
     return () => {
       active = false;
       window.clearInterval(timer);
     };
-  }, [caseNo, canReadCase, revision]);
-  const current = resolved?.number === caseNo ? resolved : undefined;
+  }, [caseNo, caseId, lookup, canReadCase, revision]);
+  const current = resolved?.number === lookup ? resolved : undefined;
   const record = current?.record;
   const items = [
     ['payment', '/payments', '收款工作表'],
@@ -69,10 +70,10 @@ export default function FinanceWorkspace() {
           onSearch={(value) => setParams(value.trim() ? { caseNo: value.trim() } : {})}
         />
       )}
-      {caseNo && !canReadCase && (
+      {lookup && !canReadCase && (
         <Alert type="warning" title="当前岗位没有案件读取权限，无法解析案件财务关联。" />
       )}
-      {caseNo && canReadCase && !current && <Spin aria-label="正在查询案件财务" />}
+      {lookup && canReadCase && !current && <Spin aria-label="正在查询案件财务" />}
       {current?.error && (
         <Alert
           type="error"
@@ -95,11 +96,11 @@ export default function FinanceWorkspace() {
           title="无需合同的案件审批通过后，可从收款管理的“案件财务待办”登记收款和发票。"
         />
       )}
-      {(!caseNo || record) && (
+      {(!lookup || record) && (
         <div className="unified-app-grid">
           {items
             .filter(([kind]) => hasPermission(`menu.${kind}`) && hasPermission(`${kind}.read`))
-            .filter(([kind]) => !caseNo || kind === 'cost' || record?.contractId)
+            .filter(([kind]) => !lookup || kind === 'cost' || record?.contractId)
             .map(([kind, path, title]) => (
               <Link
                 className="unified-app-card"
@@ -124,7 +125,7 @@ export default function FinanceWorkspace() {
             ))}
         </div>
       )}
-      {caseNo && (
+      {lookup && (
         <p>
           <Link to="/finance">清除案件查询</Link>
         </p>

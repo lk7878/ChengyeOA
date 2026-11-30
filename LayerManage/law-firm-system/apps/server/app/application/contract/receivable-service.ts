@@ -5,7 +5,7 @@ import { paymentContractScope } from './payment-contract-choices';
 import { createOnce } from '../finance/domain-mutation';
 import { notifyDeliveryChange } from '../collaboration/delivery-change';
 import { buildFinancialRecordScopeWhere, FinancialRecordScope } from '../finance/financial-record-scope';
-import { assertFinancialCaseLink, financialCaseFilter, projectFinancialCases } from '../finance/financial-case-projection';
+import { canonicalFinanceCase, assertFinancialCaseLink, financialCaseFilter, projectFinancialCases } from '../finance/financial-case-projection';
 // SPEC-010 Task 8: receivable-service —— 应收计划生成段（CON-07）。
 // 计划生成与正式收款共用原合同事务；U6-A 增加创建重放及单据创建人范围。
 // module function 风格（同 contract-number-service.ts，非 class）：generatePlansForEffect
@@ -332,7 +332,7 @@ export class ReceivableService {
   async createPayment(input: CreatePaymentInput): Promise<PaymentView> {
     this.authorization.requireAction(this.authorizationContext, 'payment.create');
     assertExactKeys(input, [
-      'contractId', 'caseNo', 'paymentPlanId', 'amount', 'method', 'account', 'paidAt', 'remark', 'idempotencyKey',
+      'contractId', 'caseId', 'caseNo', 'paymentPlanId', 'amount', 'method', 'account', 'paidAt', 'remark', 'idempotencyKey',
     ]);
     const contractId = normalizeRequiredText(input.contractId, 1, 100);
     const paymentPlanId = normalizeOptionalText(input.paymentPlanId, 100);
@@ -350,6 +350,7 @@ export class ReceivableService {
     if (!contract) {
       throw new ContractError(CONTRACT_ERROR_CODES.CONTRACT_NOT_FOUND, 404, 'contract not found');
     }
+    const requestedCaseId = normalizeOptionalText(input.caseId, 100);
     const caseNo = normalizeOptionalText(input.caseNo, 100);
     await assertFinancialCaseLink(this.prisma, this.authorizationContext, contractId, caseNo, 'payment.create');
 
@@ -376,7 +377,7 @@ export class ReceivableService {
       remark,
       status: 'PENDING',
       createdBy: this.actor.actorUserId,
-    }, contract, idempotencyKey, caseNo);
+    }, contract, idempotencyKey, caseNo, requestedCaseId);
     return projectPayment(created);
   }
 
@@ -615,7 +616,7 @@ export class ReceivableService {
    */
   async listPayments(query: ListPaymentsQuery): Promise<PagedResult<PaymentView>> {
     this.authorization.requireAction(this.authorizationContext, 'payment.read');
-    assertExactKeys(query, ['page', 'pageSize', 'status', 'contractId', 'customerId', 'caseNo']);
+    assertExactKeys(query, ['page', 'pageSize', 'status', 'contractId', 'customerId', 'caseId', 'caseNo']);
     const page = normalizePage(query.page);
     const pageSize = normalizePageSize(query.pageSize);
     const scopeWhere = await this.buildRecordScopeWhere('payment.read');
@@ -629,6 +630,8 @@ export class ReceivableService {
     const customerId = normalizeOptionalText(query.customerId, 100);
     if (customerId) filters.push({ customerId });
 
+    const caseId = normalizeOptionalText(query.caseId, 100);
+    if (caseId) filters.push({ caseId });
     const caseNo = normalizeOptionalText(query.caseNo, 100);
     if (caseNo) filters.push({ OR: [
       { contract: { case: this.authorizationContext.permissionCodes.includes('case.read') ? await financialCaseFilter(this.prisma, this.authorizationContext, caseNo) : { id: { in: [] } } } },
@@ -724,11 +727,12 @@ export class ReceivableService {
     contract: Pick<Contract, 'branchId' | 'professionalTeamId'>,
     idempotencyKey: string | null,
     caseNo: string | null,
+    requestedCaseId: string | null,
   ): Promise<Payment> {
     const replayScope = await this.buildRecordScopeWhere('payment.create');
     for (let attempt = 0; attempt < PAYMENT_NO_RETRY_LIMIT; attempt += 1) {
       try {
-        return await createOnce(this.prisma, { actorId: this.actor.actorUserId, key: idempotencyKey, operation: 'payment.create', normalized: { ...data, amount: new Prisma.Decimal(String(data.amount)).toFixed(2), caseNo } }, async tx => {
+        return await createOnce(this.prisma, { actorId: this.actor.actorUserId, key: idempotencyKey, operation: 'payment.create', normalized: { ...data, amount: new Prisma.Decimal(String(data.amount)).toFixed(2), caseNo, ...(requestedCaseId ? { caseId: requestedCaseId } : {}) } }, async tx => {
           // SPEC-014 Task 2：首把锁 = Contract 行 FOR UPDATE（仿 confirmPayment :413-414），
           // 持锁后重验状态——关闭 createPayment 与 terminate 竞速（createPayment 事务外预读
           // 通过后 terminate 先胜 → 锁后重验 TERMINATED → 409，杜绝 PENDING 固化到已终止
@@ -736,7 +740,7 @@ export class ReceivableService {
           await tx.$queryRaw`SELECT id FROM contract WHERE id = ${data.contractId} FOR UPDATE`;
           await assertFinanceContractEligible(tx, data.contractId);
           const payment = await tx.payment.create({
-            data: { ...data, paymentNo: nextPaymentNo() },
+            data: { ...data, caseId: await canonicalFinanceCase(tx, data.contractId, requestedCaseId), paymentNo: nextPaymentNo() },
           });
           const payload: PaymentCreatedV1 = {
             paymentId: payment.id,

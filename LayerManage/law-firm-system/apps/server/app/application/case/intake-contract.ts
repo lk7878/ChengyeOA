@@ -155,7 +155,7 @@ export function intakeSelections(value: unknown): string[] {
 }
 
 export const CASE_FIELD_ORDER = [
-  'contractDisplayId', 'intake.contractMissing', 'intake.signedDate', 'intake.contractNumber',
+  'caseNo', 'contractDisplayId', 'intake.contractMissing', 'intake.signedDate', 'intake.contractNumber',
   'customerName', 'intake.caseSource', 'intake.region', 'intake.customerPhone', 'intake.opposingParty',
   'intake.caseCategory', 'caseType', 'intake.agencyProcedure', 'intake.feeCollectionMethod',
   'intake.fixedAgencyFee', 'intake.baseAgencyFee', 'intake.riskAgencyAmount', 'intake.riskAgencyRatio',

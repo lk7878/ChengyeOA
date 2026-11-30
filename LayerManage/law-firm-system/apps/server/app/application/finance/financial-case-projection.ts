@@ -64,3 +64,17 @@ export async function assertFinancialCaseLink(
     }));
   if (!allowed) throw new MasterDataError('FINANCE_CASE_MISMATCH', 400);
 }
+
+/** Called under the contract lock after finance authorization. Never trusts a client label. */
+export async function canonicalFinanceCase(tx: Prisma.TransactionClient, contractId: string, requestedCaseId?: string | null) {
+  const row = await tx.case.findUnique({ where: { contractId }, select: { id: true, deletedAt: true } });
+  if (requestedCaseId && (!row || row.deletedAt || row.id !== requestedCaseId))
+    throw new MasterDataError('FINANCE_CASE_MISMATCH', 400);
+  return row && !row.deletedAt ? row.id : null;
+}
+
+export async function attachFinanceCase(tx: Prisma.TransactionClient, caseId: string, contractId: string | null) {
+  if (!contractId) return;
+  await tx.payment.updateMany({ where: { contractId, caseId: null }, data: { caseId } });
+  await tx.invoiceRequest.updateMany({ where: { contractId, caseId: null }, data: { caseId } });
+}

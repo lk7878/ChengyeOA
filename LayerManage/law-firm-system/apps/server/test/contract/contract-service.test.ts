@@ -1,3 +1,4 @@
+import { seedCaseNumbering } from '../helpers/case-numbering';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
@@ -1228,7 +1229,7 @@ test('a context without any matching scope target fails closed', async () => {
 // ==================== Task 8: 生效事务矩阵 + 终止/作废 ====================
 
 const ENGAGEMENT_NO_PATTERN = /^AE\d{6}-[A-Z0-9]{6}$/;
-const CASE_NO_PATTERN = /^CA\d{6}-[A-Z0-9]{6}$/;
+const CASE_NO_PATTERN = /^CY-TEST0-\d{4}-\d{6}$/;
 
 /** 快捷把需审批合同推进到 SIGNED（submit→approve→sign）。 */
 async function driveToSigned(service: ContractService, id: string) {
@@ -1335,8 +1336,10 @@ test('effectContract FORMAL is gated by a signed RISK_NOTICE of the same custome
   const customer = await createCustomerFixture(userId);
   const otherCustomer = await createCustomerFixture(userId);
   const service = serviceFor(userId, actor);
+  const numberingOrganizationId = await seedCaseNumbering(prisma);
   const formal = await service.createContract(
     contractInput(customer.id, {
+      branchId: numberingOrganizationId,
       contractType: 'FORMAL',
       title: '正式委托代理合同',
       amount: '50000.00',

@@ -145,6 +145,7 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
   const ownerId = useAuthStore((s) => s.userInfo?.id);
 
   const mounted = React.useRef(true);
+  const createAttempt = React.useRef<{ body: string; key: string } | undefined>(undefined);
   const [error, setError] = useState('');
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [directory, setDirectory] = useState<Directory>();
@@ -485,7 +486,12 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
               .map((file) => file.id),
           })
         ).data;
-      } else saved = (await caseApi.create({ ...payload, contractId: values.contractId, branchId: values.branchId })).data;
+      } else {
+        const body = { ...payload, contractId: values.contractId, branchId: values.branchId };
+        const encoded = JSON.stringify(body);
+        if (createAttempt.current?.body !== encoded) createAttempt.current = { body: encoded, key: crypto.randomUUID() };
+        saved = (await caseApi.create({ ...body, idempotencyKey: createAttempt.current.key })).data;
+      }
       if (!mounted.current) return;
       clearCaseDraft();
       setAttachments({});
@@ -744,7 +750,7 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
         <Link to="/cases">返回案件工作表</Link>
         {id && <BusinessTableLinks source="CASES" recordId={id} />}{id&&canAssessment&&<Link to={"/cases/"+id+"/assessments"}>百分制满意度评估</Link>}
         {id&&canSmartCase&&<Link to={'/smart-case?caseId='+encodeURIComponent(id)} target="_blank" rel="noopener noreferrer">智慧办案 · 选择材料</Link>}
-        {detail && <Link to={'/finance?caseNo=' + encodeURIComponent(detail.caseNo)}>关联财务</Link>}
+        {detail && <Link to={'/finance?case=' + encodeURIComponent(detail.id)}>关联财务</Link>}
       </Space>
       <h1>{id ? '案件详情与交付' : '新建案件'}</h1>
       {error && (

@@ -1,3 +1,4 @@
+import { financeCaseChoices } from '../application/finance/finance-case-choices';
 import { Controller } from 'egg';
 import { financeContractChoices, FinanceContractPermission } from '../application/contract/payment-contract-choices';
 import { check } from '../domain/workflow/schema';
@@ -17,6 +18,17 @@ export default class CaseFinanceController extends Controller {
     check(!query.id || query.id.length <= 100, '合同标识无效');
     this.respond(await financeContractChoices(this.ctx.prisma, this.ctx.state.authorization,
       { page, keyword: (query.keyword || '').trim(), id: query.id || undefined }, permission));
+  }
+  async cases() {
+    const q = this.ctx.query;
+    assertExactKeys(q, ['page', 'keyword', 'id', 'permission']);
+    const permission = q.permission as FinanceContractPermission;
+    check(['payment.read', 'payment.create', 'invoice.read', 'invoice.create'].includes(permission), '财务操作无效');
+    const page = Number(q.page ?? 1);
+    check(Number.isSafeInteger(page) && page > 0 && page <= 100000, '页码无效');
+    check(!q.keyword || q.keyword.length <= 100, '搜索内容过长');
+    check(!q.id || q.id.length <= 100, '案件标识无效');
+    this.respond(await financeCaseChoices(this.ctx.prisma, this.ctx.state.authorization, { page, keyword: (q.keyword || '').trim(), id: q.id || undefined }, permission));
   }
   async index() { this.respond(await this.finance().list(this.ctx.query)); }
   async detail() { this.respond(await this.finance().detail(this.ctx.params.id)); }

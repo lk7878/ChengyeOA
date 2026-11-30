@@ -1,3 +1,4 @@
+import { seedCaseNumbering } from '../helpers/case-numbering';
 import { InvoiceService } from '../../app/application/finance/invoice-service';
 import { standardizeCaseWorksheets } from '../../scripts/maintenance/standardize-case-worksheets';
 import { ContractService } from '../../app/application/contract/contract-service';
@@ -692,14 +693,14 @@ test('field layout upgrade preserves records and IDs while applying exact defaul
  assert.equal(await db.collabRecord.count({where:{id:saved.id}}),1);
  assert.equal(await db.collabField.count({where:{tableId:cases.id}}),oldFields.length);
  for(const f of oldFields)assert.ok(await db.collabField.findUnique({where:{id:f.id}}));
- assert.equal(await db.collabField.count({ where: { tableId: cases.id, archived: false } }), 28);
+ assert.equal(await db.collabField.count({ where: { tableId: cases.id, archived: false } }), 29);
  assert.equal((await db.collabField.findUniqueOrThrow({ where: { id: retired.id } })).archived, true);
  const updated=await svc.describe(cases.id);
- assert.equal(updated.fields.length, 28);
+ assert.equal(updated.fields.length, 29);
  assert.equal((updated.views[0].config as { filter?: unknown }).filter, undefined);
  await assert.rejects(svc.saveRecord(cases.id,row.id,{schemaVersion:updated.table.schemaVersion,version:1,values:{[retired.id]:'20'}},key()), /COLLAB_FIELD_UNAVAILABLE/);
  const ids=(updated.views[0].config as {visibleFields:string[]}).visibleFields;
- assert.deepEqual(ids.map(id=>updated.fields.find(f=>f.id===id)!.name),['合同ID','合同未回','签约日期','合同编号','客户姓名','案件来源','地区','客户电话','对方当事人','案件类型','案由','代理程序','代理费收款方式','固定代理费','案件基础代理费','风险代理金额','风险代理比例','代理费付款特别约定','所属业务部门','主办律师','承办律师','合同附件','收款明细','累计收款总额','收款凭证（同步）','记录创建时间','最近修改时间','备注']);
+ assert.deepEqual(ids.map(id=>updated.fields.find(f=>f.id===id)!.name),['案件编号','历史序号','合同未回','签约日期','合同编号','客户姓名','案件来源','地区','客户电话','对方当事人','案件类型','案由','代理程序','代理费收款方式','固定代理费','案件基础代理费','风险代理金额','风险代理比例','代理费付款特别约定','所属业务部门','主办律师','承办律师','合同附件','收款明细','累计收款总额','收款凭证（同步）','记录创建时间','最近修改时间','备注']);
  for(const t of [a,r])assert.equal(((await svc.describe(t.table.id)).views[0].config as {visibleFields:string[]}).visibleFields.length,t.table.lifecycleKind==='AFTER_SALES'?27:31);
  assert.ok((await svc.describe(r.table.id)).fields.some(f=>(f.options as Record<string,unknown>).lifecycleKey==='recipientBank'));
 });
@@ -736,13 +737,14 @@ test('linked cases fill authoritative intake; manual cases keep editable values'
   const upstream = await db.contract.create({data:{contractNo:key(),title:'新的已生效合同',contractType:'FIRST_SIGN',customerId:customer.id,status:'EFFECTIVE',signDate:new Date('2026-02-13T00:00:00Z'),createdBy:user,branchId:org}});
   const service = new CaseService(db,{actorUserId:user},ctx);
   const input = { title:'新案件',caseType:'合同纠纷',customerId:customer.id,lawyerId:employee,branchId:org };
+  await seedCaseNumbering(db, [org]);
   const linked = await service.createCase({...input,contractId:upstream.id,intakeData:{signedDate:'2020-01-01T00:00:00.000Z',region:'伪造地区',customerPhone:'13811112222'}});
   assert.equal(linked.intakeData.region,'重庆市永川区');
   assert.equal(linked.intakeData.signedDate,'2026-02-13T00:00:00.000Z');
   assert.equal(linked.intakeData.customerPhone,customer.phone);
   const table=await svc.createTable(base,{name:'案件管理',source:'CASES'},key());
   const description=await svc.describe(table.id);
-  assert.equal(description.fields.length,28);
+  assert.equal(description.fields.length,29);
   const field=(name:string)=>description.fields.find(f=>f.options.businessKey===name)!;
   const record=(await svc.record(table.id,linked.id)).record;
   for(const name of ['signedDate','region','customerPhone']) {

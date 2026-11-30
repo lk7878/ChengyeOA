@@ -14,7 +14,7 @@ export default function CaseFinanceTasks() {
   const [params] = useSearchParams();
   const [page, setPage] = useState(1), [search, setSearch] = useState(params.get('caseNo') || '');
   const [rows, setRows] = useState<Task[]>([]), [total, setTotal] = useState(0);
-  const [detail, setDetail] = useState<Detail>(), [selected, setSelected] = useState<string>();
+  const [detail, setDetail] = useState<Detail>(), [selected, setSelected] = useState<string | undefined>(params.get('task') || undefined);
   const [error, setError] = useState(''), [detailError, setDetailError] = useState(''), [busy, setBusy] = useState(false), [revision, refresh] = useState(0);
   const [operation, setOperation] = useState<{ kind: 'payment' | 'invoice' | 'confirm'; receipt?: Receipt; key: string }>();
   const [actionError, setActionError] = useState(''), [files, setFiles] = useState<File[]>([]);

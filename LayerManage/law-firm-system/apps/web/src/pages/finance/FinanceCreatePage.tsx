@@ -75,6 +75,7 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
   const [form] = Form.useForm<Values>();
   const [workspaces, setWorkspaces] = useState<Workspace[]>();
   const [directory, setDirectory] = useState<{ workspaceId: string; data: Directory }>();
+  const [selectedFinanceCase, setSelectedFinanceCase] = useState<FinanceChoice>();
   const [paymentContract, setPaymentContract] = useState<FinanceChoice>();
   const [boundContract, setBoundContract] = useState<ContractView>();
   const [boundCase, setBoundCase] = useState<{
@@ -201,6 +202,21 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
       .catch(e => { if (active) { setPaymentContract(undefined); setError(requestErrorMessage(e)); } });
     return () => { active = false; };
   }, [kind, contractId, financial, canCreate, form, revision]);
+  const financeCases: ChoiceLoader = useCallback(async (page, keyword) => {
+    if (!canCreate) return { list: [], total: 0 };
+    return get<{ list: FinanceChoice[]; total: number }>('/finance-cases?' + new URLSearchParams({ permission: `${kind}.create`, page: String(page), keyword }));
+  }, [kind, canCreate]);
+  useEffect(() => {
+    if (!financial || !boundCaseId || !canCreate) return;
+    let active = true;
+    get<{ list: FinanceChoice[] }>('/finance-cases?' + new URLSearchParams({ permission: `${kind}.create`, id: boundCaseId })).then(d => {
+      if (!active) return;
+      const row = d.list[0]; setSelectedFinanceCase(row);
+      if (!row) { setError('案件不存在或不在当前财务办理范围内'); return; }
+      form.setFieldsValue({ caseId: row.id, contractId: row.contractId ?? undefined, paymentPlanId: undefined });
+    }).catch(e => { if (active) setError(requestErrorMessage(e)); });
+    return () => { active = false; };
+  }, [financial, boundCaseId, canCreate, kind, form, revision]);
   const caseChoices: ChoiceLoader = useCallback(
     async (page, keyword) => {
       if (!branchId || !canReadCase) return { list: [], total: 0 };
@@ -296,8 +312,9 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
         if (!available.total) throw new Error(financial ? financeUnavailableMessage(available.unavailableReason) : '合同当前不可登记：请核对合同状态与授权后重新选择。');
         const common = {
           contractId: target.id,
+          ...(financial ? { caseId: selectedFinanceCase?.id ?? paymentContract?.caseId } : {}),
           amount: values.amount,
-          ...(params.get('caseNo') ? { caseNo: params.get('caseNo')! } : {}),
+          ...(!financial && params.get('caseNo') ? { caseNo: params.get('caseNo')! } : {}),
         };
         if (kind === 'payment')
           input = {
@@ -400,6 +417,13 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
             occurredAt: dayjs(),
           }}
         >
+          {financial && <Form.Item name="caseId" label="关联案件（可先选案件，也可直接选合同）">
+            <FinanceChoicePicker label="关联案件" disabled={!canCreate} load={financeCases} valueChoice={selectedFinanceCase} onPick={row => {
+              setSelectedFinanceCase(row); setPaymentContract(undefined);
+              form.setFieldsValue({ contractId: row?.contractId ?? undefined, paymentPlanId: undefined });
+            }} />
+          </Form.Item>}
+          {financial && selectedFinanceCase && !selectedFinanceCase.contractId && <Alert type="info" title="此案件无需合同，请在案件财务待办中登记收款和开票。" description={<Link to={`/payments?caseFinance=1&task=${encodeURIComponent(selectedFinanceCase.financeTaskId || '')}`}>办理该案件收款与发票</Link>} />}
           {!financial && <Form.Item name="workspaceId" label="工作区" rules={[{ required: true }]}>
             <Select
               aria-label="财务工作区"
@@ -457,7 +481,7 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
                   load={contractChoices}
                   valueChoice={financial ? paymentContract : undefined}
                   disabled={financial ? !canCreate : !branchId || !canReadContract}
-                  onPick={(row) => { resetAnchors(); setPaymentContract(row); }}
+                  onPick={(row) => { resetAnchors(); setPaymentContract(row); setSelectedFinanceCase(undefined); form.setFieldValue('caseId', undefined); }}
                 />
               )}
             </Form.Item>
@@ -618,6 +642,7 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
               loading={busy}
               disabled={
                 !hasPermission(`${kind}.create`) ||
+                (financial && !!selectedFinanceCase && !selectedFinanceCase.contractId) ||
                 (!financial && kind !== 'cost' && !canReadContract) ||
                 (kind === 'refund' && !canReadPayment)
               }

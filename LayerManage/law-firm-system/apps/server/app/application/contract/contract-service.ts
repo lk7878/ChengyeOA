@@ -1,3 +1,5 @@
+import { attachFinanceCase } from '../finance/financial-case-projection';
+import { allocateCaseNumber } from '../case/case-numbering';
 import { screenParties, verifyConflictReview } from '../case/conflict-screen';
 import { notifyDeliveryChange } from '../collaboration/delivery-change';
 // SPEC-010 Task 7: contract-service A —— 合同（CON）创建四来源/提交/审批/驳回/签署。
@@ -88,7 +90,7 @@ import {
   normalizeRequiredText,
   parseIsoDate,
 } from '../../domain/master-data/master-data-validation';
-import { nextCaseNo, nextContractNo, nextEngagementNo } from './contract-number-service';
+import { nextContractNo, nextEngagementNo } from './contract-number-service';
 import { projectContract } from './contract-projection';
 import { buildContractScopeWhere, buildCustomerVisibilityWhere, buildNegotiationScopeWhere } from './contract-scope';
 import {
@@ -524,10 +526,12 @@ export class ContractService {
         });
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(713427891)`;
         const risk = await screenParties(tx, undefined, contract.customerId, {}, true);
+        const newCaseId = randomUUID();
+        const caseNo = await allocateCaseNumber(tx, newCaseId, contract.branchId);
         const createdCase = await tx.case.create({
           data: {
             registrationRequired: true,
-            caseNo: nextCaseNo(),
+            id: newCaseId, caseNo,
             createdBy: this.actor.actorUserId, updatedBy: this.actor.actorUserId, branchId: contract.branchId,
             title: `${customer.name}-${contract.title}`,
             intakeData: { contractNumber: contract.contractNo, ...(contract.signDate ? { signedDate: contract.signDate.toISOString() } : {}), ...(customer.address ? { region: customer.address } : {}) },
@@ -538,6 +542,7 @@ export class ContractService {
           },
         });
         caseId = createdCase.id;
+        await attachFinanceCase(tx, createdCase.id, contract.id);
         await verifyConflictReview(tx,this.actor.actorUserId,caseId,risk,input.conflictReview);
       }
 

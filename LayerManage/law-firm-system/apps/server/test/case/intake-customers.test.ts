@@ -1,3 +1,4 @@
+import { seedCaseNumbering } from '../helpers/case-numbering';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID as key } from 'node:crypto';
@@ -46,7 +47,8 @@ test('case-only lawyer creates canonical own customer, reuses same name+phone, p
   const cases = new CaseService(db, { actorUserId: lawyer.userId }, caseCustomerContext(lawyer));
   const risk = await cases.screenConflict({ customerId: one.customer.id });
   assert.ok(risk);
-  const row = await cases.createCase({ customerId: one.customer.id, lawyerId: lawyer.employeeId!, caseType: '民事' });
+  const numberingOrganizationId = await seedCaseNumbering(db);
+  const row = await cases.createCase({ branchId: numberingOrganizationId, customerId: one.customer.id, lawyerId: lawyer.employeeId!, caseType: '民事' });
   assert.equal(row.customerId, one.customer.id);
   await assert.rejects(cases.createCase({ customerId: hiddenDuplicate.customer.id, lawyerId: lawyer.employeeId!, caseType: '民事' }));
   assert.equal(await db.operationLog.count({ where: { action: 'CASE_INTAKE_CUSTOMER_CREATE' } }), 3);

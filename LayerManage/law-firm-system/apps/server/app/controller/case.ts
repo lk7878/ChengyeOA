@@ -1,3 +1,4 @@
+import { CaseNumberingService } from '../application/case/case-numbering';
 import { CaseSourceService } from '../application/case/case-sources';
 import { CaseIntakeCustomerService } from '../application/case/intake-customers';
 import { auditActor } from '../application/master-data/master-data-factory';
@@ -19,7 +20,7 @@ import {
 import { MasterDataError } from '../domain/master-data/master-data-errors';
 import { assertExactKeys } from '../domain/master-data/master-data-validation';
 
-const CREATE_CASE_BODY_KEYS = ['worksheetId','worksheetValues','conflictReview', 'branchId', 'intakeData', 'attachments', 'title', 'customerId', 'contractId', 'lawyerId', 'teamIds', 'caseType', 'priority', 'fee', 'description'] as const;
+const CREATE_CASE_BODY_KEYS = ['idempotencyKey','worksheetId','worksheetValues','conflictReview', 'branchId', 'intakeData', 'attachments', 'title', 'customerId', 'contractId', 'lawyerId', 'teamIds', 'caseType', 'priority', 'fee', 'description'] as const;
 const UPDATE_CASE_BODY_KEYS = ['conflictReview', 'customerId', 'fee', 'intakeData', 'attachments', 'removeAttachmentIds', 'title', 'lawyerId', 'teamIds', 'caseType', 'priority', 'description', 'result', 'satisfaction', 'isReferrable', 'version'] as const;
 const CLOSE_CASE_BODY_KEYS = ['result', 'satisfaction'] as const;
 const CREATE_TASK_BODY_KEYS = ['name', 'nodeType', 'dueDate', 'remark'] as const;
@@ -30,6 +31,8 @@ const UPLOAD_FILE_BODY_KEYS = ['fileName', 'fileType', 'base64'] as const;
 const FILE_LIST_QUERY_KEYS = ['page', 'pageSize'] as const;
 
 export default class CaseController extends Controller {
+  async numbering() { this.respond(await new CaseNumberingService(this.ctx.prisma, this.ctx.state.authorization).list()); }
+  async saveNumbering() { this.respond(await new CaseNumberingService(this.ctx.prisma, this.ctx.state.authorization).save(this.ctx.request.body as never)); }
   async sources() { this.respond(await new CaseSourceService(this.ctx.prisma, this.ctx.state.authorization).list()); }
   async saveSource() { this.respond(await new CaseSourceService(this.ctx.prisma, this.ctx.state.authorization).save(this.ctx.request.body as never)); }
   /** GET /api/v1/cases（case.read）：案件列表（过滤 + 分页）。 */

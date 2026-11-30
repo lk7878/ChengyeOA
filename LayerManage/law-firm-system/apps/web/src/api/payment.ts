@@ -16,6 +16,7 @@ export type PaymentPlanStatus = (typeof PAYMENT_PLAN_STATUSES)[number];
 
 /** 镜像 apps/server app/application/contract/payment-projection.ts PaymentView（日期传输层为 ISO 串）。 */
 export interface PaymentView {
+  caseId?: string | null;
   linkedCase?: { id: string; caseNo: string; title: string } | null;
   id: string;
   paymentNo: string;
@@ -60,6 +61,7 @@ export interface PaymentPlanView {
 
 /** 镜像 contract-types.ts CreatePaymentInput；amount 必填正数 scale≤2。 */
 export interface CreatePaymentInput {
+  caseId?: string;
   caseNo?: string;
   contractId: string;
   /** 指定冲抵期次；提供时须属该合同。 */
@@ -86,6 +88,7 @@ export interface VoidPaymentInput {
 
 /** 镜像 contract-types.ts ListPaymentsQuery。 */
 export interface ListPaymentsQuery {
+  caseId?: string;
   caseNo?: string;
   page?: number;
   pageSize?: number;

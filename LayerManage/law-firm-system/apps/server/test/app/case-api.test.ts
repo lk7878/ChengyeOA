@@ -1,3 +1,4 @@
+import { seedCaseNumbering } from '../helpers/case-numbering';
 // SPEC-033 Task 3: case HTTP API 端到端测试（案件生命周期 + 任务状态机 + 沟通 + 结案）。
 // 覆盖 plan Task 3 Step 1 三焦点：权限 403 / 状态机 / 审计透传，另含字面量子路由参数透传
 // （PATCH /cases/:id/tasks/:taskId 双参数作用域）与错误码透传。
@@ -15,6 +16,7 @@ process.env.EGG_TYPESCRIPT = 'true';
 
 const app = mm.app();
 let prisma: PrismaClient;
+let numberingOrganizationId: string;
 
 const FULL_CASE_PERMISSIONS = [
   'customer.read', 'contract.read',
@@ -24,7 +26,7 @@ const FULL_CASE_PERMISSIONS = [
 test('case CRUD HTTP exposes full intake, filters new fields and deletes only with permission and current version', async () => {
   const session = await createCaseSession([...FULL_CASE_PERMISSIONS, 'case.delete', 'case.file.read']);
   const customerId = await seedCustomer(), lawyerId = await seedEmployee();
-  const created = await app.httpRequest().post('/api/v1/cases').set(bearer(session.token)).send({ title: 'HTTP完整案件', caseType: '合同纠纷', customerId, lawyerId }).expect(200);
+  const created = await app.httpRequest().post('/api/v1/cases').set(bearer(session.token)).send({ branchId: numberingOrganizationId, title: 'HTTP完整案件', caseType: '合同纠纷', customerId, lawyerId }).expect(200);
   const id = created.body.data.id;
   const updated = await app.httpRequest().put(`/api/v1/cases/${id}`).set(bearer(session.token)).send({ version: 1, customerId, lawyerId, fee: '1234.50', intakeData: { region: '查询地区', contractNumber: 'HT-CRUD', firstPaymentAmount: '100.50' } }).expect(200);
   assert.equal(updated.body.data.version, 2);
@@ -120,6 +122,7 @@ test.before(async () => {
 
 test.beforeEach(async () => {
   await clearTestApplicationData(prisma);
+  numberingOrganizationId = await seedCaseNumbering(prisma);
 });
 
 test.after(async () => {
@@ -183,13 +186,13 @@ test('creates, lists, updates, and reads a case end to end with audit passthroug
   const created = await app.httpRequest()
     .post('/api/v1/cases')
     .set(bearer(session.token))
-    .send({ title: '合同纠纷案', customerId, lawyerId, caseType: '合同纠纷', priority: 'HIGH', fee: '12000.00' })
+    .send({ branchId: numberingOrganizationId, title: '合同纠纷案', customerId, lawyerId, caseType: '合同纠纷', priority: 'HIGH', fee: '12000.00' })
     .expect(200);
   assert.equal(created.body.code, 200);
   assert.equal(created.body.data.status, 'PENDING');
   assert.equal(created.body.data.priority, 'HIGH');
   assert.equal(created.body.data.fee, '12000.00');
-  assert.ok(created.body.data.caseNo.startsWith('CA'), 'case number uses the CA prefix');
+  assert.ok(created.body.data.caseNo.startsWith('CY-TEST0-'), 'case number uses configured organization prefix');
   assert.equal(created.body.data.lawyerId, lawyerId);
   assert.equal(created.body.data.version, 1, 'created case view exposes version 1');
   const caseId = created.body.data.id as string;
@@ -233,7 +236,7 @@ test('enforces the case optimistic lock and version whitelist through the API', 
   const created = await app.httpRequest()
     .post('/api/v1/cases')
     .set(bearer(session.token))
-    .send({ title: '乐观锁案件', customerId, lawyerId: await seedEmployee(), caseType: '民事' })
+    .send({ branchId: numberingOrganizationId, title: '乐观锁案件', customerId, lawyerId: await seedEmployee(), caseType: '民事' })
     .expect(200);
   const caseId = created.body.data.id as string;
   assert.equal(created.body.data.version, 1);
@@ -276,7 +279,7 @@ test('drives the case task state machine and communications through the API, the
   const created = await app.httpRequest()
     .post('/api/v1/cases')
     .set(bearer(session.token))
-    .send({ title: '刑案', customerId, lawyerId: await seedEmployee(), caseType: '刑事' })
+    .send({ branchId: numberingOrganizationId, title: '刑案', customerId, lawyerId: await seedEmployee(), caseType: '刑事' })
     .expect(200);
   const caseId = created.body.data.id as string;
 
@@ -320,6 +323,9 @@ test('drives the case task state machine and communications through the API, the
   assert.equal(withData.body.data.communications.length, 1);
   assert.equal(withData.body.data.communications[0].type, 'WECHAT');
 
+  // New intake must first be accepted; fixture advances only after verifying the HTTP guard.
+  await app.httpRequest().post(`/api/v1/cases/${caseId}/close`).set(bearer(session.token)).send({ result: '未审批' }).expect(409);
+  await prisma.case.update({ where: { id: caseId }, data: { status: 'ACCEPTED' } });
   // 结案 → CLOSED + closedAt；重复结案 → 409。
   const closed = await app.httpRequest()
     .post(`/api/v1/cases/${caseId}/close`)
@@ -368,7 +374,7 @@ test('carries case validation, state-machine, and not-found error codes; scopes 
   const unknownKey = await app.httpRequest()
     .post('/api/v1/cases')
     .set(bearer(session.token))
-    .send({ title: 'x', customerId, caseType: '民事', bogus: true })
+    .send({ branchId: numberingOrganizationId, title: 'x', customerId, caseType: '民事', bogus: true })
     .expect(400);
   assert.equal(unknownKey.body.message, 'VALIDATION_FAILED');
 
@@ -376,7 +382,7 @@ test('carries case validation, state-machine, and not-found error codes; scopes 
   const forgedCustomer = await app.httpRequest()
     .post('/api/v1/cases')
     .set(bearer(session.token))
-    .send({ title: 'x', customerId: randomUUID(), caseType: '民事' })
+    .send({ branchId: numberingOrganizationId, title: 'x', customerId: randomUUID(), caseType: '民事' })
     .expect(400);
   assert.equal(forgedCustomer.body.message, 'VALIDATION_FAILED');
 
@@ -384,7 +390,7 @@ test('carries case validation, state-machine, and not-found error codes; scopes 
   const forgedLawyer = await app.httpRequest()
     .post('/api/v1/cases')
     .set(bearer(session.token))
-    .send({ title: 'x', customerId, lawyerId: randomUUID(), caseType: '民事' })
+    .send({ branchId: numberingOrganizationId, title: 'x', customerId, lawyerId: randomUUID(), caseType: '民事' })
     .expect(400);
   assert.equal(forgedLawyer.body.message, 'VALIDATION_FAILED');
 
@@ -392,12 +398,12 @@ test('carries case validation, state-machine, and not-found error codes; scopes 
   await app.httpRequest()
     .post('/api/v1/cases')
     .set(bearer(session.token))
-    .send({ customerId, caseType: '民事' })
+    .send({ branchId: numberingOrganizationId, customerId, caseType: '民事' })
     .expect(400);
   await app.httpRequest()
     .post('/api/v1/cases')
     .set(bearer(session.token))
-    .send({ title: 'x', customerId, caseType: '民事', priority: 'MAXIMUM' })
+    .send({ branchId: numberingOrganizationId, title: 'x', customerId, caseType: '民事', priority: 'MAXIMUM' })
     .expect(400);
   await app.httpRequest().get('/api/v1/cases?page=0').set(bearer(session.token)).expect(400);
   await app.httpRequest().get('/api/v1/cases?page=abc').set(bearer(session.token)).expect(400);
@@ -419,13 +425,13 @@ test('carries case validation, state-machine, and not-found error codes; scopes 
   const created = await app.httpRequest()
     .post('/api/v1/cases')
     .set(bearer(session.token))
-    .send({ title: '作用域案件', customerId, lawyerId: await seedEmployee(), caseType: '民事' })
+    .send({ branchId: numberingOrganizationId, title: '作用域案件', customerId, lawyerId: await seedEmployee(), caseType: '民事' })
     .expect(200);
   const caseA = created.body.data.id as string;
   const other = await app.httpRequest()
     .post('/api/v1/cases')
     .set(bearer(session.token))
-    .send({ title: '另一案件', customerId, lawyerId: await seedEmployee(), caseType: '民事' })
+    .send({ branchId: numberingOrganizationId, title: '另一案件', customerId, lawyerId: await seedEmployee(), caseType: '民事' })
     .expect(200);
   const caseB = other.body.data.id as string;
   const task = await app.httpRequest()
@@ -464,4 +470,12 @@ test('carries case validation, state-machine, and not-found error codes; scopes 
     .send({ type: 'SMS', content: 'x' })
     .expect(400);
   assert.equal(badComm.body.message, 'VALIDATION_FAILED');
+});
+
+test('case numbering settings reject anonymous callers and ordinary case managers', async () => {
+  await app.httpRequest().get('/api/v1/case-numbering').expect(401);
+  await app.httpRequest().post('/api/v1/case-numbering').send({}).expect(401);
+  const ordinary = await createCaseSession(FULL_CASE_PERMISSIONS);
+  await app.httpRequest().get('/api/v1/case-numbering').set(bearer(ordinary.token)).expect(403);
+  await app.httpRequest().post('/api/v1/case-numbering').set(bearer(ordinary.token)).send({}).expect(403);
 });

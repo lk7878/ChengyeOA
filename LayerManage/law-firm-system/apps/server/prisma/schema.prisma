@@ -1043,6 +1043,9 @@ model AnalysisEngagement {
 // ==================== 财务/收款模块 ====================
 
 model Payment {
+  caseId String?
+  case Case? @relation(fields: [caseId], references: [id], onDelete: Restrict)
+  @@index([caseId])
   id            String    @id @default(uuid())
   financeTaskId String?
   financeTask CaseFinanceTask? @relation(fields: [financeTaskId], references: [id], onDelete: Restrict)
@@ -1089,6 +1092,9 @@ model Payment {
 // ==================== 财务运营模块（SPEC-011 FIN-02~04） ====================
 
 model InvoiceRequest {
+  caseId String?
+  case Case? @relation(fields: [caseId], references: [id], onDelete: Restrict)
+  @@index([caseId])
   id              String    @id @default(uuid())
   requestNo       String    @unique
   contractId      String
@@ -1203,6 +1209,8 @@ model CostEntry {
 // ==================== 案件模块 ====================
 
 model Case {
+  payments Payment[]
+  invoices InvoiceRequest[]
   sealRequest CaseSealRequest?
   registrationRequired Boolean @default(false)
   registrations CaseRegistration[]
@@ -3168,4 +3176,35 @@ model OfficeExecution {
   createdAt DateTime @default(now())
   @@index([requestId,occurredAt])
   @@map("office_execution")
+}
+
+// Append-only numbering rules and reservations. Reservations survive case removal.
+model CaseNumberRule {
+  version Int @id
+  prefix String
+  digits Int
+  effectiveAt DateTime
+  branches Json
+  createdBy String?
+  createdAt DateTime @default(now())
+  @@map("case_number_rule")
+}
+model CaseNumberCounter {
+  organizationId String
+  year Int
+  lastSerial Int @default(0)
+  @@id([organizationId, year])
+  @@map("case_number_counter")
+}
+model CaseNumberReservation {
+  number String @id
+  caseId String @unique
+  organizationId String
+  organizationCode String
+  year Int
+  serial Int
+  ruleVersion Int
+  createdAt DateTime @default(now())
+  @@unique([organizationId, year, serial])
+  @@map("case_number_reservation")
 }
