@@ -17,7 +17,7 @@ export interface Field extends Option {
     prospectAssignee?: boolean;
     assignmentOrganizationId?: string;
     targetTableId?: string;
-    targetSource?: 'LEADS' | 'CHANNELS';
+    targetSource?: 'LEADS' | 'CHANNELS' | 'CASES';
     medicalRelation?:boolean; medicalAutofill?:string;
     primary?: boolean;
     helpText?: string;

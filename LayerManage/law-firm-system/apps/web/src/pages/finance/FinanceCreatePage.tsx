@@ -487,18 +487,22 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
             </Form.Item>
           )}
           {financial && canCreate && paymentContract?.id === contractId && (
+            <>
+            {paymentContract.amountMismatch && <Alert type="warning" showIcon title={`合同金额 ${paymentContract.amount} 元与案件登记收费 ${paymentContract.registeredAmount} 元不一致，请核对合同金额。待收及开票额度仍按合同金额计算。`} />}
             <Descriptions size="small" column={2} items={[
               { key: 'number', label: '合同编号', children: paymentContract.contractNo },
               { key: 'customer', label: '客户', children: paymentContract.customerName },
               { key: 'case', label: '关联案件', children: paymentContract.caseNo || '未关联案件' },
               { key: 'lawyer', label: '主办律师', children: paymentContract.lawyerName || '未设置' },
-              { key: 'received', label: '已收金额', children: `${paymentContract.receivedAmount} 元` },
-              { key: 'outstanding', label: '待收金额', children: `${paymentContract.outstandingAmount} 元` },
+              { key: 'pending', label: '待确认收款', children: `${paymentContract.pendingAmount ?? '0.00'} 元（未计入已确认到账）` },
+              { key: 'received', label: '已确认到账', children: `${paymentContract.receivedAmount} 元` },
+              { key: 'outstanding', label: '合同待收（未扣待确认）', children: `${paymentContract.outstandingAmount} 元` },
               { key: 'terms', label: '付款约定', children: paymentContract.paymentTerms || '未设置' },
               { key: 'amount', label: '合同金额', children: `${paymentContract.amount} 元` },
               { key: 'status', label: '合同状态', children: paymentContract.status === 'PENDING_SIGN' ? '待签署（案件登记已审批）' : paymentContract.status === 'SIGNED' ? '已签署' : paymentContract.status === 'EFFECTIVE' ? '已生效' : paymentContract.status },
               { key: 'org', label: '合同所属组织', children: paymentContract.organizationName },
             ]} />
+            </>
           )}
           {kind === 'payment' && (
             <Form.Item name="paymentPlanId" label="指定应收期次（可选）">

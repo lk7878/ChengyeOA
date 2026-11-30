@@ -1159,3 +1159,56 @@ test('role-only case editor can upload own registration without contract access 
   for(const f of await db.caseFile.findMany({where:{caseId:created.id}}))await fs.rm(path.join(process.cwd(),'var/storage/case-files',f.filePath),{force:true});
  }
 });
+
+test('financial worksheet rejects ordinary business-table relation targets but preserves custom self relations', async () => {
+  const payments = await table('PAYMENTS');
+  await assert.rejects(svc.saveField(payments.id, undefined, { name: '案件编号', type: 'RELATION', required: true, options: { targetTableId: payments.id }, version: 1 }, key()), code('COLLAB_CORE_RELATION_UNSUPPORTED'));
+  await assert.rejects(svc.saveField(payments.id, undefined, { name: '手工案件', type: 'RELATION', options: { targetSource: 'CASES' }, version: 1 }, key()), code('COLLAB_FINANCE_CASE_DERIVED'));
+  const custom = await svc.createTable(base, { name: '普通自定义表' }, key());
+  assert.ok(await svc.saveField(custom.id, undefined, { name: '前置记录', type: 'RELATION', options: { targetTableId: custom.id }, version: 1 }, key()));
+  assert.equal(await db.collabField.count({ where: { tableId: payments.id, type: 'RELATION' } }), 0);
+});
+
+test('financial worksheet shows canonical case and contract numbers without full detail grants, respecting field and organization scope', async () => {
+  const p = await table('PAYMENTS'), i = await table('INVOICES');
+  const contractId = await seed('CONTRACTS');
+  const contract = await db.contract.update({ where: { id: contractId }, data: { contractNo: 'FINANCE-CONTRACT', status: 'SIGNED' } });
+  const row = await db.case.create({ data: { caseNo: 'CASE-CURRENT', title: '不得泄露的案由', customerId: contract.customerId, caseType: '民事', branchId: org, contractId } });
+  // Historical null caseId still resolves only along the existing contract UUID.
+  const payment = await db.payment.create({ data: { paymentNo: key(), contractId, customerId: contract.customerId, amount: 45000, createdBy: user } });
+  const invoice = await db.invoiceRequest.create({ data: { requestNo: key(), contractId, caseId: row.id, customerId: contract.customerId, amount: 10, createdBy: user } });
+  const other = await db.user.create({ data: { username: key(), password: 'unused' } });
+  const workspaceId = (await db.collabBase.findUniqueOrThrow({ where: { id: base } })).workspaceId;
+  const member = await db.collabMember.create({ data: { workspaceId, principalId: other.id, role: 'READER', rowScope: 'ALL' } });
+  const codes = ['payment.read', 'invoice.read'] as const;
+  const actor = { ...svc.actor, userId: other.id, employeeId: null, isSystemSuperAdmin: false, permissionCodes: [...codes], grants: svc.actor.grants.filter(g => codes.includes(g.permissionCode as typeof codes[number])) };
+  const finance = new CollaborationService(db, actor);
+  for (const [t, id] of [[p, payment.id], [i, invoice.id]] as const) {
+    const result = (await finance.record(t.id, id)).record;
+    assert.equal(result.values[t.fields.caseId], row.id);
+    assert.equal(result.displayValues?.[t.fields.caseId], 'CASE-CURRENT');
+    assert.equal(result.displayValues?.[t.fields.contractId], 'FINANCE-CONTRACT');
+    assert.ok(!JSON.stringify(result).includes('不得泄露的案由'));
+  }
+  await db.collabMember.update({ where: { id: member.id }, data: { hiddenFields: [p.fields.caseId, p.fields.contractId] } });
+  const hidden = (await finance.record(p.id, payment.id)).record;
+  assert.equal(hidden.values[p.fields.caseId], undefined);
+  assert.equal(hidden.displayValues?.[p.fields.caseId], undefined);
+  await db.collabMember.update({ where: { id: member.id }, data: { hiddenFields: [] } });
+  const noScope = new CollaborationService(db, { ...actor, grants: actor.grants.map(g => ({ ...g, scopeIds: [] })) });
+  assert.equal((await noScope.query(p.id, {})).total, 0);
+  await assert.rejects(svc.saveRecord(p.id, payment.id, { schemaVersion: 1, version: 1, values: { [p.fields.caseId]: key() } }, key()));
+  // No-contract receipts use the finance task UUID, including old rows without a direct caseId.
+  const noContract = await db.case.create({ data: { caseNo: 'NO-CONTRACT-CASE', title: '合成无需合同案件', customerId: contract.customerId, caseType: '民事', branchId: org } });
+  const reg = await db.caseRegistration.create({ data: { caseId: noContract.id, tableId: key(), caseVersion: 1, recordVersion: 1, submittedBy: user, reviewerId: user, status: 'APPROVED' } });
+  const task = await db.caseFinanceTask.create({ data: { caseId: noContract.id, registrationId: reg.id, caseNo: 'OLD-SNAPSHOT', customerName: '合成客户', customerId: contract.customerId, branchId: org, amount: 50, snapshot: {}, createdBy: user } });
+  const receipt = await db.payment.create({ data: { paymentNo: key(), financeTaskId: task.id, customerId: contract.customerId, amount: 50, createdBy: user } });
+  const displayed = (await finance.record(p.id, receipt.id)).record;
+  assert.equal(displayed.values[p.fields.caseId], noContract.id);
+  assert.equal(displayed.displayValues?.[p.fields.caseId], 'NO-CONTRACT-CASE');
+  assert.equal(displayed.values[p.fields.contractId], null);
+  const foreignId = key();
+  const foreign = await db.organization.create({ data: { id: foreignId, code: key(), name: '不可见所', type: 'FIRM', path: '/' + foreignId } });
+  await db.contract.update({ where: { id: contract.id }, data: { branchId: foreign.id } });
+  assert.equal((await finance.query(i.id, {})).total, 0, 'worksheet organization still narrows all-domain grants');
+});

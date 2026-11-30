@@ -142,6 +142,7 @@ export const domainSources = {
     columns: [
       ['paymentNo', '收款编号', 'TEXT'],
       ['contractId', '关联合同', 'TEXT'],
+      ['caseId', '案件编号', 'TEXT'],
       ['customerId', '关联客户', 'TEXT'],
       ['amount', '收款金额', 'CURRENCY'],
       ['method', '收款方式', 'TEXT'],
@@ -166,6 +167,7 @@ export const domainSources = {
     columns: [
       ['requestNo', '开票申请编号', 'TEXT'],
       ['contractId', '关联合同', 'TEXT'],
+      ['caseId', '案件编号', 'TEXT'],
       ['customerId', '关联客户', 'TEXT'],
       ['amount', '开票金额', 'CURRENCY'],
       ['status', '开票状态', 'TEXT'],
@@ -595,6 +597,9 @@ export class WorkspaceDomainSource {
         linked.customerName = Prisma.sql`(SELECT u.name FROM (SELECT b.id,b.name FROM customer b LEFT JOIN lead l ON l.id=b."sourceLeadId" WHERE ${await this.scope('CUSTOMERS', access)}) u WHERE u.id=b."customerId")`;
       else linked.customerName = Prisma.sql`NULL::text`;
     }
+    if (table.source === 'PAYMENTS' || table.source === 'INVOICES') {
+      linked.caseId = Prisma.sql`COALESCE(b."caseId", (SELECT fc.id FROM "case" fc WHERE fc."contractId"=b."contractId"), ${table.source === 'PAYMENTS' ? Prisma.sql`ft."caseId"` : Prisma.sql`NULL::text`})`;
+    }
     if (table.source === 'PAYMENTS') {
       const invoice = contractInvoiceProjection(Prisma.sql`b."contractId"`);
       linked.invoiceStatus = Prisma.sql`CASE WHEN b."contractId" IS NULL THEN b."invoiceStatus" ELSE ${invoice.status} END`;
@@ -776,7 +781,22 @@ export class WorkspaceDomainSource {
       ['paymentId', 'payment.read'],
     ] as const) {
       const field = fields.find((f) => object(f.options).businessKey === key);
-      if (!field || !rows.length || !this.actor.permissionCodes.includes(permission)) continue;
+      if (!field || !rows.length || object(field.options).worksheetMasked) continue;
+      if ((source === 'PAYMENTS' || source === 'INVOICES') && (key === 'contractId' || key === 'caseId')) {
+        // Recheck the financial row scope; related business detail permissions are intentionally separate.
+        const targets = await this.db.$queryRaw<Array<{ targetId: string; label: string }>>(Prisma.sql`
+          SELECT ${key === 'contractId' ? Prisma.sql`c.id` : Prisma.sql`fc.id`} AS "targetId",
+                 ${key === 'contractId' ? Prisma.sql`c."contractNo"` : Prisma.sql`fc."caseNo"`} AS label
+          FROM ${this.from(source)}
+          LEFT JOIN "case" fc ON fc.id=COALESCE(b."caseId",(SELECT cc.id FROM "case" cc WHERE cc."contractId"=b."contractId"),${source === 'PAYMENTS' ? Prisma.sql`ft."caseId"` : Prisma.sql`NULL::text`}) AND fc."deletedAt" IS NULL
+          WHERE b.id IN (${Prisma.join(rows.map(r => r.id))}) AND ${await this.scope(source, access)}`);
+        const labels = new Map(targets.filter(t => t.targetId && t.label).map(t => [t.targetId, t.label]));
+        // Never fall back to a raw foreign key when a link is unavailable.
+        for (const row of rows) { const id = object(row.values)[field.id]; if (typeof id === 'string' && !labels.has(id)) labels.set(id, '关联记录不可用'); }
+        relatedLabels[field.id] = labels;
+        continue;
+      }
+      if (!this.actor.permissionCodes.includes(permission)) continue;
       const targetIds = rows
         .map((row) => object(row.values)[field.id])
         .filter((id): id is string => typeof id === 'string');

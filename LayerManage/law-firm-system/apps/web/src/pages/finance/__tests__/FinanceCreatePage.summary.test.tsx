@@ -80,3 +80,14 @@ test('no-contract case links to its stable financial task and prevents a contrac
   expect(link).toHaveAttribute('href', '/payments?caseFinance=1&task=task-one');
   expect(screen.getByRole('button', { name: '保存单据' })).toBeDisabled();
 });
+
+test('pending receipt is separate from confirmed cash and a legacy amount mismatch is explained', async () => {
+  mocks.get.mockResolvedValue({ total: 1, list: [{ ...choice, amount: '0.00', receivedAmount: '0.00', outstandingAmount: '0.00', pendingAmount: '45000.00', registeredAmount: '45000.00', amountMismatch: true }] });
+  render(<MemoryRouter initialEntries={['/?contract=contract-one']}><FinanceCreatePage kind="invoice" /></MemoryRouter>);
+  await screen.findByText(/合同金额 0.00 元与案件登记收费 45000.00 元不一致/);
+  expect(screen.getByText('待确认收款')).toBeInTheDocument();
+  expect(screen.getByText('45000.00 元（未计入已确认到账）')).toBeInTheDocument();
+  expect(screen.getByText('已确认到账')).toBeInTheDocument();
+  expect(screen.getByText('合同待收（未扣待确认）')).toBeInTheDocument();
+  expect(mocks.create).not.toHaveBeenCalled();
+});

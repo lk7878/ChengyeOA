@@ -13,6 +13,9 @@ export interface FinanceChoice {
   financeTaskId?: string;
   caseNo?: string;
   lawyerName?: string;
+  pendingAmount?: string;
+  registeredAmount?: string;
+  amountMismatch?: boolean;
   receivedAmount?: string;
   outstandingAmount?: string;
   paymentTerms?: string | null;

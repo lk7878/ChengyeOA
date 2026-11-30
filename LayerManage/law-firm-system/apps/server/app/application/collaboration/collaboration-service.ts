@@ -1791,6 +1791,7 @@ export class CollaborationService {
         if (Number(missing[0].count)) fail('COLLAB_REQUIRED_BACKFILL_REQUIRED', 409);
       }
       const options = validateOptions(type, input.options ?? previous?.options ?? {});
+      if (type === 'RELATION' && options.targetSource === 'CASES' && ['PAYMENTS', 'INVOICES'].includes(table.source)) fail('COLLAB_FINANCE_CASE_DERIVED', 409);
       if (assignmentField) options.prospectAssignee = true;
       else if (options.prospectAssignee) fail('COLLAB_INVALID_OPTIONS');
       if (previous && ['SINGLE_SELECT', 'MULTI_SELECT'].includes(type)) {

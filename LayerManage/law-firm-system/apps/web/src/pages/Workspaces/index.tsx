@@ -1,3 +1,4 @@
+import { CASE_RELATION_TARGET, relationTargets } from '@/features/workspaces/relation-targets';
 import { FieldManagement } from '@/features/workspaces/FieldManagement';
 import CaseRegistration from '@/features/workspaces/CaseRegistration';
 import MoveTable from '@/features/workspaces/MoveTable';
@@ -97,6 +98,7 @@ export default function WorkspacesPage() {
 export function WorkspaceEditor({ businessMode = false }: { businessMode?: boolean }) {
   const { sourceLabel } = useMenuLabels();
   const { gridRef, bodyHeight } = useGridViewport();
+  const canReadCases = useAuthStore(s => s.hasPermission('case.read'));
   const superAdmin = useAuthStore(state=>!!state.authorization?.isSystemSuperAdmin);
   const appearance = useAppearance();
   const saveAppearance = useAppearanceStore(state => state.save);
@@ -584,6 +586,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
             }));
         if (values.type === 'RELATION') {
           if (previous?.options.targetSource) options.targetSource=previous.options.targetSource;
+          else if (values.targetTableId === CASE_RELATION_TARGET) options.targetSource = 'CASES';
           else options.targetTableId = values.targetTableId;
         }
         const url = '/tables/' + tableId + '/fields' + (previous ? '/' + previous.id : '');
@@ -2068,13 +2071,11 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                       <Input.TextArea rows={4} />
                     </Form.Item>
                   ) : form.getFieldValue('type') === 'RELATION' && dialog.field?.options.targetSource ? (
-                    <Form.Item label="关联业务"><Input disabled value={dialog.field.options.targetSource === 'LEADS' ? '线索表' : '渠道表'} /></Form.Item>
+                    <Form.Item label="关联业务"><Input disabled value={dialog.field.options.targetSource === 'LEADS' ? '线索表' : dialog.field.options.targetSource === 'CASES' ? '案件管理（业务记录）' : '渠道表'} /></Form.Item>
                   ) : form.getFieldValue('type') === 'RELATION' ? (
-                    <Form.Item name="targetTableId" label="关联数据表" rules={[{ required: true }]}>
+                    <Form.Item name="targetTableId" label="关联数据表" rules={[{ required: true }]} extra={['PAYMENTS', 'INVOICES'].includes(detail?.table.source ?? '') ? '案件编号由系统按合同或案件财务待办自动关联，请使用已有“案件编号”列；此处仅支持普通自定义表。' : '仅列出可用的普通自定义表及有读取权限的案件业务记录。'}>
                       <Select
-                        options={tables
-                          .filter((t) => !t.archived)
-                          .map((t) => ({ value: t.id, label: t.name }))}
+                        options={relationTargets(tables, detail?.table.source, canReadCases)}
                       />
                     </Form.Item>
                   ) : null

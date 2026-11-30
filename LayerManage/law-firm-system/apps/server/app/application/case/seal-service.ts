@@ -1,3 +1,4 @@
+import { registeredAgencyFee } from './registration-fee';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Prisma, PrismaClient, CaseRegistration } from '@prisma/client';
@@ -30,7 +31,7 @@ export async function createSealRequest(tx: Prisma.TransactionClient, request: C
     const contractNo = await allocateRegistrationNumber(tx, row.id, request.numberCode || '');
     contract = await tx.contract.create({ data: { contractNo, contractType: 'FORMAL', title: row.title,
       customerId: row.customerId, sourceType: 'CASE', sourceId: row.id, branchId: row.branchId,
-      amount: row.fee ?? new Prisma.Decimal(intake.fixedAgencyFee || intake.baseAgencyFee || '0'), status: 'PENDING_SIGN',
+      amount: registeredAgencyFee(intake) ?? row.fee, status: 'PENDING_SIGN',
       createdBy: request.submittedBy, approvedBy: actorId, approvedAt: new Date(), submittedBy: request.submittedBy,
       submittedAt: request.createdAt, terms: JSON.stringify(intake),
       signDate: intake.signedDate ? new Date(intake.signedDate) : null,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { paymentContractChoices } from '../../app/application/contract/payment-contract-choices';
+import { financeContractChoices, paymentContractChoices } from '../../app/application/contract/payment-contract-choices';
 import { ReceivableService } from '../../app/application/contract/receivable-service';
 import { AuthorizationContext } from '../../app/application/authorization/authorization-service';
 import { PermissionCode } from '../../app/domain/authorization/authorization-types';
@@ -45,6 +45,16 @@ test('receipt candidates search business identifiers and use the same finance sc
     await assert.rejects(service(actor).createPayment({ contractId: contracts[22].id, amount: '1', paidAt: '2026-11-26T00:00:00.000Z' }), { code: 'CONTRACT_STATE_TRANSITION_INVALID' });
     const saved = await service(single).createPayment({ contractId: contracts[0].id, amount: '1', paidAt: '2026-11-26T00:00:00.000Z' });
     assert.equal(saved.contractId, contracts[0].id);
+    await db.contract.update({ where: { id: contracts[0].id }, data: { amount: 0, sourceType: 'CASE', terms: JSON.stringify({ fixedAgencyFee: '45000.00' }) } });
+    await db.payment.update({ where: { id: saved.id }, data: { amount: 45000 } });
+    await db.payment.create({ data: { paymentNo: 'VOID-EXCLUDED', contractId: contracts[0].id, customerId: customer.id, amount: 99, status: 'VOIDED', createdBy: user.id } });
+    const pending = (await query('CASE-EXACT')).list[0];
+    assert.equal(pending.receivedAmount, '0.00'); assert.equal(pending.pendingAmount, '45000.00');
+    assert.equal(pending.amount, '0.00'); assert.equal(pending.outstandingAmount, '0.00');
+    assert.equal(pending.registeredAmount, '45000.00'); assert.equal(pending.amountMismatch, true);
+    assert.equal((await db.payment.findUniqueOrThrow({ where: { id: saved.id } })).status, 'PENDING');
+    const invoiceActor: AuthorizationContext = { ...actor, permissionCodes: ['invoice.create'], grants: actor.grants.map(g => ({ ...g, permissionCode: 'invoice.create', resource: 'invoice' })) };
+    assert.equal((await financeContractChoices(db, invoiceActor, { id: contracts[0].id, keyword: '', page: 1 }, 'invoice.create')).list[0].pendingAmount, '45000.00');
     await db.contract.update({ where: { id: contracts[0].id }, data: { status: 'TERMINATED' } });
     assert.equal((await query('', 1, single)).total, 21);
     await assert.rejects(service(single).createPayment({ contractId: contracts[0].id, amount: '1', paidAt: '2026-11-26T00:00:00.000Z' }), { code: 'CONTRACT_STATE_TRANSITION_INVALID' });
