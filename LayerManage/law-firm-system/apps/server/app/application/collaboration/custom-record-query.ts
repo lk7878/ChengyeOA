@@ -58,6 +58,7 @@ export async function queryCustomRecords(
     .filter((row) => row.id !== null)
     .map((row) => ({
       id: row.id,
+      officeRequestId: row.officeRequestId ?? null,
       tableId: row.tableId,
       values: row.values,
       createdBy: row.createdBy,

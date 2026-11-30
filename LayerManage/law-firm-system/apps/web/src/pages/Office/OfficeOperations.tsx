@@ -1,0 +1,67 @@
+import { useEffect, useState } from 'react';
+import { Alert, Button, DatePicker, Form, Input, InputNumber, Select, Space, Statistic, Table, Tabs, Tag } from 'antd';
+import dayjs from 'dayjs';
+import Modal from '@/components/DraggableModal';
+import WorkflowForm from '../approvals/visual/WorkflowForm';
+import { download, errorText, get, post, type FormField, type Values, type Option } from '../approvals/visual/api';
+import { useNavigate } from 'react-router';
+
+type Kind = 'OFFICE_SUPPLIES' | 'REIMBURSEMENT';
+const names: Record<Kind,string> = { OFFICE_SUPPLIES:'办公用品申领', REIMBURSEMENT:'日常报销' };
+const states: Record<string,string> = {RETURNED:'退回待修改',PENDING:'审批中',APPROVED:'待办理',PARTIAL:'部分办理',COMPLETED:'已办完',REJECTED:'已驳回',WITHDRAWN:'已撤回'};
+interface Row {id:string;workflowId:string;kind:Kind;applicantName:string;organizationName:string;status:string;version:number;content:Values;fulfilled:Record<string,string>;requestedAmount:string;approvedAmount:string;paidAmount:string;approvedAt?:string;canExecute:boolean;events:Array<{id:string;kind:string;amount:string;occurredAt:string;payload:{method?:string;account?:string;proofIds?:string[];quantities?:Record<string,string>;note?:string}}>}
+interface Policy {organizationId:string;reviewerId:string;suppliesBaseId?:string;expenseTableId?:string;version?:number;enabled?:boolean}
+interface PolicyOptions {policies:Policy[];organizations:Option[];users:Option[];tables:Array<{id:string;name:string;baseId:string;inventoryKind:string;base:{name:string}}>}
+const optionsFor = (rows:Option[]) => rows.map(r=>({value:r.id,label:r.name}));
+export default function OfficeOperations() {
+  const navigate=useNavigate();
+  const [options,setOptions]=useState<{organizations:Option[];fields:Record<Kind,FormField[]>;admin:boolean;canApply:boolean}>();
+  const [result,setResult]=useState<{rows:Row[];total:number;totals:Record<string,string>}>();
+  const [kind,setKind]=useState<Kind>('OFFICE_SUPPLIES'),[page,setPage]=useState(1),[period,setPeriod]=useState<string[]>([]),[revision,setRevision]=useState(0);
+  const [error,setError]=useState(''),[busy,setBusy]=useState(false),[applying,setApplying]=useState(false),[organizationId,setOrganizationId]=useState<string>();
+  const [values,setValues]=useState<Values>({}),[executing,setExecuting]=useState<Row>(),[execution,setExecution]=useState<Values>({});
+  const [history,setHistory]=useState<Row>(),[policyOptions,setPolicyOptions]=useState<PolicyOptions>(),[policy,setPolicy]=useState<Partial<Policy>>({});
+  const [requestKey,setRequestKey]=useState(crypto.randomUUID());
+  const refresh=()=>setRevision(v=>v+1);
+  useEffect(()=>{let live=true;get<typeof options>('/office/options').then(v=>{if(live)setOptions(v)}).catch(e=>{if(live)setError(errorText(e))});return()=>{live=false}},[revision]);
+  useEffect(()=>{let live=true;get<typeof result>(`/office/requests?kind=${kind}&page=${page}${period.length===2?'&from='+period[0]+'&to='+period[1]:''}`).then(v=>{if(live){setResult(v);setError('')}}).catch(e=>{if(live)setError(errorText(e))});return()=>{live=false}},[kind,page,period,revision]);
+  const run=async(fn:()=>Promise<void>)=>{setBusy(true);setError('');try{await fn();setRequestKey(crypto.randomUUID());refresh()}catch(e){setError(errorText(e))}finally{setBusy(false)}};
+  const openPolicies=()=>run(async()=>{const v=await get<PolicyOptions>('/office/policies');setPolicyOptions(v);setPolicy({})});
+  const apply=()=>run(async()=>{const i=await post<{id:string}>('/office/requests',{kind,organizationId,content:values},requestKey);setApplying(false);navigate('/approvals?instance='+i.id)});
+  const execute=()=>run(async()=>{await post('/office/requests/'+executing!.id+'/execute',{version:executing!.version,...execution},requestKey);setExecuting(undefined)});
+  return <main className="unified-area-page">
+    <Space wrap style={{justifyContent:'space-between',width:'100%'}}><h1>申领与报销</h1><Space wrap><Button onClick={()=>navigate('/approvals?role=TODO')}>待我审批</Button><Button onClick={refresh}>刷新</Button>{options?.admin&&<Button onClick={openPolicies}>组织规则与台账</Button>}<Button disabled={!options?.canApply} type="primary" onClick={()=>{setValues({});setOrganizationId(options?.organizations[0]?.id);setRequestKey(crypto.randomUUID());setApplying(true)}}>发起{names[kind]}</Button></Space></Space>
+    {error&&<Alert type="error" showIcon title={error} style={{marginBottom:12}}/>}
+    <Tabs activeKey={kind} onChange={k=>{setKind(k as Kind);setPage(1)}} items={Object.entries(names).map(([key,label])=>({key,label}))}/>
+    <Space wrap style={{marginBottom:16}}><span>统计期间</span><DatePicker.RangePicker onChange={(_,s)=>{setPeriod(s[0]&&s[1]?s:[]);setPage(1)}}/></Space>
+    {kind==='REIMBURSEMENT'&&<div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(150px,1fr))',gap:16,marginBottom:20}}>{[['requested','申请金额'],['approved','期间核准成本'],['paid','期间实际已付'],['unpaid','当前待付款']].map(([k,title])=><Statistic key={k} title={title+'（元）'} value={result?.totals[k]??0} precision={2}/>)}</div>}
+    {period.length===2&&<p>列表按申请日期筛选；核准成本按最终通过日期、实际付款按付款日期统计。</p>}
+    <Table<Row> rowKey="id" dataSource={result?.rows??[]} scroll={{x:950}} pagination={{current:page,pageSize:20,total:result?.total??0,onChange:setPage}} columns={[
+      {title:'申请人 / 组织',render:(_,r)=><>{r.applicantName}<br/>{r.organizationName}</>},
+      {title:'用途 / 事由',render:(_,r)=>String(r.content.reason??'')},
+      ...(kind==='REIMBURSEMENT'?[{title:'申请 / 核准 / 已付（元）',render:(_:unknown,r:Row)=>`${r.requestedAmount} / ${r.approvedAmount} / ${r.paidAmount}`}]:[{title:'申领明细',render:(_:unknown,r:Row)=>(r.content.lines as Values[]).map((l,i)=><div key={i}>{String(l.item)} · {String(l.spec)} · {r.fulfilled[i]??0} / {String(l.quantity)} {String(l.unit)}</div>)}]),
+      {title:'状态',render:(_,r)=><Tag>{states[r.status]??r.status}</Tag>},
+      {title:'操作',render:(_,r)=><Space wrap><Button onClick={()=>navigate('/approvals?instance='+r.workflowId)}>审批详情</Button><Button onClick={()=>setHistory(r)}>办理记录</Button>{r.canExecute&&<Button onClick={()=>{setExecuting(r);setExecution({occurredAt:dayjs().format('YYYY-MM-DD'),quantities:{},proofIds:[]});setRequestKey(crypto.randomUUID())}}>{kind==='REIMBURSEMENT'?'登记付款':'登记领用'}</Button>}</Space>},
+    ]}/>
+    <Modal title={'发起'+names[kind]} open={applying} width={800} onCancel={()=>!busy&&setApplying(false)} onOk={apply} confirmLoading={busy} okText="提交行政审核" okButtonProps={{disabled:!organizationId}} destroyOnHidden>
+      {error&&<Alert type="error" title={error}/>}<Form layout="vertical"><Form.Item label="申请人所属组织" required><Select value={organizationId} onChange={setOrganizationId} options={optionsFor(options?.organizations??[])} placeholder="选择已配置审批规则的本人任职组织"/></Form.Item></Form>
+      <WorkflowForm fields={(options?.fields[kind]??[]).filter(f=>f.key!=='approvedAmount')} values={values} onChange={setValues} editable={(options?.fields[kind]??[]).filter(f=>f.key!=='approvedAmount').map(f=>f.key)} users={[]}/>
+    </Modal>
+    <Modal title={executing?.kind==='REIMBURSEMENT'?'登记实际付款':'登记实际领用'} open={!!executing} onCancel={()=>!busy&&setExecuting(undefined)} onOk={execute} confirmLoading={busy} okText="确认登记" width={700} destroyOnHidden>
+      {error&&<Alert type="error" title={error}/>}
+      <Form layout="vertical"><Form.Item label="实际办理日期" required><DatePicker value={dayjs(String(execution.occurredAt))} onChange={d=>setExecution({...execution,occurredAt:d?.format('YYYY-MM-DD')})}/></Form.Item>
+      {executing?.kind==='REIMBURSEMENT'?<><p>待付：{(Number(executing.approvedAmount)-Number(executing.paidAmount)).toFixed(2)} 元；收款人：{String(executing.content.payee)}，{String(executing.content.bank)}，{String(executing.content.account)}</p><Form.Item label="本次付款金额（元）" required><InputNumber min={0.01} precision={2} value={execution.amount as number} onChange={v=>setExecution({...execution,amount:v})}/></Form.Item><Form.Item label="付款方式" required><Input value={execution.method as string} onChange={e=>setExecution({...execution,method:e.target.value})}/></Form.Item><Form.Item label="付款账户" required><Input value={execution.account as string} onChange={e=>setExecution({...execution,account:e.target.value})}/></Form.Item>
+      <WorkflowForm fields={[{key:'proofIds',label:'付款凭证',type:'file',required:true}]} values={execution} onChange={setExecution} editable={['proofIds']} users={[]}/></>:
+      (executing?.content.lines as Values[]??[]).map((l,i)=><Form.Item key={i} label={`${l.item} / ${l.spec}（已发 ${executing?.fulfilled[i]??0}，申请 ${l.quantity} ${l.unit}）`}><InputNumber min={0} precision={3} value={(execution.quantities as Record<string,number>)?.[i]} onChange={v=>setExecution({...execution,quantities:{...execution.quantities as Values,[i]:v??0}})}/></Form.Item>)}
+      <Form.Item label="备注"><Input.TextArea value={execution.note as string} onChange={e=>setExecution({...execution,note:e.target.value})}/></Form.Item></Form>
+    </Modal>
+    <Modal open={!!history} title="办理记录" footer={null} width={750} onCancel={()=>setHistory(undefined)}>{history?.events.length===0?<p>尚无实际领用或付款记录</p>:history?.events.map(e=><div key={e.id} style={{padding:12,borderBottom:'1px solid #ddd'}}>{dayjs(e.occurredAt).format('YYYY-MM-DD')} · {e.kind==='PAY'?`付款 ${e.amount} 元 · ${e.payload.method} · ${e.payload.account}`:Object.entries(e.payload.quantities??{}).map(([i,q])=>`${(history.content.lines as Values[])[Number(i)]?.item} ${q}`).join('；')}<p>{e.payload.note}</p>{e.payload.proofIds?.map((id,i)=><Button key={id} onClick={()=>download(id,history.workflowId).catch(e=>setError(errorText(e)))}>付款凭证 {i+1}</Button>)}</div>)}</Modal>
+    <Modal open={!!policyOptions} title="组织审批规则与台账" width={700} onCancel={()=>!busy&&setPolicyOptions(undefined)} onOk={()=>run(async()=>{await post('/office/policies',policy);setPolicyOptions(undefined)})} confirmLoading={busy} okText="保存规则" destroyOnHidden>{error&&<Alert type="error" title={error}/>}<Form layout="vertical">
+      <Form.Item label="适用组织（包含下属；更具体的规则优先）" required><Select showSearch optionFilterProp="label" value={policy.organizationId} options={optionsFor(policyOptions?.organizations??[])} onChange={id=>setPolicy(policyOptions?.policies.find(p=>p.organizationId===id)??{organizationId:id})}/></Form.Item>
+      <Form.Item label="行政首审人" required><Select showSearch optionFilterProp="label" value={policy.reviewerId} options={optionsFor(policyOptions?.users??[])} onChange={id=>setPolicy({...policy,reviewerId:id})}/></Form.Item>
+      <Form.Item label="办公用品台账"><Select allowClear value={policy.suppliesBaseId} options={policyOptions?.tables.filter(t=>t.inventoryKind==='OFFICE_REGISTER').map(t=>({value:t.baseId,label:t.base.name+' / '+t.name}))} onChange={id=>setPolicy({...policy,suppliesBaseId:id})}/></Form.Item>
+      <Form.Item label="行政费用台账"><Select allowClear value={policy.expenseTableId} options={policyOptions?.tables.filter(t=>t.inventoryKind==='ADMIN_EXPENSES').map(t=>({value:t.id,label:t.base.name+' / '+t.name}))} onChange={id=>setPolicy({...policy,expenseTableId:id})}/></Form.Item>
+      <p>最终会签通过时确认核准成本；实际领用和付款另行登记。已有审批沿用提交时的规则。</p>
+    </Form></Modal>
+  </main>;
+}

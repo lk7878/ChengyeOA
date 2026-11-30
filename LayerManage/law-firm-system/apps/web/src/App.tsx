@@ -70,6 +70,7 @@ import PositionPage from './pages/Position';
 import ProfessionalTeamPage from './pages/ProfessionalTeam';
 import ChannelCreatePage from './pages/Channel/ChannelCreatePage';
 import ChannelRecordPage from './pages/Channel/ChannelRecordPage';
+import OfficeOperations from './pages/Office/OfficeOperations';
 import VisualApprovals from './pages/approvals/visual/VisualApprovals';
 import NotificationPage from './pages/Notification';
 import CalendarPage from './pages/Calendar';
@@ -303,6 +304,8 @@ function SessionBootstrap() {
             }
           />
           <Route path="/case-seals" element={<AuthorizedPage permission="case.seal.manage"><CaseSealsPage /></AuthorizedPage>} />
+          <Route path="/office-operations" element={<AuthorizedPage permission="approval.read"><OfficeOperations /></AuthorizedPage>} />
+          <Route path="/analytics/office" element={<AuthorizedPage permission="approval.read"><OfficeOperations /></AuthorizedPage>} />
           <Route path="/case-performance" element={<CasePerformancePage />} />
           <Route path="/cases" element={<CaseWorkspacePage />} />
           <Route path="/cases/:id/assessments" element={<AssessmentPage/>}/>

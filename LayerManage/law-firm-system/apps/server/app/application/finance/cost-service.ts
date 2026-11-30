@@ -282,6 +282,7 @@ export class CostService {
     return crmTransaction(this.prisma, transaction, async (tx) => {
       await tx.$queryRaw`SELECT id FROM cost_entry WHERE id = ${costId} FOR UPDATE`;
       const before = await this.probeCostEntry(tx, costId, scopeWhere);
+      if (before.sourceWorkflowId) throw new MasterDataError('VALIDATION_FAILED', 409);
       const version = normalizeNonNegativeInteger(input.version);
       const data: Prisma.CostEntryUpdateManyMutationInput = {
         updatedBy: this.actor.actorUserId,
@@ -353,6 +354,7 @@ export class CostService {
     return crmTransaction(this.prisma, transaction, async (tx) => {
       await tx.$queryRaw`SELECT id FROM cost_entry WHERE id = ${costId} FOR UPDATE`;
       const before = await this.probeCostEntry(tx, costId, scopeWhere);
+      if (before.sourceWorkflowId) throw new MasterDataError('VALIDATION_FAILED', 409);
       const flipped = await tx.costEntry.updateMany({
         where: { id: before.id, deletedAt: null },
         data: {

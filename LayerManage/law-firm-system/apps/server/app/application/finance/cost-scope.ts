@@ -24,6 +24,7 @@ export async function buildCostScopeWhere(
     });
     if (users.length) clauses.push({ createdBy: { in: users.map((user) => user.id) } });
   }
+  for (const o of resolved.organizationTargets) clauses.push({ sourceWorkflowId: { not: null }, AND: [{ OR: [{ organizationPath: o.path }, ...(o.includeDescendants ? [{ organizationPath: { startsWith: o.path.endsWith('/') ? o.path : o.path+'/' } }] : [])] }, ...(o.excludedDescendantPaths ?? []).map(p => ({ NOT: { OR: [{ organizationPath:p }, { organizationPath:{ startsWith:p.endsWith('/')?p:p+'/' } }] } }))] });
   if (resolved.organizationTargets.length) {
     const organizations = await reader.organization.findMany({
       where: buildOrganizationScopeWhere(resolved),
@@ -31,9 +32,9 @@ export async function buildCostScopeWhere(
     });
     const ids = organizations.map((org) => org.id);
     if (ids.length) {
-      clauses.push({ case: { branchId: { in: ids } } });
+      clauses.push({ sourceWorkflowId: null, case: { branchId: { in: ids } } });
       const creators = await costCreatorIds(reader, ids);
-      if (creators.length) clauses.push({ caseId: null, createdBy: { in: creators } });
+      if (creators.length) clauses.push({ sourceWorkflowId: null, caseId: null, createdBy: { in: creators } });
     }
   }
   // No reliable cost team identity exists; team-only grants match no rows.

@@ -1,3 +1,4 @@
+import OfficeCasePicker from '../../Office/OfficeCasePicker';
 import FilePreviewButton from '@/features/files/FilePreviewButton';
 import RecordPicker from './RelationPicker';
 import type { RelationSnapshots } from '../../../../../server/app/domain/workflow/relation-display';
@@ -49,7 +50,8 @@ export default function WorkflowForm({
           const disabled = !editable.includes(f.key) || ['formula', 'moneyUpper'].includes(f.type),
             value = display[f.key];
           let control;
-          switch (f.type) {
+          if (f.businessLookup === 'case') control = <OfficeCasePicker value={typeof value === 'string' ? value : undefined} onChange={v=>change(f.key,v)} disabled={disabled || preview}/>;
+          else switch (f.type) {
             case 'number':
               control = (
                 <InputNumber

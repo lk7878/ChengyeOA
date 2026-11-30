@@ -2880,6 +2880,7 @@ export class CollaborationService {
     const initial = await this.tableAccess(tableId, this.db, 2);
     return this.write(key, ['record.reverse', tableId, operationId, direction], async (tx) => {
       await this.lock(tx, initial.access.workspaceId, true);
+      if (['OFFICE_INBOUND','OFFICE_OUTBOUND','OFFICE_REGISTER'].includes(initial.table.inventoryKind || '')) await tx.$queryRaw`SELECT id FROM collab_base WHERE id=${initial.table.baseId} FOR UPDATE`;
       if (['OFFICE_STOCK', 'ADMIN_MEETINGS', ...caseArchiveKinds].includes(initial.table.inventoryKind || '')) await tx.$queryRaw`SELECT id FROM collab_table WHERE id=${tableId} FOR UPDATE`;
       await tx.$queryRaw`SELECT id FROM collab_record_operation WHERE id = ${operationId} FOR UPDATE`;
       const operation = await tx.collabRecordOperation.findFirst({
@@ -3423,6 +3424,7 @@ export class CollaborationService {
         await this.lock(tx, initial.access.workspaceId, true);
         const { table, access, fields } = await this.tableAccess(tableId, tx, 2);
         if (table.source !== 'CUSTOM') fail('COLLAB_USE_BUSINESS_ACTION', 409);
+        if (['OFFICE_INBOUND','OFFICE_OUTBOUND','OFFICE_REGISTER'].includes(table.inventoryKind || '')) await tx.$queryRaw`SELECT id FROM collab_base WHERE id=${table.baseId} FOR UPDATE`;
         if (['OFFICE_STOCK', 'ADMIN_MEETINGS', ...caseArchiveKinds].includes(table.inventoryKind || '')) await tx.$queryRaw`SELECT id FROM collab_table WHERE id=${tableId} FOR UPDATE`;
         if (table.schemaVersion !== integer(input.schemaVersion)) fail('COLLAB_SCHEMA_CONFLICT', 409);
         const previous = recordId
@@ -3433,6 +3435,7 @@ export class CollaborationService {
             )[0]
           : null;
         if (recordId && !previous) fail('COLLAB_NOT_FOUND', 404);
+        if (previous?.officeRequestId) fail('COLLAB_USE_BUSINESS_ACTION',409);
         if (previous && access.prospectAssignment) await this.checkRowWrite(table,access,tx,previous.id,Object.keys(object(input.values ?? {})),input.archived === true ? 'remove' : 'edit');
         if (previous && previous.version !== integer(input.version))
           fail('COLLAB_RECORD_CONFLICT', 409, { recordId, version: previous.version });

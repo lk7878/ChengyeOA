@@ -31,6 +31,13 @@ export default (app: Application) => {
   router.get('/api/v1/workflows/definitions', controller.workflow.definitions);
   router.post('/api/v1/workflows/definitions', controller.workflow.save);
   router.post('/api/v1/workflows/definitions/:id', controller.workflow.save);
+  router.get('/api/v1/office/cases', controller.workflow.officeCases);
+  router.get('/api/v1/office/options', controller.workflow.officeOptions);
+  router.get('/api/v1/office/policies', controller.workflow.officePolicies);
+  router.post('/api/v1/office/policies', controller.workflow.officeSavePolicy);
+  router.get('/api/v1/office/requests', controller.workflow.officeList);
+  router.post('/api/v1/office/requests', controller.workflow.officeStart);
+  router.post('/api/v1/office/requests/:id/execute', controller.workflow.officeExecute);
   router.get('/api/v1/workflows/options', controller.workflow.options);
   router.get('/api/v1/workflows/tables', controller.workflow.tables);
   router.get('/api/v1/workflows/stats', controller.workflow.stats);

@@ -69,6 +69,7 @@ export default function VisualApprovals() {
     [draft, setDraft] = useState<Values>({}),
     [remark, setRemark] = useState(''),
     [targets, setTargets] = useState<string[]>([]),
+    [nextApprovers, setNextApprovers] = useState<string[]>([]),
     [returnNode, setReturnNode] = useState('');
   const startPayload = useRef('');
   const [correction, setCorrection] = useState<Instance>(),
@@ -144,7 +145,8 @@ export default function VisualApprovals() {
     try {
       const d = await get<Instance>(`/workflows/instances/${id}`);
       setDetail(d);
-      setDraft(d.content);
+      setDraft(d.businessType === 'REIMBURSEMENT' && d.currentNode === 'review' ? {...d.content,approvedAmount:d.content.approvedAmount??d.content.amount} : d.content);
+      setNextApprovers(d.nextApproverIds??[]);
       setRemark('');
       setTargets([]);
       setReturnNode('');
@@ -161,7 +163,8 @@ export default function VisualApprovals() {
       .then((d) => {
         if (!live) return;
         setDetail(d);
-        setDraft(d.content);
+        setDraft(d.businessType === 'REIMBURSEMENT' && d.currentNode === 'review' ? {...d.content,approvedAmount:d.content.approvedAmount??d.content.amount} : d.content);
+      setNextApprovers(d.nextApproverIds??[]);
         setRemark('');
         setTargets([]);
         setReturnNode('');
@@ -265,6 +268,7 @@ export default function VisualApprovals() {
           remark,
           ...(['APPROVE', 'RESUBMIT'].includes(action) ? { values: changes } : {}),
           ...(['ADD', 'FORWARD'].includes(action) ? { userIds: targets } : {}),
+          ...(action === 'APPROVE' && detail.currentNode === 'review' && ['OFFICE_SUPPLIES','REIMBURSEMENT'].includes(detail.businessType??'') ? {nextApproverIds:nextApprovers} : {}),
           ...(action === 'RETURN' ? { returnNode } : {}),
           ...(targetVersion ? { targetVersion } : {}),
         },
@@ -355,6 +359,7 @@ export default function VisualApprovals() {
           <p>设计表单与流程，将审批结果同步到业务工作表。</p>
         </div>
         <Space>
+          <Button href="/office-operations">办公用品申领 / 日常报销</Button>
           <Button onClick={bump}>刷新</Button>
           {apply && (
             <Button
@@ -739,6 +744,7 @@ export default function VisualApprovals() {
                             maxLength={2000}
                             onChange={(e) => setRemark(e.target.value)}
                           />
+                          {detail.currentNode === 'review' && ['OFFICE_SUPPLIES','REIMBURSEMENT'].includes(detail.businessType??'') && <label>后续审批人（可多选；全部通过才完成，不选择则由本次审批完成）<Select mode="multiple" style={{width:'100%'}} showSearch optionFilterProp="label" value={nextApprovers} onChange={setNextApprovers} options={options.users.filter(u=>u.id!==detail.applicantId&&u.id!==auth.userInfo?.id).map(u=>({value:u.id,label:u.name}))}/></label>}
                           <Space wrap>
                             <Button
                               type="primary"
@@ -759,7 +765,7 @@ export default function VisualApprovals() {
                                   options={detail.snapshot.nodes
                                     .filter(
                                       (n) =>
-                                        n.id !== detail.currentNode &&
+                                        n.id !== detail.currentNode && (!['OFFICE_SUPPLIES','REIMBURSEMENT'].includes(detail.businessType??'') || n.type === 'START') &&
                                         (n.type === 'START' ||
                                           (n.type === 'APPROVAL' &&
                                             detail.logs.some(

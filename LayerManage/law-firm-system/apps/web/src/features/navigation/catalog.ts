@@ -57,6 +57,8 @@ export const entries: NavigationEntry[] = [
   { path: '/apps', title: '承业协作', area: 'apps', group: '全部应用' },
   { path: '/analytics', title: '数据分析', area: 'analytics', group: '全部分析' },
   { path: '/admin', title: '管理中心', area: 'admin', group: '全部管理' },
+  { path: '/office-operations', title: '申领与报销', area: 'home', group: '待办与通知', required: ['approval.read'] },
+  { path: '/analytics/office', title: '申领与报销统计', area: 'analytics', group: '业务指标', required: ['approval.read'] },
   { path: '/approvals', title: '审批中心', area: 'home', group: '待办与通知', required: ['approval.read'] },
   {
     path: '/approvals/visual',

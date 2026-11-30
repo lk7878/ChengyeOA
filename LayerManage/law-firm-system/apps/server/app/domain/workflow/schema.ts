@@ -25,6 +25,7 @@ export interface FormField {
     | 'formula';
   required?: boolean;
   placeholder?: string;
+  businessLookup?: 'case';
   description?: string;
   layout?: 'vertical' | 'horizontal';
   printable?: boolean;

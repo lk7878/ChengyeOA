@@ -1171,6 +1171,10 @@ model RefundAllocation {
 }
 
 model CostEntry {
+  sourceWorkflowId String? @unique
+  sourceWorkflow WorkflowInstance? @relation(fields: [sourceWorkflowId], references: [id], onDelete: Restrict)
+  organizationId String?
+  organizationPath String?
   sourceApprovalId String?           @unique
   sourceApproval   ApprovalInstance? @relation(fields: [sourceApprovalId], references: [id], onDelete: Restrict)
   id               String            @id @default(uuid())
@@ -1931,6 +1935,8 @@ model CollabView {
 }
 
 model CollabRecord {
+  officeRequestId String?
+  officeRequest OfficeRequest? @relation(fields: [officeRequestId], references: [id], onDelete: Restrict)
   financialRefund RefundRequest?
   lifecycleLink CollabLifecycleLink? @relation("LifecycleRecord")
   lifecycleChildren CollabLifecycleLink[] @relation("LifecycleParent")
@@ -2639,6 +2645,8 @@ model WorkflowDefinition {
   @@map("workflow_definition")
 }
 model WorkflowInstance {
+  officeRequest OfficeRequest?
+  officeCost CostEntry?
   caseRegistration CaseRegistration?
   businessType String @default("CUSTOM")
   decidedBy String?
@@ -3100,4 +3108,64 @@ model CaseFinanceTask {
   payments Payment[]
   @@index([branchId])
   @@map("case_finance_task")
+}
+
+// Operational requests retain immutable applicant/organization snapshots and use visual approvals.
+model OfficePolicy {
+  id String @id @default(uuid())
+  organizationId String @unique
+  reviewerId String
+  suppliesBaseId String?
+  expenseTableId String?
+  version Int @default(1)
+  enabled Boolean @default(true)
+  updatedBy String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@map("office_policy")
+}
+model OfficeRequest {
+  workflow WorkflowInstance @relation(fields: [workflowId], references: [id], onDelete: Restrict)
+  ledgerRecords CollabRecord[]
+  id String @id @default(uuid())
+  workflowId String @unique
+  kind String
+  applicantId String
+  employeeId String
+  applicantName String
+  organizationId String
+  organizationName String
+  organizationPath String
+  policySnapshot Json
+  content Json
+  status String @default("PENDING")
+  requestedAmount Decimal @default(0) @db.Decimal(18,2)
+  approvedAmount Decimal @default(0) @db.Decimal(18,2)
+  paidAmount Decimal @default(0) @db.Decimal(18,2)
+  fulfilled Json @default("{}")
+  costEntryId String? @unique
+  ledgerRecordId String? @unique
+  version Int @default(1)
+  approvedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  events OfficeExecution[]
+  @@index([applicantId,createdAt])
+  @@index([organizationId,status])
+  @@map("office_request")
+}
+model OfficeExecution {
+  id String @id @default(uuid())
+  requestId String
+  request OfficeRequest @relation(fields:[requestId],references:[id],onDelete:Restrict)
+  kind String
+  requestKey String @unique
+  requestHash String
+  payload Json
+  amount Decimal @default(0) @db.Decimal(18,2)
+  occurredAt DateTime
+  actorId String
+  createdAt DateTime @default(now())
+  @@index([requestId,occurredAt])
+  @@map("office_execution")
 }

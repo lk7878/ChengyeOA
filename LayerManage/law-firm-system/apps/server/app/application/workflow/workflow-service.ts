@@ -1,3 +1,5 @@
+import { OfficeService, finalizeOffice } from '../office/office-service';
+import { OfficeKind, isOffice, officeNames, decimal, validateOfficeContent } from '../office/office-schema';
 import { relationSnapshot, type RelationSnapshots, type RelationRecord } from '../../domain/workflow/relation-display';
 import { checkSettlementApprovals } from '../performance/settlement-approval';
 import { createHash, randomUUID } from 'node:crypto';
@@ -332,6 +334,24 @@ export class WorkflowService {
       .then((id) => this.detail(id));
   }
   /** Called only by domain adapters inside their existing business transaction. */
+  async startOffice(input: { kind: OfficeKind; organizationId: string; content: Values }, key: string) {
+    this.require('approval.apply'); this.require('approval.read');
+    const requestKey = this.actor.userId + ':office:' + str(key, 150), requestHash = digest(input);
+    const id = await this.db.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${requestKey},0))`;
+      const old = await tx.workflowInstance.findUnique({ where: { requestKey } });
+      if (old) { check(old.requestHash === requestHash, '同一请求编号不能提交不同内容', 409); return old.id; }
+      const { org, applicant, policy, values, schema } = await new OfficeService(this.db, this.actor).prepare(tx, input.kind, input.organizationId, input.content);
+      validateSchema(schema);
+      const content = await this.merge(tx, schema, schema.nodes[0], {}, values);
+      const title = officeNames[input.kind] + ' · ' + applicant.employee!.name;
+      const d = await tx.workflowDefinition.create({ data: { name: title, managedType: input.kind, draft: json(schema), published: json(schema), version: 1, createdBy: this.actor.userId } });
+      const i = await tx.workflowInstance.create({ data: { definitionId: d.id, definitionVersion: 1, businessType: input.kind, title, snapshot: json(schema), content: json(content), selections: {}, applicantId: this.actor.userId, currentNode: 'start', requestKey, requestHash } });
+      await tx.officeRequest.create({ data: { workflowId: i.id, kind: input.kind, applicantId: this.actor.userId, employeeId: applicant.employee!.id, applicantName: applicant.employee!.name, organizationId: org.id, organizationName: org.name, organizationPath: org.path, policySnapshot: json(policy), content: json(content), requestedAmount: input.kind === 'REIMBURSEMENT' ? decimal(content.amount) : 0 } });
+      await this.log(tx, i, 'APPLY'); await this.advance(tx, i, 'review'); return i.id;
+    }, { timeout: 30000 });
+    return this.detail(id);
+  }
   async startManaged(
     tx: Tx,
     input: {
@@ -507,8 +527,8 @@ export class WorkflowService {
         }
     }
     ids = [...new Set(ids)];
-    if (i.businessType === 'PAYROLL' && n.type === 'APPROVAL')
-      check(!ids.includes(i.applicantId), '工资表不能由提交人本人审批', 403);
+    if ((i.businessType === 'PAYROLL' || isOffice(i.businessType)) && n.type === 'APPROVAL')
+      check(!ids.includes(i.applicantId), '不能由提交人本人审批', 403);
     check(ids.length > 0 && ids.length <= 100, `${n.name}没有可用处理人`);
     const users = await tx.user.findMany({
       where: {
@@ -567,6 +587,7 @@ export class WorkflowService {
   }
   private async advance(tx: Tx, i: WorkflowInstance, id: string) {
     const s = snapshot(i);
+    if (isOffice(i.businessType) && id === 'followup' && !((i.selections as Values).followup as string[] | undefined)?.length) id = 'end';
     let steps = 0;
     while (++steps <= s.nodes.length + 1) {
       const n = s.nodes.find((n) => n.id === id);
@@ -754,6 +775,7 @@ export class WorkflowService {
       userIds?: string[];
       returnNode?: string;
       targetVersion?: number;
+      nextApproverIds?: string[];
     },
     key: string,
     automatic = false,
@@ -793,6 +815,11 @@ export class WorkflowService {
         }
         check(i.version === input.version, '审批已发生变化，请刷新后重试', 409);
         await guardManagedReview(tx, this.actor, id, input.action, input.remark);
+        if (isOffice(i.businessType)) {
+          check(!automatic, '运营审批必须人工处理', 403);
+          check(input.action !== 'RETURN' || input.returnNode === 'start', '请退回申请人修改');
+          check(input.nextApproverIds === undefined || (input.action === 'APPROVE' && i.currentNode === 'review'), '仅行政首审可选择后续审批人', 403);
+        }
         if (i.businessType === 'PAYROLL') {
           check(!automatic, '工资审批必须人工处理', 403);
           if (input.action === 'APPROVE')
@@ -859,6 +886,22 @@ export class WorkflowService {
           }
           if (['APPROVE', 'RESUBMIT'].includes(input.action)) {
             const values = await this.merge(tx, s, n, i.content as Values, input.values ?? {});
+            if (isOffice(i.businessType)) {
+              if (input.action === 'RESUBMIT') {
+                delete values.approvedAmount;
+                i.selections = json({ ...(i.selections as Values), followup: [] }) as Prisma.JsonValue;
+                const office = new OfficeService(this.db, this.actor);
+                await office.checkCase(tx, values);
+              }
+              if (n.id === 'review' && input.action === 'APPROVE') {
+                const ids = input.nextApproverIds ?? [];
+                check(Array.isArray(ids) && ids.length <= 50 && ids.every(uid => typeof uid === 'string' && uid !== this.actor.userId && uid !== i.applicantId), '请选择其他有效审批人，不能选择申请人或本人');
+                const selected = ids.length ? await this.recipients(tx, { ...n, rule: { type: 'USER', ids } }, i) : [];
+                i.selections = json({ ...(i.selections as Values), followup: selected }) as Prisma.JsonValue;
+              }
+              validateOfficeContent(i.businessType as OfficeKind, values, input.action === 'APPROVE');
+              await tx.officeRequest.update({ where: { workflowId: i.id }, data: { content: json(values), requestedAmount: i.businessType === 'REIMBURSEMENT' ? decimal(values.amount) : 0, version: { increment: 1 } } });
+            }
             const prior = (i.selections as Values)._relationSnapshots as RelationSnapshots | undefined;
             const currentRoles = await this.roles(tx);
             const changed = input.action === 'RESUBMIT'
@@ -867,6 +910,7 @@ export class WorkflowService {
             const relations = await this.captureRelations(s, values, changed, prior);
             i.selections = json({ ...(i.selections as Values), _relationSnapshots: relations }) as Prisma.JsonValue;
             i.content = json(values) as Prisma.JsonValue;
+            i.decidedBy = this.actor.userId;
             await tx.workflowInstance.update({
               where: { id },
               data: { content: i.content as Prisma.InputJsonValue, selections: i.selections as Prisma.InputJsonValue, decidedBy: this.actor.userId },
@@ -987,6 +1031,7 @@ export class WorkflowService {
             }
           }
         }
+        if (isOffice(i.businessType) && ['REJECT','WITHDRAW'].includes(input.action)) await tx.officeRequest.update({ where: { workflowId: id }, data: { status: input.action === 'REJECT' ? 'REJECTED' : 'WITHDRAWN', version: { increment: 1 } } });
         await syncManagedReview(tx, id, { actorUserId: this.actor.userId });
         // Log the node that was acted upon, even when advance changed currentNode.
         await this.log(
@@ -1005,6 +1050,7 @@ export class WorkflowService {
   }
   private async sync(tx: Tx, i: WorkflowInstance) {
     const s = snapshot(i);
+    if (await finalizeOffice(tx, i)) return;
     if (!s.binding) return;
     const createdFiles: string[] = [];
     await tx.$executeRawUnsafe('SAVEPOINT workflow_writeback');
@@ -1109,7 +1155,8 @@ export class WorkflowService {
       i &&
         (this.actor.permissionCodes.includes('approval.manage') ||
           i.applicantId === this.actor.userId ||
-          i.tasks.some((t) => t.assigneeId === this.actor.userId)),
+          i.tasks.some((t) => t.assigneeId === this.actor.userId) ||
+          (isOffice(i.businessType) && await new OfficeService(this.db, this.actor).canRead(i.id))),
       '审批不存在或不可访问',
       404,
     );
@@ -1140,7 +1187,9 @@ export class WorkflowService {
     void _selections;
     return {
       ...view,
+      nextApproverIds: isOffice(i.businessType) ? (i.selections as Values).followup ?? [] : undefined,
       businessLink:
+        isOffice(i.businessType) ? '/office-operations' :
         i.businessType === 'CASE_REGISTRATION'
           ? '/cases?table=' + encodeURIComponent(String(i.caseRegistration?.tableId)) + '&record=' + encodeURIComponent(String(i.caseRegistration?.caseId))
           : i.businessType === 'SOP_REVIEW'
@@ -1261,7 +1310,7 @@ export class WorkflowService {
       check(instanceId, '附件不可访问', 403);
       const i = await this.detail(instanceId);
       check(
-        (i.snapshot as WorkflowSchema).fields.some(
+        (isOffice(i.businessType ?? '') && await this.db.officeExecution.findFirst({where:{request:{workflowId:i.id},payload:{path:['proofIds'],array_contains:[fileId]}}})) || (i.snapshot as WorkflowSchema).fields.some(
           (field) =>
             field.type === 'file' &&
             Array.isArray(i.content[field.key]) &&

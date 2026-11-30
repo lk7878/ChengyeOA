@@ -1,3 +1,4 @@
+import { OfficeService } from '../application/office/office-service';
 import { servePreview } from '../application/files/preview';
 import { Controller } from 'egg';
 import { WorkflowService } from '../application/workflow/workflow-service';
@@ -8,6 +9,14 @@ import {
 import { CollaborationService } from '../application/collaboration/collaboration-service';
 import { check, WorkflowError } from '../domain/workflow/schema';
 export default class WorkflowController extends Controller {
+  private office() { return new OfficeService(this.ctx.prisma, this.ctx.state.authorization as AuthorizationContext); }
+  async officeCases() { this.respond(await this.office().cases(this.ctx.query)); }
+  async officeOptions() { this.respond(await this.office().options()); }
+  async officePolicies() { this.respond(await this.office().policies()); }
+  async officeSavePolicy() { this.respond(await this.office().savePolicy(this.ctx.request.body)); }
+  async officeList() { this.respond(await this.office().list(this.ctx.query)); }
+  async officeStart() { this.respond(await this.workflows().startOffice(this.ctx.request.body, this.ctx.get('idempotency-key'))); }
+  async officeExecute() { this.respond(await this.office().execute(this.ctx.params.id, this.ctx.request.body, this.ctx.get('idempotency-key'))); }
   private workflows() {
     return new WorkflowService(this.ctx.prisma, this.ctx.state.authorization as AuthorizationContext);
   }

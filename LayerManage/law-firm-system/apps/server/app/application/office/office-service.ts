@@ -1,0 +1,253 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { OfficePolicy, Prisma, PrismaClient, WorkflowInstance } from '@prisma/client';
+import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
+import { DataScopeService } from '../authorization/data-scope-service';
+import { AuthorizationContextLoader } from '../authorization/authorization-context-loader';
+import { buildCaseScopeWhere } from '../case/case-scope';
+import { assignInventoryNumber, officeItems } from '../collaboration/inventory-worksheets';
+import { check, Values, validateValues } from '../../domain/workflow/schema';
+import { decimal, isOffice, officeFields, officeKinds, OfficeKind, officeNames, officeSchema, validateOfficeContent } from './office-schema';
+type Tx = Prisma.TransactionClient;
+const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
+const object = (value: unknown) => (value ?? {}) as Values;
+const text = (value: unknown, max = 200) => { check(typeof value === 'string' && value.trim().length > 0 && value.length <= max, '必填内容为空或过长'); return value.trim(); };
+const date = (value: unknown) => { const d = new Date(text(value, 50)); check(Number.isFinite(d.getTime()) && d.getTime() <= Date.now() + 86400000, '日期无效或晚于当前日期'); return d; };
+const inPath = (p: string, root: string) => p === root || p.startsWith(root.endsWith('/') ? root : root + '/');
+
+export class OfficeService {
+  constructor(readonly db: PrismaClient, readonly actor: AuthorizationContext) {}
+  private auth(permission: 'approval.read' | 'approval.apply') { new AuthorizationService().requireAction(this.actor, permission); }
+  async options() {
+    this.auth('approval.read');
+    const organizations = await this.db.organization.findMany({ where: { status: 'ENABLED', ...(this.actor.isSystemSuperAdmin ? {} : { assignments: { some: { employeeId: this.actor.employeeId ?? '', endedAt: null, startedAt: { lte: new Date() } } } }) }, select: { id: true, name: true, path: true } });
+    const policies = await this.db.officePolicy.findMany({ where: { enabled: true } });
+    const orgs = await this.db.organization.findMany({ where: { id: { in: policies.map(p => p.organizationId) }, status: 'ENABLED' } });
+    return { organizations: organizations.filter(o => policies.some(p => { const root = orgs.find(r => r.id === p.organizationId); return root && inPath(o.path, root.path); })), fields: Object.fromEntries(officeKinds.map(k => [k, officeFields(k)])), officeItems, admin: this.actor.isSystemSuperAdmin, canApply: this.actor.permissionCodes.includes('approval.apply') };
+  }
+  async cases(input: { search?: string; id?: string } = {}) {
+    this.auth('approval.read');
+    if (!this.actor.permissionCodes.includes('case.read')) return [];
+    const search = String(input.search ?? '').trim().slice(0,100);
+    const rows = await this.db.case.findMany({where:{AND:[{deletedAt:null},await buildCaseScopeWhere(this.db,this.actor,'case.read'),
+      input.id ? {id:input.id} : search ? {OR:[{caseNo:{contains:search,mode:'insensitive'}},{title:{contains:search,mode:'insensitive'}},{customer:{name:{contains:search,mode:'insensitive'}}}]} : {}]},
+      select:{id:true,caseNo:true,title:true,customer:{select:{name:true}}},orderBy:{createdAt:'desc'},take:30});
+    return rows.map(r=>({id:r.id,name:[r.caseNo,r.customer.name,r.title].filter(Boolean).join(' · ')}));
+  }
+  async policies() {
+    check(this.actor.isSystemSuperAdmin, '仅超级管理员可配置运营规则', 403);
+    const [policies, organizations, users, tables] = await Promise.all([
+      this.db.officePolicy.findMany(), this.db.organization.findMany({ where: { status: 'ENABLED' }, select: { id: true, name: true } }),
+      this.db.user.findMany({ where: { status: 'ENABLED' }, select: { id: true, username: true, employee: { select: { name: true } } } }),
+      this.db.collabTable.findMany({ where: { archived: false, inventoryKind: { in: ['OFFICE_REGISTER', 'ADMIN_EXPENSES'] } }, select: { id: true, name: true, baseId: true, inventoryKind: true, base: { select: { name: true } } } }),
+    ]);
+    return { policies, organizations, users: users.map(u => ({ id: u.id, name: `${u.employee?.name ?? u.username}（${u.username}）` })), tables };
+  }
+  async savePolicy(input: { organizationId: string; reviewerId: string; suppliesBaseId?: string | null; expenseTableId?: string | null; version?: number; enabled?: boolean }) {
+    check(this.actor.isSystemSuperAdmin, '仅超级管理员可配置运营规则', 403);
+    return this.db.$transaction(async tx => {
+      const org = await tx.organization.findFirst({ where: { id: text(input.organizationId), status: 'ENABLED' } });
+      check(org, '组织不可用');
+      const reviewer = await tx.user.findFirst({ where: { id: text(input.reviewerId), status: 'ENABLED' } });
+      check(reviewer, '审批账号不可用');
+      const context = await new AuthorizationContextLoader(tx).load(reviewer.id);
+      new AuthorizationService().requireAction(context, 'approval.process');
+      if (input.suppliesBaseId) {
+        const kinds = await tx.collabTable.findMany({ where: { baseId: input.suppliesBaseId, archived: false, inventoryKind: { in: ['OFFICE_REGISTER','OFFICE_INBOUND','OFFICE_OUTBOUND'] } } });
+        check(kinds.length === 3, '请选择同时包含办公用品领用、入库、出库台账的工作表');
+      }
+      if (input.expenseTableId) check(await tx.collabTable.findFirst({ where: { id: input.expenseTableId, archived: false, inventoryKind: 'ADMIN_EXPENSES' } }), '费用台账无效');
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`office-policy:${org.id}`},0))`;
+      const old = await tx.officePolicy.findUnique({ where: { organizationId: org.id } });
+      check(!old || old.version === input.version, '规则已更新，请刷新', 409);
+      const data = { reviewerId: reviewer.id, suppliesBaseId: input.suppliesBaseId || null, expenseTableId: input.expenseTableId || null, enabled: input.enabled !== false, updatedBy: this.actor.userId };
+      const result = old ? await tx.officePolicy.update({ where: { id: old.id }, data: { ...data, version: { increment: 1 } } }) : await tx.officePolicy.create({ data: { ...data, organizationId: org.id } });
+      await tx.operationLog.create({ data: { userId: this.actor.userId, action: 'OFFICE_POLICY_SAVE', targetType: 'OFFICE_POLICY', targetId: result.id, newValues: JSON.stringify({ version: result.version, organizationId: org.id }) } });
+      return result;
+    });
+  }
+  async prepare(tx: Tx, kind: OfficeKind, organizationId: string, content: Values) {
+    this.auth('approval.apply');
+    check(isOffice(kind), '申请类型无效');
+    const applicant = await tx.user.findFirst({ where: { id: this.actor.userId, status: 'ENABLED', employee: { deletedAt: null, status: { not: 'LEAVED' } } }, include: { employee: true } });
+    check(applicant?.employee, '请先关联有效员工再发起申请');
+    const org = await tx.organization.findFirst({ where: { id: organizationId, status: 'ENABLED', assignments: { some: { employeeId: applicant.employee.id, endedAt: null, startedAt: { lte: new Date() } } } } });
+    check(org, '请选择本人当前任职组织', 403);
+    const policies = await tx.officePolicy.findMany({ where: { enabled: true } });
+    const roots = await tx.organization.findMany({ where: { id: { in: policies.map(p => p.organizationId) }, status: 'ENABLED' } });
+    const root = roots.filter(r => inPath(org.path, r.path)).sort((a,b) => b.path.length - a.path.length)[0];
+    const policy = root && policies.find(p => p.organizationId === root.id);
+    check(policy, '该组织尚未配置申领 / 报销审批规则');
+    check(policy.reviewerId !== this.actor.userId, '不能审批本人的申请，请管理员配置其他行政审核人');
+    check(kind !== 'OFFICE_SUPPLIES' || policy.suppliesBaseId, '该组织尚未关联办公用品台账');
+    check(kind !== 'REIMBURSEMENT' || policy.expenseTableId, '该组织尚未关联费用台账');
+    const values = { ...content }; delete values.approvedAmount;
+    validateValues(officeFields(kind), values); validateOfficeContent(kind, values);
+    await this.checkCase(tx, values);
+    if (kind === 'OFFICE_SUPPLIES') for (const line of values.lines as Values[]) check(officeItems.includes(String(line.item)), '请选择办公用品台账已有的物品名称');
+    return { org, applicant, policy, values, schema: officeSchema(kind, policy.reviewerId) };
+  }
+  async checkCase(tx: Tx, values: Values) {
+    if (!values.caseId) return;
+    check(this.actor.permissionCodes.includes('case.read') && await tx.case.findFirst({ where: { AND: [{ id: String(values.caseId), deletedAt: null }, await buildCaseScopeWhere(this.db, this.actor, 'case.read')] }, select: { id: true } }), '关联案件不可访问', 403);
+  }
+  async scope(tx: Tx = this.db, write = false): Promise<Prisma.OfficeRequestWhereInput> {
+    this.auth('approval.read');
+    if (this.actor.isSystemSuperAdmin) return {};
+    const clauses: Prisma.OfficeRequestWhereInput[] = write ? [] : [{ applicantId: this.actor.userId }];
+    const policies = await tx.officePolicy.findMany({ where: { enabled: true, reviewerId: this.actor.userId } });
+    const roots = await tx.organization.findMany({ where: { id: { in: policies.map(p => p.organizationId) }, status: 'ENABLED' } });
+    for (const o of roots) clauses.push({ AND: [write ? { kind: 'OFFICE_SUPPLIES' } : {}, { OR: [{ organizationPath: o.path }, { organizationPath: { startsWith: o.path.endsWith('/') ? o.path : o.path + '/' } }] }] });
+    // Finance registration grants also cover reimbursement payment registration,
+    // with precisely the same current organization/SELF scope as existing finance pages.
+    const permissions = write ? ['cost.update', 'payment.create'] as const : ['cost.read', 'payment.read'] as const;
+    for (const permission of permissions) if (this.actor.permissionCodes.includes(permission)) {
+      const resolved = await new AuthorizationService(new DataScopeService(tx)).resolveScopeTargets(this.actor, permission.startsWith('cost.') ? 'cost' : 'payment', permission);
+      const parts: Prisma.OfficeRequestWhereInput[] = [];
+      if (resolved.all) parts.push({});
+      if (resolved.employeeIds.length) parts.push({ employeeId: { in: resolved.employeeIds } });
+      for (const o of resolved.organizationTargets) parts.push({ AND: [{ OR: [{ organizationPath: o.path }, ...(o.includeDescendants ? [{ organizationPath: { startsWith: o.path.endsWith('/') ? o.path : o.path + '/' } }] : [])] }, ...(o.excludedDescendantPaths ?? []).map(p => ({ NOT: { OR: [{ organizationPath: p }, { organizationPath: { startsWith: p.endsWith('/') ? p : p + '/' } }] } }))] });
+      if (parts.length) clauses.push({ kind: 'REIMBURSEMENT', OR: parts });
+    }
+    return clauses.length ? { OR: clauses } : { id: { in: [] } };
+  }
+  async canRead(workflowId: string) { return !!await this.db.officeRequest.findFirst({ where: { AND: [{ workflowId }, await this.scope()] }, select: { id: true } }); }
+  async list(input: { page?: string; kind?: string; from?: string; to?: string } = {}) {
+    for (const d of [input.from,input.to]) if (d) check(/^\d{4}-\d{2}-\d{2}$/.test(d) && Number.isFinite(new Date(d).getTime()), '查询日期无效');
+    const range: Prisma.OfficeRequestWhereInput = { ...(isOffice(input.kind ?? '') ? { kind: input.kind } : {}), ...(input.from || input.to ? { createdAt: { ...(input.from ? { gte: new Date(input.from + 'T00:00:00+08:00') } : {}), ...(input.to ? { lte: new Date(input.to + 'T23:59:59+08:00') } : {}) } } : {}) };
+    const where: Prisma.OfficeRequestWhereInput = { AND: [await this.scope(), range] };
+    const page = Number(input.page ?? 1);
+    check(Number.isInteger(page) && page > 0 && page <= 100000, '页码无效');
+    const [rows, total, sums, writable] = await Promise.all([
+      this.db.officeRequest.findMany({ where, orderBy: { createdAt: 'desc' }, skip: (page-1)*20, take: 20, include: { workflow: { select: { currentNode: true } }, events: { orderBy: { occurredAt: 'desc' } } } }),
+      this.db.officeRequest.count({ where }),
+      this.db.officeRequest.aggregate({ where, _sum: { requestedAmount: true, approvedAmount: true, paidAmount: true } }),
+      this.scope(this.db, true),
+    ]);
+    const canExecute = await this.db.officeRequest.findMany({ where: { AND: [writable, { id: { in: rows.map(r => r.id) }, status: { in: ['APPROVED','PARTIAL'] } }] }, select: { id: true } });
+    const scope = await this.scope();
+    const dates = range.createdAt;
+    const financial = { AND: [scope, { kind: 'REIMBURSEMENT' }] };
+    const [approved, paid, outstanding] = await Promise.all([
+      this.db.officeRequest.aggregate({where:{AND:[financial, {approvedAt:dates as Prisma.DateTimeNullableFilter}]},_sum:{approvedAmount:true}}),
+      this.db.officeExecution.aggregate({where:{kind:'PAY',request:financial,occurredAt:dates as Prisma.DateTimeFilter},_sum:{amount:true}}),
+      this.db.officeRequest.aggregate({where:financial,_sum:{approvedAmount:true,paidAmount:true}}),
+    ]);
+    return { rows: rows.map(r => ({ ...r, status: r.status === 'PENDING' && r.workflow.currentNode === 'start' ? 'RETURNED' : r.status, canExecute: canExecute.some(w => w.id === r.id) })), total, page, totals: { requested: sums._sum.requestedAmount ?? 0, approved: approved._sum.approvedAmount ?? 0, paid: paid._sum.amount ?? 0, unpaid: (outstanding._sum.approvedAmount ?? decimal(0)).sub(outstanding._sum.paidAmount ?? 0) } };
+  }
+  async execute(id: string, input: { version: number; occurredAt: string; amount?: unknown; method?: string; account?: string; proofIds?: string[]; quantities?: Record<string, unknown>; note?: string }, key: string) {
+    text(key,150);
+    const requestKey = `${this.actor.userId}:office:${key}`;
+    const requestHash = createHash('sha256').update(JSON.stringify({ id, ...input })).digest('hex');
+    return this.db.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${requestKey},0))`;
+      await tx.$queryRaw`SELECT id FROM office_request WHERE id=${id} FOR UPDATE`;
+      const r = await tx.officeRequest.findFirst({ where: { AND: [{ id }, await this.scope(tx,true)] } });
+      check(r, '没有办理该申请的权限', 403);
+      const replay = await tx.officeExecution.findUnique({ where: { requestKey } });
+      if (replay) { check(replay.requestHash === requestHash, '请求编号已用于其他内容', 409); return replay; }
+      check(r.version === input.version, '台账已更新，请刷新后操作',409);
+      check(['APPROVED','PARTIAL'].includes(r.status), '仅最终审批通过且未办完的申请可办理',409);
+      const when = date(input.occurredAt), content = object(r.content), policy = r.policySnapshot as unknown as OfficePolicy;
+      check(!r.approvedAt || when >= new Date(r.approvedAt.toISOString().slice(0,10)), '办理日期不能早于审批通过日期');
+      const executionId = randomUUID();
+      let status: string;
+      let amount = decimal(0), payload: Values = { note: input.note ?? '' };
+      if (r.kind === 'REIMBURSEMENT') {
+        amount = decimal(input.amount); check(amount.gt(0) && amount.lte(r.approvedAmount.sub(r.paidAmount)), '付款金额须大于零且不能超过未付金额');
+        const proofIds = [...new Set(input.proofIds ?? [])];
+        check(proofIds.length > 0 && proofIds.length <= 20 && await tx.workflowFile.count({ where: { id: { in: proofIds }, ownerId: this.actor.userId } }) === proofIds.length, '请上传本次付款凭证');
+        payload = { ...payload, method: text(input.method), account: text(input.account), proofIds };
+        status = r.paidAmount.add(amount).equals(r.approvedAmount) ? 'COMPLETED' : 'PARTIAL';
+        await tx.officeRequest.update({ where: { id }, data: { status, paidAmount: { increment: amount }, version: { increment:1 } } });
+      } else {
+        const quantities = input.quantities ?? {}, lines = content.lines as Values[], fulfilled = object(r.fulfilled);
+        check(Object.keys(quantities).length > 0 && Object.keys(quantities).every(k => /^\d+$/.test(k) && Number(k) < lines.length), '请选择有效申领明细');
+        const issues = Object.entries(quantities).map(([k,v]) => ({ k, line: lines[Number(k)], quantity: decimal(v,3) })).filter(x => x.quantity.gt(0));
+        check(issues.length > 0, '请填写本次实际领用数量');
+        for (const issue of issues) check(issue.quantity.lte(decimal(issue.line.quantity,3).sub(decimal(fulfilled[issue.k] ?? 0,3))), '领用数量超过未发数量');
+        const tables = await tx.collabTable.findMany({ where: { baseId: policy.suppliesBaseId!, inventoryKind: { in: ['OFFICE_REGISTER','OFFICE_INBOUND','OFFICE_OUTBOUND'] }, archived: false }, include: { fields: true }, orderBy: { id:'asc' } });
+        check(tables.length === 3, '办公用品台账已停用，请管理员核对');
+        const base = await tx.collabBase.findUniqueOrThrow({where:{id:policy.suppliesBaseId!}});
+        await tx.$queryRaw`SELECT id FROM collab_workspace WHERE id=${base.workspaceId} FOR SHARE`;
+        // Serialize stock decisions with manual ledger mutations.
+        await tx.$queryRaw`SELECT id FROM collab_base WHERE id=${policy.suppliesBaseId} FOR UPDATE`;
+        const inbound = tables.find(t => t.inventoryKind === 'OFFICE_INBOUND')!, outbound = tables.find(t => t.inventoryKind === 'OFFICE_OUTBOUND')!, register = tables.find(t => t.inventoryKind === 'OFFICE_REGISTER')!;
+        const pending = new Map<string, Prisma.Decimal>();
+        for (const x of issues) pending.set(String(x.line.item), (pending.get(String(x.line.item)) ?? decimal(0)).add(x.quantity));
+        const balance = new Map<string, Prisma.Decimal>();
+        for (const t of [inbound,outbound]) {
+          const name = t.fields.find(f => object(f.options).inventoryKey === '产品名称')?.id, qty = t.fields.find(f => object(f.options).inventoryKey === (t.id === inbound.id ? '入库数量':'出库数量'))?.id;
+          check(name && qty, '库存台账缺少必要字段');
+          const records = await tx.collabRecord.findMany({ where: { tableId: t.id, archived:false }, select: { values:true } });
+          for (const row of records) { const v = object(row.values), product = String(v[name]); if (pending.has(product)) balance.set(product, (balance.get(product) ?? decimal(0)).add(new Prisma.Decimal(String(v[qty] ?? 0)).mul(t.id === inbound.id ? 1 : -1))); }
+        }
+        for (const [item,n] of pending) check((balance.get(item) ?? decimal(0)).gte(n), `${item}库存不足，本次未出库`,409);
+        const ledgerIds: string[] = [];
+        for (const x of issues) {
+          ledgerIds.push(await writeOfficeLedger(tx, outbound.id, { '日期': when.toISOString(), '产品名称':x.line.item,'产品规格':x.line.spec,'单位':x.line.unit,'出库数量':x.quantity.toNumber(),'出库人':r.applicantName,'备注':`申请 ${r.id} / 执行 ${executionId}` }, this.actor.userId, r.id));
+          fulfilled[x.k] = decimal(fulfilled[x.k] ?? 0,3).add(x.quantity).toString();
+        }
+        const usage: Values = { '领取日期':when.toISOString(),'领取部门':r.organizationName,'领用人':r.applicantName };
+        for (const [item,n] of pending) usage[item] = n.toNumber();
+        ledgerIds.push(await writeOfficeLedger(tx, register.id, usage, this.actor.userId, r.id));
+        status = lines.every((l,k) => decimal(fulfilled[k] ?? 0,3).equals(decimal(l.quantity,3))) ? 'COMPLETED':'PARTIAL';
+        payload = { ...payload, quantities: Object.fromEntries(issues.map(x=>[x.k,x.quantity.toString()])), ledgerIds };
+        await tx.officeRequest.update({ where: { id }, data: { status, fulfilled:json(fulfilled),version:{increment:1} } });
+      }
+      const event = await tx.officeExecution.create({ data: { id:executionId,requestId:id,kind:r.kind === 'REIMBURSEMENT'?'PAY':'ISSUE',requestKey,requestHash,payload:json(payload),amount,occurredAt:when,actorId:this.actor.userId } });
+      await tx.operationLog.create({ data: { userId:this.actor.userId,action:'OFFICE_EXECUTE',targetType:'OFFICE_REQUEST',targetId:id,newValues:JSON.stringify({executionId,kind:event.kind,amount:amount.toString()}) } });
+      return event;
+    }, { timeout:30000 });
+  }
+}
+
+// Only domain actions call this adapter. Staff never receive worksheet edit/automation rights.
+export async function writeOfficeLedger(tx: Tx, tableId: string, values: Values, actorId: string, requestId: string) {
+  const table = await tx.collabTable.findFirst({ where: { id:tableId,archived:false }, include:{fields:{where:{archived:false}}} });
+  check(table, '关联台账已停用');
+  const base = await tx.collabBase.findUniqueOrThrow({where:{id:table.baseId}});
+  await tx.$queryRaw`SELECT id FROM collab_workspace WHERE id=${base.workspaceId} FOR SHARE`;
+  const mapped: Values = {};
+  for (const [key,value] of Object.entries(values)) {
+    const field = table.fields.find(f => object(f.options).inventoryKey === key);
+    check(field, `关联台账缺少字段：${key}`);
+    // Department is a historical label, not an identity or permission key.
+    mapped[field.id] = value;
+  }
+  for (const field of table.fields) check(!field.required || field.type === 'AUTONUMBER' || field.type === 'FORMULA' || mapped[field.id] !== undefined, `关联台账必填字段未映射：${field.name}`);
+  await assignInventoryNumber(tx,tableId,table.fields,mapped);
+  const row = await tx.collabRecord.create({data:{tableId,officeRequestId:requestId,values:json(mapped),createdBy:actorId,ownerId:actorId,updatedBy:actorId}});
+  await tx.collabRevision.create({data:{recordId:row.id,version:1,actorId,changes:json(Object.fromEntries(Object.entries(mapped).map(([k,v])=>[k,{before:null as unknown,after:v}])))}});
+  await tx.collabEvent.create({data:{baseId:table.baseId,kind:'record.created'}});
+  return row.id;
+}
+export async function finalizeOffice(tx: Tx, i: WorkflowInstance) {
+  if (!isOffice(i.businessType)) return false;
+  const r = await tx.officeRequest.findUnique({where:{workflowId:i.id}}); check(r,'运营申请不存在');
+  check(r.status === 'PENDING','运营申请状态不正确',409);
+  const content = object(i.content), kind = i.businessType as OfficeKind;
+  validateOfficeContent(kind,content,true);
+  const approvedAt = new Date(); let costEntryId: string | null = null, ledgerRecordId: string | null = null;
+  const amount = kind === 'REIMBURSEMENT' ? decimal(content.approvedAmount) : decimal(0);
+  if (kind === 'REIMBURSEMENT') {
+    const cost = await tx.costEntry.create({data:{sourceWorkflowId:i.id,organizationId:r.organizationId,organizationPath:r.organizationPath,category:'OFFICE',amount,occurredAt:approvedAt,note:`${officeNames[kind]}：${content.category}；${content.reason}`,caseId:content.caseId ? String(content.caseId):null,createdBy:r.applicantId}});
+    costEntryId=cost.id;
+    const policy=r.policySnapshot as unknown as OfficePolicy;
+    ledgerRecordId = await writeOfficeLedger(tx,policy.expenseTableId!,{'采购日期':String(content.date),'申请人':r.applicantName,'费用类型':['办公费','差旅费','招待费'].includes(String(content.category)) ? content.category : '其他','产品名称':content.reason,'单位':'笔','数量':1,'单价':amount.toNumber(),'发票是否收到':'否','备注':`费用类别：${content.category}；审批核准成本；审批 ${i.id}；实际付款在报销台账单独登记`},i.decidedBy ?? r.applicantId, r.id);
+  }
+  await tx.officeRequest.update({where:{id:r.id},data:{content:json(content),approvedAmount:amount,requestedAmount:kind==='REIMBURSEMENT'?decimal(content.amount):decimal(0),status:kind==='REIMBURSEMENT'&&amount.isZero()?'COMPLETED':'APPROVED',approvedAt,costEntryId,ledgerRecordId,version:{increment:1}}});
+  await tx.workflowInstance.update({where:{id:i.id},data:{syncStatus:'SYNCED',syncError:null}});
+  // Resolve current scoped executors; a role name or an old snapshot is not an authorization.
+  if (kind === 'OFFICE_SUPPLIES' || amount.gt(0)) {
+    const users = await tx.user.findMany({where:{status:'ENABLED'},select:{id:true}});
+    for (const user of users) {
+      const actor = await new AuthorizationContextLoader(tx).load(user.id);
+      if (!actor.permissionCodes.includes('approval.read')) continue;
+      const service = new OfficeService(tx as PrismaClient, actor);
+      const allowed = await tx.officeRequest.findFirst({where:{AND:[{id:r.id},await service.scope(tx,true)]},select:{id:true}});
+      if (!allowed) continue;
+      await tx.notification.upsert({where:{deduplicationKey:`office-ready:${r.id}:${user.id}`},update:{},create:{userId:user.id,type:'TASK',title:kind === 'OFFICE_SUPPLIES'?'办公用品待领用':'报销待付款',content:`${r.applicantName}的${officeNames[kind]}已审批通过`,relatedId:r.id,relatedType:'OFFICE_REQUEST',routeUrl:'/office-operations',deduplicationKey:`office-ready:${r.id}:${user.id}`}});
+    }
+  }
+  return true;
+}
