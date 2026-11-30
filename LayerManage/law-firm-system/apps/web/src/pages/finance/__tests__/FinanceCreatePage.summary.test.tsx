@@ -1,0 +1,49 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
+import { beforeEach, expect, test, vi } from 'vitest';
+import FinanceCreatePage from '../FinanceCreatePage';
+const mocks = vi.hoisted(() => ({ get: vi.fn(), detail: vi.fn(), plans: vi.fn(), create: vi.fn(), permissions: [] as string[] }));
+vi.mock('@/features/workspaces/api', () => ({ get: mocks.get }));
+vi.mock('@/api/contract', () => ({ contractApi: { detail: mocks.detail, plans: mocks.plans } }));
+vi.mock('@/api/invoice', () => ({ invoiceApi: { create: mocks.create } }));
+vi.mock('@/stores/authStore', () => ({ useAuthStore: (select: (s: { hasPermission: (p: string) => boolean }) => unknown) => select({ hasPermission: p => mocks.permissions.includes(p) }) }));
+const choice = { id: 'contract-one', label: 'TEST-001｜合成客户｜CA-001', contractNo: 'TEST-001', customerName: '合成客户', caseNo: 'CA-001', amount: '1000.00', receivedAmount: '100.00', outstandingAmount: '900.00', status: 'EFFECTIVE', organizationName: '总所' };
+beforeEach(() => {
+  vi.clearAllMocks(); mocks.permissions = ['payment.create', 'payment.read', 'invoice.create'];
+  mocks.get.mockImplementation(async (url: string) => {
+    if (!url.startsWith('/finance-contracts?')) throw new Error('Unexpected endpoint: ' + url);
+    return { total: 1, list: [choice] };
+  });
+  mocks.plans.mockResolvedValue({ data: [] });
+  mocks.create.mockResolvedValue({ data: { id: 'invoice-new' } });
+});
+for (const kind of ['payment', 'invoice'] as const) test(`${kind} loads scoped summary without contract.read or workspace membership`, async () => {
+  render(<MemoryRouter initialEntries={['/?contract=contract-one&caseNo=CA-001&workspace=not-a-member']}><FinanceCreatePage kind={kind} /></MemoryRouter>);
+  await screen.findByText('合成客户');
+  expect(screen.queryByText(/此操作需要关联合同读取权限/)).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('财务工作区')).not.toBeInTheDocument();
+  expect(screen.getByRole('combobox', { name: '关联合同' })).not.toBeDisabled();
+  expect(mocks.detail).not.toHaveBeenCalled();
+  expect(mocks.get.mock.calls.every(([url]) => url.startsWith('/finance-contracts?'))).toBe(true);
+  if (kind === 'invoice') {
+    fireEvent.change(screen.getByRole('spinbutton', { name: '单据金额' }), { target: { value: '25.50' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存单据' }));
+    await waitFor(() => expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ contractId: 'contract-one', caseNo: 'CA-001', amount: '25.5', idempotencyKey: expect.any(String) })));
+  }
+});
+test('finance read-only cannot create or load create choices', () => {
+  mocks.permissions = ['payment.read'];
+  render(<MemoryRouter><FinanceCreatePage kind="payment" /></MemoryRouter>);
+  expect(screen.getByRole('button', { name: '保存单据' })).toBeDisabled();
+  expect(screen.getByRole('combobox', { name: '关联合同' })).toBeDisabled();
+  expect(mocks.get).not.toHaveBeenCalled();
+});
+test('a saved link outside the current finance scope clears its selection', async () => {
+  mocks.get.mockResolvedValue({ total: 0, list: [] });
+  render(<MemoryRouter initialEntries={['/?contract=out-of-scope']}><FinanceCreatePage kind="invoice" /></MemoryRouter>);
+  await screen.findByText('该合同当前不在可办理的财务范围内，请重新选择。');
+  expect(screen.queryByText('合成客户')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '保存单据' }));
+  await screen.findByText('关联合同为必填项');
+  expect(mocks.create).not.toHaveBeenCalled();
+});

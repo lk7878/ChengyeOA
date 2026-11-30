@@ -61,6 +61,8 @@ interface Values {
   channelId?: string;
 }
 export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
+  const financial = kind === 'payment' || kind === 'invoice';
+  const canCreate = useAuthStore((s) => s.hasPermission(`${kind}.create`));
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const hasPermission = useAuthStore((s) => s.hasPermission);
@@ -100,6 +102,7 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
   }, []);
   useEffect(() => {
     let active = true;
+    if (financial) return;
     void get<{ workspaces: Workspace[] }>('/workspaces')
       .then((result) => {
         if (active) setWorkspaces(result.workspaces);
@@ -110,9 +113,9 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
     return () => {
       active = false;
     };
-  }, [revision]);
+  }, [revision, financial]);
   useEffect(() => {
-    if (!workspaceId) return;
+    if (!workspaceId || financial) return;
     let active = true;
     void get<Directory>('/collaboration/options?workspaceId=' + encodeURIComponent(workspaceId))
       .then((data) => {
@@ -127,9 +130,9 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
     return () => {
       active = false;
     };
-  }, [workspaceId, revision]);
+  }, [workspaceId, revision, financial]);
   useEffect(() => {
-    if (!boundContractId || !canReadContract || kind === 'cost') return;
+    if (!boundContractId || !canReadContract || financial || kind === 'cost') return;
     let active = true;
     void contractApi
       .detail(boundContractId)
@@ -148,7 +151,7 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
     return () => {
       active = false;
     };
-  }, [boundContractId, canReadContract, kind, form, revision]);
+  }, [boundContractId, canReadContract, kind, financial, form, revision]);
   useEffect(() => {
     if (!boundCaseId || !canReadCase || kind !== 'cost') return;
     let active = true;
@@ -171,22 +174,27 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
   }, [boundCaseId, canReadCase, kind, form, revision]);
   const contractChoices: ChoiceLoader = useCallback(
     async (page, keyword) => {
+      if (financial) {
+        if (!canCreate) return { list: [], total: 0 };
+        return get<{ list: FinanceChoice[]; total: number }>('/finance-contracts?' +
+          new URLSearchParams({ permission: `${kind}.create`, page: String(page), keyword }));
+      }
       if (!workspaceId || !canReadContract) return { list: [], total: 0 };
       return get<{ list: { id: string; label: string }[]; total: number }>(
         '/collaboration/contract-choices?' +
-          new URLSearchParams({ workspaceId, page: String(page), ...(keyword ? { keyword } : {}), ...(kind === 'payment' ? { purpose: 'payment' } : {}) }),
+          new URLSearchParams({ workspaceId, page: String(page), ...(keyword ? { keyword } : {}) }),
       );
     },
-    [workspaceId, canReadContract, kind],
+    [workspaceId, canReadContract, kind, financial, canCreate],
   );
   useEffect(() => {
-    if (kind !== 'payment' || !contractId || !workspaceId || !canReadContract) return;
+    if (!financial || !contractId || !canCreate) return;
     let active = true;
-    void get<{ list: FinanceChoice[] }>('/collaboration/contract-choices?' + new URLSearchParams({ workspaceId, id: contractId, purpose: 'payment' }))
-      .then(data => { if (active) { setPaymentContract(data.list[0]); if (!data.list.length) { form.setFieldValue('contractId', undefined); setError('该合同当前不可登记收款，请重新选择。'); } } })
+    void get<{ list: FinanceChoice[] }>('/finance-contracts?' + new URLSearchParams({ id: contractId, permission: `${kind}.create` }))
+      .then(data => { if (active) { setPaymentContract(data.list[0]); if (!data.list.length) { form.setFieldValue('contractId', undefined); setError('该合同当前不在可办理的财务范围内，请重新选择。'); } } })
       .catch(e => { if (active) { setPaymentContract(undefined); setError(requestErrorMessage(e)); } });
     return () => { active = false; };
-  }, [kind, contractId, workspaceId, canReadContract, form, revision]);
+  }, [kind, contractId, financial, canCreate, form, revision]);
   const caseChoices: ChoiceLoader = useCallback(
     async (page, keyword) => {
       if (!branchId || !canReadCase) return { list: [], total: 0 };
@@ -264,20 +272,20 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
     setError('');
     try {
       if (
-        !workspaces?.some((row) => row.id === values.workspaceId) ||
+        !financial && (!workspaces?.some((row) => row.id === values.workspaceId) ||
         !directory ||
-        directory.workspaceId !== values.workspaceId
+        directory.workspaceId !== values.workspaceId)
       )
         throw new Error('请选择当前已授权的工作区。');
       if (moneyMinor(values.amount) <= 0n) throw new Error('金额必须大于零。');
       const orgIds = new Set(organizations.map((row) => row.id));
       let input;
       if (kind !== 'cost') {
-        if (!values.contractId || !canReadContract) throw new Error('请选择有权读取的关联合同。');
-        const target = (await contractApi.detail(values.contractId)).data;
+        if (!values.contractId || (!financial && !canReadContract)) throw new Error('请选择有权读取的关联合同。');
+        const target = financial ? { id: values.contractId } : (await contractApi.detail(values.contractId)).data;
         const available = await get<{ total: number }>(
-          '/collaboration/contract-choices?' +
-            new URLSearchParams({ workspaceId: values.workspaceId, id: target.id, ...(kind === 'payment' ? { purpose: 'payment' } : {}) }),
+          financial ? '/finance-contracts?' + new URLSearchParams({ id: target.id, permission: `${kind}.create` }) :
+          '/collaboration/contract-choices?' + new URLSearchParams({ workspaceId: values.workspaceId, id: target.id }),
         );
         if (!available.total) throw new Error('合同当前不可登记：请核对合同状态与授权后重新选择。');
         const common = {
@@ -364,8 +372,8 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
           action={<Button onClick={() => setRevision((n) => n + 1)}>刷新授权与选项</Button>}
         />
       )}
-      {!workspaces && !error && <Spin aria-label="正在加载工作区" />}
-      {kind !== 'cost' && !canReadContract && (
+      {!financial && !workspaces && !error && <Spin aria-label="正在加载工作区" />}
+      {!financial && kind !== 'cost' && !canReadContract && (
         <Alert type="warning" title="此操作需要关联合同读取权限，请联系负责人配置岗位授权。" />
       )}
       {kind === 'refund' && !canReadPayment && (
@@ -386,7 +394,7 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
             occurredAt: dayjs(),
           }}
         >
-          <Form.Item name="workspaceId" label="工作区" rules={[{ required: true }]}>
+          {!financial && <Form.Item name="workspaceId" label="工作区" rules={[{ required: true }]}>
             <Select
               aria-label="财务工作区"
               options={workspaces?.map((row) => ({ value: row.id, label: row.name }))}
@@ -401,8 +409,8 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
                 }
               }}
             />
-          </Form.Item>
-          {kind !== 'payment' && (!boundContractId || kind === 'cost') && (
+          </Form.Item>}
+          {!financial && (!boundContractId || kind === 'cost') && (
             <Form.Item
               name="branchId"
               label="关联记录所属组织"
@@ -422,7 +430,7 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
           )}
           {kind !== 'cost' && (
             <Form.Item name="contractId" label="关联合同" rules={[{ required: true }]}>
-              {boundContractId && kind !== 'payment' ? (
+              {boundContractId && !financial ? (
                 <Select
                   disabled
                   options={
@@ -438,21 +446,25 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
                 />
               ) : (
                 <FinanceChoicePicker
-                  key={kind === 'payment' ? workspaceId : String(branchId)}
+                  key={financial ? `${kind}:${revision}` : String(branchId)}
                   label="关联合同"
                   load={contractChoices}
-                  valueChoice={kind === 'payment' ? paymentContract : undefined}
-                  disabled={!(kind === 'payment' ? workspaceId : branchId) || !canReadContract}
+                  valueChoice={financial ? paymentContract : undefined}
+                  disabled={financial ? !canCreate : !branchId || !canReadContract}
                   onPick={(row) => { resetAnchors(); setPaymentContract(row); }}
                 />
               )}
             </Form.Item>
           )}
-          {kind === 'payment' && paymentContract?.id === contractId && (
+          {financial && canCreate && paymentContract?.id === contractId && (
             <Descriptions size="small" column={2} items={[
               { key: 'number', label: '合同编号', children: paymentContract.contractNo },
               { key: 'customer', label: '客户', children: paymentContract.customerName },
-              { key: 'case', label: '关联案件', children: paymentContract.caseNo ? `${paymentContract.caseNo} · ${paymentContract.caseTitle}` : '无可展示案件' },
+              { key: 'case', label: '关联案件', children: paymentContract.caseNo || '未关联案件' },
+              { key: 'lawyer', label: '主办律师', children: paymentContract.lawyerName || '未设置' },
+              { key: 'received', label: '已收金额', children: `${paymentContract.receivedAmount} 元` },
+              { key: 'outstanding', label: '待收金额', children: `${paymentContract.outstandingAmount} 元` },
+              { key: 'terms', label: '付款约定', children: paymentContract.paymentTerms || '未设置' },
               { key: 'amount', label: '合同金额', children: `${paymentContract.amount} 元` },
               { key: 'status', label: '合同状态', children: paymentContract.status === 'SIGNED' ? '已签署' : '已生效' },
               { key: 'org', label: '合同所属组织', children: paymentContract.organizationName },
@@ -600,7 +612,7 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
               loading={busy}
               disabled={
                 !hasPermission(`${kind}.create`) ||
-                (kind !== 'cost' && !canReadContract) ||
+                (!financial && kind !== 'cost' && !canReadContract) ||
                 (kind === 'refund' && !canReadPayment)
               }
               onClick={() => void submit()}

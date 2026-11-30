@@ -2,52 +2,59 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
 import { DataScopeService } from '../authorization/data-scope-service';
 import { buildContractScopeWhere } from './contract-scope';
-import { buildCaseScopeWhere } from '../case/case-scope';
 
-// A contract must be readable AND within the actor's payment-create scope.
-// Workspace location is not a contract's business ownership or an authorization grant.
-export async function paymentContractScope(db: PrismaClient, actor: AuthorizationContext) {
+export type FinanceContractPermission = 'payment.read' | 'payment.create' | 'invoice.read' | 'invoice.create';
+
+// Financial summaries use the financial action's scope, never grant contract.read.
+// Workspace membership and single-contract grants are independent of this scope.
+export async function financeContractScope(db: PrismaClient, actor: AuthorizationContext, permission: FinanceContractPermission) {
   const auth = new AuthorizationService(new DataScopeService(db));
-  auth.requireAction(actor, 'contract.read');
-  auth.requireAction(actor, 'payment.create');
+  auth.requireAction(actor, permission);
   return { AND: [
     { deletedAt: null },
-    await buildContractScopeWhere(db, auth, actor, 'contract.read'),
-    await buildContractScopeWhere(db, auth, actor, 'payment.create', 'payment'),
+    await buildContractScopeWhere(db, auth, actor, permission, permission.startsWith('invoice.') ? 'invoice' : 'payment'),
   ] } satisfies Prisma.ContractWhereInput;
 }
 
-export async function paymentContractChoices(db: PrismaClient, actor: AuthorizationContext,
-  input: { page: number; keyword: string; id?: string }) {
-  const caseScope = actor.isSystemSuperAdmin || actor.permissionCodes.includes('case.read')
-    ? { AND: [{ deletedAt: null }, await buildCaseScopeWhere(db, actor, 'case.read', db, { includeWorksheetLead: true })] }
-    : { id: { in: [] as string[] } };
+export function paymentContractScope(db: PrismaClient, actor: AuthorizationContext) {
+  return financeContractScope(db, actor, 'payment.create');
+}
+
+export async function financeContractChoices(db: PrismaClient, actor: AuthorizationContext,
+  input: { page: number; keyword: string; id?: string }, permission: FinanceContractPermission) {
   const contains = { contains: input.keyword, mode: 'insensitive' as const };
   const where: Prisma.ContractWhereInput = { AND: [
-    await paymentContractScope(db, actor),
+    await financeContractScope(db, actor, permission),
     { status: { in: ['SIGNED', 'EFFECTIVE'] } },
     ...(input.id ? [{ id: input.id }] : []),
     ...(input.keyword ? [{ OR: [
-      { contractNo: contains }, { title: contains }, { customer: { name: contains } },
-      { case: { AND: [caseScope, { OR: [{ caseNo: contains }, { title: contains }] }] } },
+      { contractNo: contains }, { customer: { name: contains } },
+      { case: { deletedAt: null, caseNo: contains } },
     ] }] : []),
   ] };
   const [rows, total] = await Promise.all([
     db.contract.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
       take: 20, skip: (input.page - 1) * 20,
-      select: { id: true, contractNo: true, customer: { select: { name: true } }, amount: true, status: true, branchId: true },
+      // Do not include contract content, case title, narrative, notes or attachments.
+      select: { id: true, contractNo: true, customer: { select: { name: true } }, amount: true, receivedAmount: true, paymentTerms: true, status: true, branchId: true,
+        case: { select: { caseNo: true, deletedAt: true, lawyer: { select: { name: true } } } } },
     }),
     db.contract.count({ where }),
   ]);
-  const cases = await db.case.findMany({ where: { AND: [caseScope, { contractId: { in: rows.map(r => r.id) } }] },
-    select: { contractId: true, caseNo: true, title: true } });
   const orgs = await db.organization.findMany({ where: { id: { in: rows.flatMap(r => r.branchId ? [r.branchId] : []) } }, select: { id: true, name: true } });
   return { total, list: rows.map(row => {
-    const related = cases.find(c => c.contractId === row.id);
+    const caseNo = row.case && !row.case.deletedAt ? row.case.caseNo : undefined;
     return { id: row.id, contractNo: row.contractNo, customerName: row.customer.name,
-      label: [row.contractNo, row.customer.name, related ? related.caseNo + ' · ' + related.title : null].filter(Boolean).join('｜'),
-      caseNo: related?.caseNo, caseTitle: related?.title, amount: row.amount.toFixed(2), status: row.status,
+      label: [row.contractNo, row.customer.name, caseNo].filter(Boolean).join('｜'),
+      caseNo, lawyerName: row.case && !row.case.deletedAt ? row.case.lawyer?.name : undefined,
+      amount: row.amount.toFixed(2), receivedAmount: row.receivedAmount.toFixed(2),
+      outstandingAmount: Prisma.Decimal.max(row.amount.minus(row.receivedAmount), 0).toFixed(2), paymentTerms: row.paymentTerms, status: row.status,
       organizationName: orgs.find(o => o.id === row.branchId)?.name ?? '未设置',
     };
   }) };
+}
+
+export function paymentContractChoices(db: PrismaClient, actor: AuthorizationContext,
+  input: { page: number; keyword: string; id?: string }) {
+  return financeContractChoices(db, actor, input, 'payment.create');
 }

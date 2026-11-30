@@ -350,7 +350,7 @@ export class ReceivableService {
       throw new ContractError(CONTRACT_ERROR_CODES.CONTRACT_NOT_FOUND, 404, 'contract not found');
     }
     const caseNo = normalizeOptionalText(input.caseNo, 100);
-    await assertFinancialCaseLink(this.prisma, this.authorizationContext, contractId, caseNo);
+    await assertFinancialCaseLink(this.prisma, this.authorizationContext, contractId, caseNo, 'payment.create');
 
 
     // 期次探针（4a 模式）：存在且属该合同，否则 VALIDATION_FAILED 400。

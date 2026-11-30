@@ -126,7 +126,7 @@ export class InvoiceService {
       throw new ContractError(CONTRACT_ERROR_CODES.CONTRACT_NOT_FOUND, 404, 'contract not found');
     }
     const caseNo = normalizeOptionalText(input.caseNo, 100);
-    await assertFinancialCaseLink(this.prisma, this.authorizationContext, contractId, caseNo);
+    await assertFinancialCaseLink(this.prisma, this.authorizationContext, contractId, caseNo, 'invoice.create');
 
     const created = await this.createWithRequestNoRetry({
       contractId,

@@ -3,6 +3,8 @@ import { AuthorizationContext } from '../authorization/authorization-service';
 import { buildCaseScopeWhere } from '../case/case-scope';
 import { MasterDataError } from '../../domain/master-data/master-data-errors';
 
+import { financeContractScope, FinanceContractPermission } from '../contract/payment-contract-choices';
+
 type LinkedCase = { id: string; caseNo: string; title: string };
 type WithCase = { contract: { case: LinkedCase | null } | null };
 
@@ -43,8 +45,17 @@ export async function assertFinancialCaseLink(
   actor: AuthorizationContext,
   contractId: string,
   caseNo: string | null,
+  permission?: FinanceContractPermission,
 ) {
   if (!caseNo) return;
+  if (permission) {
+    const contract = await db.contract.findFirst({ where: { AND: [
+      await financeContractScope(db, actor, permission),
+      { id: contractId, case: { caseNo, deletedAt: null } },
+    ] }, select: { id: true } });
+    if (!contract) throw new MasterDataError('FINANCE_CASE_MISMATCH', 400);
+    return;
+  }
   const allowed =
     actor.permissionCodes.includes('case.read') &&
     (await db.case.findFirst({

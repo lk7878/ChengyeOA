@@ -9,7 +9,10 @@ export interface FinanceChoice {
   contractNo?: string;
   customerName?: string;
   caseNo?: string;
-  caseTitle?: string;
+  lawyerName?: string;
+  receivedAmount?: string;
+  outstandingAmount?: string;
+  paymentTerms?: string | null;
   status?: string;
   organizationName?: string;
 }
