@@ -12,6 +12,29 @@ import type { TableRule } from './worksheet-roles';
 import { presets } from './worksheet-roles';
 
 type DB = PrismaClient | Prisma.TransactionClient;
+
+// Standalone finance forms and approval handoffs use the same business records as
+// the worksheets. Carry explicit finance grants (including their scopes) into the
+// account context. Never promote a table-local row/view/field restriction into a
+// broader business grant: those policies remain usable only through that table.
+export function standaloneFinancePermissions(table: Pick<CollabTable, 'source'|'inventoryKind'>, rule: TableRule): PermissionCode[] {
+  if (!['PAYMENTS', 'INVOICES', 'REFUNDS', 'COSTS'].includes(table.source) || table.inventoryKind ||
+    !rule.business || !['READER', 'EDITOR', 'MANAGER', 'OWNER'].includes(rule.level) ||
+    rule.rows !== 'ALL' || rule.viewIds !== undefined || rule.filter ||
+    Object.values(rule.fields).some(mode => mode !== 'EDIT')) return [];
+  const caps = tableBusinessCapabilities(table);
+  const writable = ['EDITOR', 'MANAGER', 'OWNER'].includes(rule.level);
+  const allowed = new Set([...caps.basic, ...caps.edit, ...caps.special.map(p => p.code)]);
+  return [...new Set(rule.business.permissions)].filter((code): code is PermissionCode => {
+    const permission = PERMISSION_CATALOG.find(p => p.code === code);
+    if (!permission || permission.resource !== caps.resource || !allowed.has(code)) return false;
+    if (permission.type === 'MENU' || permission.action === 'read') return true;
+    if (!writable || (permission.action === 'create' && !rule.add) ||
+      (permission.action === 'delete' && !rule.remove)) return false;
+    return true;
+  });
+}
+
 export function tableBusinessCapabilities(table: Pick<CollabTable,'source'|'inventoryKind'>) {
   const source = table.source;
   const hr = isHrKind(table.inventoryKind) || source === 'INVENTORY_STOCKTAKES';
@@ -46,6 +69,11 @@ export async function worksheetNavigationGrants(db:DB, actor:AuthorizationContex
         const p=PERMISSION_CATALOG.find(p=>p.code===code)!;
         grants.push({sourceType:'ROLE',sourceId:'worksheet:'+policy.tableId+':'+roleId,sourceRoleId:roleId,
           permissionCode:p.code,resource:p.resource,scopeIds:[],validUntil:null});
+      }
+      for (const code of standaloneFinancePermissions(policy.table, rule)) {
+        const p = PERMISSION_CATALOG.find(p => p.code === code)!;
+        grants.push({sourceType:'ROLE',sourceId:'worksheet:'+policy.tableId+':'+roleId,sourceRoleId:roleId,
+          permissionCode:p.code,resource:p.resource,scopeIds:[...rule.business.scopeIds],validUntil:null});
       }
     }
   }
