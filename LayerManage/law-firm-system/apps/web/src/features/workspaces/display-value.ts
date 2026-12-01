@@ -16,7 +16,7 @@ import {
   CUSTOMER_TYPE_META,
 } from '@/pages/leads/meta';
 import type { Directory, Field } from './types';
-import { formatMoney, formatBusinessDate, refundStatusLabels } from '@/utils/business-format';
+import { formatMoney, formatBusinessDate, invoiceStatusLabels, refundStatusLabels } from '@/utils/business-format';
 import { sealReview } from './seal-review';
 export const fieldLabel = (field: Field) =>
   field.type === 'CURRENCY' && !/[元¥￥]/.test(field.name)
@@ -65,6 +65,8 @@ export function displayValue(field: Field, value: unknown, directory: Directory)
     return formatBusinessDate(value).replace(/-/g, '/').slice(0, 16);
   if (['DATE', 'DATETIME', 'CREATED_AT', 'UPDATED_AT'].includes(field.type))
     return formatBusinessDate(value, field.type === 'DATE');
+  if (field.options.businessSource === 'INVOICES' && field.options.businessKey === 'status')
+    return invoiceStatusLabels[String(value)] || String(value);
   if (field.options.businessSource === 'REFUNDS' && field.options.businessKey === 'status')
     return refundStatusLabels[String(value)] || String(value);
   if (['PAYMENTS', 'INVOICES', 'REFUNDS', 'COSTS'].includes(field.options.businessSource || '')) {

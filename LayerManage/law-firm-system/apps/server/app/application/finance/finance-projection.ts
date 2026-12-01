@@ -25,6 +25,13 @@ export interface InvoiceRequestView {
   amount: string;
   reason: string | null;
   status: InvoiceStatus;
+  reviewerId: string | null;
+  contractNo?: string;
+  caseNo?: string | null;
+  reviewerLabel?: string;
+  canReview?: boolean;
+  canAssignReviewer?: boolean;
+  canComplete?: boolean;
   approvedBy: string | null;
   approvedAt: Date | null;
   approvalComment: string | null;
@@ -99,6 +106,7 @@ export function projectInvoiceRequest(invoice: InvoiceRequest & { contract?: { c
     amount: formatAmount(invoice.amount),
     reason: invoice.reason,
     status: invoice.status as InvoiceStatus,
+    reviewerId: invoice.reviewerId,
     approvedBy: invoice.approvedBy,
     approvedAt: invoice.approvedAt,
     approvalComment: invoice.approvalComment,

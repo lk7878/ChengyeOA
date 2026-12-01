@@ -1,3 +1,4 @@
+import { createInvoiceReviewerFixture } from '../helpers/invoice-reviewer';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
@@ -24,10 +25,11 @@ import { clearTestApplicationData, createTestPrisma } from '../helpers/test-data
 // 钉死点：invoice.requested 恰 5 键 / approved/rejected/completed 恰 3 键；审计只落
 //   标识符（requestNo/contractId/fromStatus/toStatus/amount toFixed(2)，complete 含
 //   hasInvoiceNo 布尔、invoiceNo 文本不落）；额度不变量 create 400 / approve 重验 409
-//   全回滚（状态保持 PENDING）；幂等重放零事件零审计；reject 挂 invoice.approve 码。
+//   全回滚（状态保持 PENDING）；幂等重放零事件零审计；只有指定人员可审核。
 // 串行运行：npx tsx --test --test-concurrency=1 --test-force-exit test/finance/invoice-service.test.ts
 
 let prisma: PrismaClient;
+let reviewerId: string;
 
 const INVOICE_PERMISSIONS: PermissionCode[] = [
   'invoice.read',
@@ -43,6 +45,7 @@ test.before(() => {
 
 test.beforeEach(async () => {
   await clearTestApplicationData(prisma);
+  reviewerId = (await createInvoiceReviewerFixture(prisma)).id;
 });
 
 test.after(async () => {
@@ -96,6 +99,10 @@ function invoiceServiceFor(
   overrides: InvoiceContextOverrides = {},
 ): InvoiceService {
   return new InvoiceService(prisma, actor, invoiceContext(userId, overrides));
+}
+
+function reviewerService(): InvoiceService {
+  return invoiceServiceFor(reviewerId, { actorUserId: reviewerId }, { permissionCodes: [] });
 }
 
 async function createCustomerFixture(createdBy: string) {
@@ -208,7 +215,7 @@ test('createInvoice registers a PENDING invoice with invoice.requested and audit
   const contract = await createContractRow({ customerId: customer.id, createdBy: userId });
   const service = invoiceServiceFor(userId, actor);
 
-  const view = await service.createInvoice({ contractId: contract.id, amount: '4000.00' });
+  const view = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '4000.00' });
 
   assert.ok(view.id);
   assert.match(view.requestNo, REQUEST_NO_PATTERN);
@@ -256,6 +263,7 @@ test('createInvoice registers a PENDING invoice with invoice.requested and audit
     requestNo: view.requestNo,
     contractId: contract.id,
     amount: '4000.00',
+    reviewerId,
   }, 'audit holds identifiers + amount only');
 });
 
@@ -272,7 +280,7 @@ test('createInvoice persists reason on the row but keeps it out of audit values'
   });
   const service = invoiceServiceFor(userId, actor);
 
-  const view = await service.createInvoice({
+  const view = await service.createInvoice({ reviewerId,
     contractId: contract.id,
     amount: 2500.5,
     reason: '客户要求加急开票',
@@ -307,12 +315,12 @@ test('createInvoice returns CONTRACT_NOT_FOUND 404 for an invisible or missing c
   });
 
   await assert.rejects(
-    () => scoped.createInvoice({ contractId: foreign.id, amount: '1000.00' }),
+    () => scoped.createInvoice({ reviewerId, contractId: foreign.id, amount: '1000.00' }),
     isContractNotFound404,
     'out-of-scope contract is indistinguishable from missing',
   );
   await assert.rejects(
-    () => scoped.createInvoice({ contractId: randomUUID(), amount: '1000.00' }),
+    () => scoped.createInvoice({ reviewerId, contractId: randomUUID(), amount: '1000.00' }),
     isContractNotFound404,
   );
   assert.equal(await prisma.invoiceRequest.count({ where: { contractId: foreign.id } }), 0);
@@ -327,7 +335,7 @@ test('createInvoice requires the invoice.create action permission', async () => 
   });
 
   await assert.rejects(
-    () => denied.createInvoice({ contractId: contract.id, amount: '1000.00' }),
+    () => denied.createInvoice({ reviewerId, contractId: contract.id, amount: '1000.00' }),
     hasCode('PERMISSION_DENIED'),
   );
   assert.equal(await prisma.invoiceRequest.count({ where: { contractId: contract.id } }), 0);
@@ -342,7 +350,7 @@ test('createInvoice rejects non-positive, over-scale and malformed amounts with 
   const badAmounts: Array<string | number | undefined> = ['0', 0, '-1.00', '10.005', 'not-a-number', undefined];
   for (const amount of badAmounts) {
     await assert.rejects(
-      () => service.createInvoice({ contractId: contract.id, amount: amount as string }),
+      () => service.createInvoice({ reviewerId, contractId: contract.id, amount: amount as string }),
       isValidationFailed400,
       `amount ${String(amount)} must be rejected`,
     );
@@ -367,11 +375,11 @@ test('createInvoice enforces the occupying-amount invariant: exact fill passes, 
   });
   const service = invoiceServiceFor(userId, actor);
 
-  const exact = await service.createInvoice({ contractId: contract.id, amount: '2000.00' });
+  const exact = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '2000.00' });
   assert.equal(exact.status, 'PENDING', '8000 occupied + 2000 new = contract amount exactly: passes');
 
   await assert.rejects(
-    () => service.createInvoice({ contractId: contract.id, amount: '0.01' }),
+    () => service.createInvoice({ reviewerId, contractId: contract.id, amount: '0.01' }),
     isFinanceError(FINANCE_ERROR_CODES.INVOICE_AMOUNT_EXCEEDED, 400),
     'occupied 10000 + 0.01 exceeds the contract amount',
   );
@@ -405,7 +413,7 @@ test('createInvoice ignores REJECTED invoices in the occupying sum', async () =>
   });
   const service = invoiceServiceFor(userId, actor);
 
-  const view = await service.createInvoice({ contractId: contract.id, amount: '10000.00' });
+  const view = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '10000.00' });
   assert.equal(view.status, 'PENDING', 'REJECTED frees the occupation: a full-amount create passes');
 });
 
@@ -416,12 +424,12 @@ test('approveInvoice flips PENDING to APPROVED with invoice.approved and audit i
   const customer = await createCustomerFixture(userId);
   const contract = await createContractRow({ customerId: customer.id, createdBy: userId });
   const service = invoiceServiceFor(userId, actor);
-  const created = await service.createInvoice({ contractId: contract.id, amount: '4000.00' });
+  const created = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '4000.00' });
 
-  const view = await service.approveInvoice(created.id, { comment: '资料齐全，同意开票' });
+  const view = await reviewerService().approveInvoice(created.id, { comment: '资料齐全，同意开票' });
 
   assert.equal(view.status, 'APPROVED');
-  assert.equal(view.approvedBy, userId);
+  assert.equal(view.approvedBy, reviewerId);
   assert.ok(view.approvedAt instanceof Date);
   assert.equal(view.approvalComment, '资料齐全，同意开票');
   assert.equal(view.version, 2, 'approve bumps the invoice version once');
@@ -439,7 +447,7 @@ test('approveInvoice flips PENDING to APPROVED with invoice.approved and audit i
   const operationLog = await prisma.operationLog.findFirstOrThrow({
     where: { targetType: 'INVOICE_REQUEST', targetId: created.id, action: 'INVOICE_APPROVE' },
   });
-  assert.equal(operationLog.userId, userId);
+  assert.equal(operationLog.userId, reviewerId);
   const auditValues = JSON.parse(operationLog.newValues ?? '{}') as Record<string, unknown>;
   assert.deepEqual(auditValues, {
     requestNo: created.requestNo,
@@ -455,10 +463,10 @@ test('approveInvoice replays an already-approved invoice without a new event or 
   const customer = await createCustomerFixture(userId);
   const contract = await createContractRow({ customerId: customer.id, createdBy: userId });
   const service = invoiceServiceFor(userId, actor);
-  const created = await service.createInvoice({ contractId: contract.id, amount: '4000.00' });
+  const created = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '4000.00' });
 
-  const first = await service.approveInvoice(created.id, { comment: '首次审批' });
-  const replayed = await service.approveInvoice(created.id, { comment: '重放审批' });
+  const first = await reviewerService().approveInvoice(created.id, { comment: '首次审批' });
+  const replayed = await reviewerService().approveInvoice(created.id, { comment: '重放审批' });
 
   assert.equal(replayed.status, 'APPROVED');
   assert.equal(replayed.version, first.version, 'replay returns the current projection without another flip');
@@ -482,19 +490,19 @@ test('approveInvoice rejects a REJECTED or COMPLETED invoice with INVOICE_STATE_
   const customer = await createCustomerFixture(userId);
   const contract = await createContractRow({ customerId: customer.id, createdBy: userId });
   const service = invoiceServiceFor(userId, actor);
-  const rejectedInvoice = await service.createInvoice({ contractId: contract.id, amount: '1000.00' });
-  await service.rejectInvoice(rejectedInvoice.id, {});
-  const completedInvoice = await service.createInvoice({ contractId: contract.id, amount: '2000.00' });
-  await service.approveInvoice(completedInvoice.id, {});
+  const rejectedInvoice = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '1000.00' });
+  await reviewerService().rejectInvoice(rejectedInvoice.id, {});
+  const completedInvoice = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '2000.00' });
+  await reviewerService().approveInvoice(completedInvoice.id, {});
   await service.completeInvoice(completedInvoice.id, {});
 
   await assert.rejects(
-    () => service.approveInvoice(rejectedInvoice.id, {}),
+    () => reviewerService().approveInvoice(rejectedInvoice.id, {}),
     isFinanceError(FINANCE_ERROR_CODES.INVOICE_STATE_INVALID, 409),
     'approve on REJECTED is an invalid transition',
   );
   await assert.rejects(
-    () => service.approveInvoice(completedInvoice.id, {}),
+    () => reviewerService().approveInvoice(completedInvoice.id, {}),
     isFinanceError(FINANCE_ERROR_CODES.INVOICE_STATE_INVALID, 409),
     'approve on COMPLETED is an invalid transition (not an idempotent replay)',
   );
@@ -514,7 +522,7 @@ test('approveInvoice re-verifies the amount invariant and rolls back on overflow
     amount: '10000.00',
   });
   const service = invoiceServiceFor(userId, actor);
-  const created = await service.createInvoice({ contractId: contract.id, amount: '2000.00' });
+  const created = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '2000.00' });
   // 审批间隙另一在途申请推高占用（直建行夹具绕过 create 校验，模拟状态已移动）。
   await createInvoiceRow({
     contractId: contract.id,
@@ -525,7 +533,7 @@ test('approveInvoice re-verifies the amount invariant and rolls back on overflow
 
   // 聚合口径含本单（2000）+ 在途 8500 = 10500 > 10000 → 409 全回滚。
   await assert.rejects(
-    () => service.approveInvoice(created.id, {}),
+    () => reviewerService().approveInvoice(created.id, {}),
     isFinanceError(FINANCE_ERROR_CODES.INVOICE_AMOUNT_EXCEEDED, 409),
   );
 
@@ -551,7 +559,7 @@ test('concurrent approveInvoice of the same invoice succeeds twice with exactly 
   const customer = await createCustomerFixture(userId);
   const contract = await createContractRow({ customerId: customer.id, createdBy: userId });
   const service = invoiceServiceFor(userId, actor);
-  const created = await service.createInvoice({ contractId: contract.id, amount: '4000.00' });
+  const created = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '4000.00' });
 
   // 确定性竞速（receivable-service.test.ts confirm 竞速先例的 FOR UPDATE 行锁钉法）：
   // 第三方事务持合同行锁 1s，两个审批事务的 findFirst 均先读到 PENDING v1，随后双双阻塞
@@ -565,8 +573,8 @@ test('concurrent approveInvoice of the same invoice succeeds twice with exactly 
   await new Promise(resolve => setTimeout(resolve, 100));
 
   const results = await Promise.allSettled([
-    service.approveInvoice(created.id, {}),
-    service.approveInvoice(created.id, {}),
+    reviewerService().approveInvoice(created.id, {}),
+    reviewerService().approveInvoice(created.id, {}),
   ]);
   await lockHolder;
 
@@ -628,12 +636,12 @@ test('approveInvoice returns INVOICE_NOT_FOUND 404 for an invisible or missing i
   );
 });
 
-test('approveInvoice requires the invoice.approve action permission', async () => {
+test('approveInvoice rejects an unqualified account', async () => {
   const { userId, actor } = await createInvoiceActor();
   const customer = await createCustomerFixture(userId);
   const contract = await createContractRow({ customerId: customer.id, createdBy: userId });
   const service = invoiceServiceFor(userId, actor);
-  const created = await service.createInvoice({ contractId: contract.id, amount: '1000.00' });
+  const created = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '1000.00' });
   const denied = invoiceServiceFor(userId, actor, {
     permissionCodes: ['invoice.read', 'invoice.create', 'invoice.complete'],
   });
@@ -643,16 +651,16 @@ test('approveInvoice requires the invoice.approve action permission', async () =
   assert.equal(stored.status, 'PENDING');
 });
 
-// ---------- 驳回 rejectInvoice（挂 invoice.approve 权限码） ----------
+// ---------- 驳回 rejectInvoice ----------
 
 test('rejectInvoice flips PENDING to REJECTED with invoice.rejected and audit in one transaction', async () => {
   const { userId, actor } = await createInvoiceActor();
   const customer = await createCustomerFixture(userId);
   const contract = await createContractRow({ customerId: customer.id, createdBy: userId });
   const service = invoiceServiceFor(userId, actor);
-  const created = await service.createInvoice({ contractId: contract.id, amount: '4000.00' });
+  const created = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '4000.00' });
 
-  const view = await service.rejectInvoice(created.id, { comment: '开票信息有误' });
+  const view = await reviewerService().rejectInvoice(created.id, { comment: '开票信息有误' });
 
   assert.equal(view.status, 'REJECTED');
   assert.equal(view.approvalComment, '开票信息有误', 'rejection comment lands on approvalComment');
@@ -673,7 +681,7 @@ test('rejectInvoice flips PENDING to REJECTED with invoice.rejected and audit in
   const operationLog = await prisma.operationLog.findFirstOrThrow({
     where: { targetType: 'INVOICE_REQUEST', targetId: created.id, action: 'INVOICE_REJECT' },
   });
-  assert.equal(operationLog.userId, userId);
+  assert.equal(operationLog.userId, reviewerId);
   const auditValues = JSON.parse(operationLog.newValues ?? '{}') as Record<string, unknown>;
   assert.deepEqual(auditValues, {
     requestNo: created.requestNo,
@@ -688,10 +696,10 @@ test('rejectInvoice replays an already-rejected invoice without a new event or a
   const customer = await createCustomerFixture(userId);
   const contract = await createContractRow({ customerId: customer.id, createdBy: userId });
   const service = invoiceServiceFor(userId, actor);
-  const created = await service.createInvoice({ contractId: contract.id, amount: '4000.00' });
+  const created = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '4000.00' });
 
-  const first = await service.rejectInvoice(created.id, {});
-  const replayed = await service.rejectInvoice(created.id, {});
+  const first = await reviewerService().rejectInvoice(created.id, {});
+  const replayed = await reviewerService().rejectInvoice(created.id, {});
 
   assert.equal(replayed.status, 'REJECTED');
   assert.equal(replayed.version, first.version);
@@ -712,19 +720,19 @@ test('rejectInvoice rejects an APPROVED or COMPLETED invoice with INVOICE_STATE_
   const customer = await createCustomerFixture(userId);
   const contract = await createContractRow({ customerId: customer.id, createdBy: userId });
   const service = invoiceServiceFor(userId, actor);
-  const approvedInvoice = await service.createInvoice({ contractId: contract.id, amount: '1000.00' });
-  await service.approveInvoice(approvedInvoice.id, {});
-  const completedInvoice = await service.createInvoice({ contractId: contract.id, amount: '2000.00' });
-  await service.approveInvoice(completedInvoice.id, {});
+  const approvedInvoice = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '1000.00' });
+  await reviewerService().approveInvoice(approvedInvoice.id, {});
+  const completedInvoice = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '2000.00' });
+  await reviewerService().approveInvoice(completedInvoice.id, {});
   await service.completeInvoice(completedInvoice.id, {});
 
   await assert.rejects(
-    () => service.rejectInvoice(approvedInvoice.id, {}),
+    () => reviewerService().rejectInvoice(approvedInvoice.id, {}),
     isFinanceError(FINANCE_ERROR_CODES.INVOICE_STATE_INVALID, 409),
     'reject on APPROVED is an invalid transition',
   );
   await assert.rejects(
-    () => service.rejectInvoice(completedInvoice.id, {}),
+    () => reviewerService().rejectInvoice(completedInvoice.id, {}),
     isFinanceError(FINANCE_ERROR_CODES.INVOICE_STATE_INVALID, 409),
     'reject on COMPLETED is an invalid transition',
   );
@@ -734,12 +742,12 @@ test('rejectInvoice rejects an APPROVED or COMPLETED invoice with INVOICE_STATE_
   );
 });
 
-test('rejectInvoice requires the invoice.approve action permission (reject hangs on the approve code)', async () => {
+test('rejectInvoice rejects an unqualified account', async () => {
   const { userId, actor } = await createInvoiceActor();
   const customer = await createCustomerFixture(userId);
   const contract = await createContractRow({ customerId: customer.id, createdBy: userId });
   const service = invoiceServiceFor(userId, actor);
-  const created = await service.createInvoice({ contractId: contract.id, amount: '1000.00' });
+  const created = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '1000.00' });
   const denied = invoiceServiceFor(userId, actor, {
     permissionCodes: ['invoice.read', 'invoice.create', 'invoice.complete'],
   });
@@ -758,15 +766,15 @@ test('rejectInvoice frees the occupying amount for later creates', async () => {
     amount: '10000.00',
   });
   const service = invoiceServiceFor(userId, actor);
-  const created = await service.createInvoice({ contractId: contract.id, amount: '8000.00' });
+  const created = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '8000.00' });
 
   await assert.rejects(
-    () => service.createInvoice({ contractId: contract.id, amount: '3000.00' }),
+    () => service.createInvoice({ reviewerId, contractId: contract.id, amount: '3000.00' }),
     isFinanceError(FINANCE_ERROR_CODES.INVOICE_AMOUNT_EXCEEDED, 400),
     '8000 PENDING occupies: 3000 more overflows',
   );
-  await service.rejectInvoice(created.id, {});
-  const after = await service.createInvoice({ contractId: contract.id, amount: '10000.00' });
+  await reviewerService().rejectInvoice(created.id, {});
+  const after = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '10000.00' });
   assert.equal(after.status, 'PENDING', 'REJECTED freed the occupation: a full-amount create passes');
 });
 
@@ -777,8 +785,8 @@ test('completeInvoice flips APPROVED to COMPLETED with invoiceNo, event and audi
   const customer = await createCustomerFixture(userId);
   const contract = await createContractRow({ customerId: customer.id, createdBy: userId });
   const service = invoiceServiceFor(userId, actor);
-  const created = await service.createInvoice({ contractId: contract.id, amount: '4000.00' });
-  await service.approveInvoice(created.id, {});
+  const created = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '4000.00' });
+  await reviewerService().approveInvoice(created.id, {});
 
   const view = await service.completeInvoice(created.id, { invoiceNo: 'INV-2026-000123' });
 
@@ -818,8 +826,8 @@ test('completeInvoice without invoiceNo records hasInvoiceNo false', async () =>
   const customer = await createCustomerFixture(userId);
   const contract = await createContractRow({ customerId: customer.id, createdBy: userId });
   const service = invoiceServiceFor(userId, actor);
-  const created = await service.createInvoice({ contractId: contract.id, amount: '4000.00' });
-  await service.approveInvoice(created.id, {});
+  const created = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '4000.00' });
+  await reviewerService().approveInvoice(created.id, {});
 
   const view = await service.completeInvoice(created.id, {});
 
@@ -843,8 +851,8 @@ test('completeInvoice replays an already-completed invoice without a new event o
   const customer = await createCustomerFixture(userId);
   const contract = await createContractRow({ customerId: customer.id, createdBy: userId });
   const service = invoiceServiceFor(userId, actor);
-  const created = await service.createInvoice({ contractId: contract.id, amount: '4000.00' });
-  await service.approveInvoice(created.id, {});
+  const created = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '4000.00' });
+  await reviewerService().approveInvoice(created.id, {});
 
   const first = await service.completeInvoice(created.id, { invoiceNo: 'INV-2026-000123' });
   const replayed = await service.completeInvoice(created.id, { invoiceNo: 'INV-2026-999999' });
@@ -869,9 +877,9 @@ test('completeInvoice rejects a PENDING or REJECTED invoice with INVOICE_STATE_I
   const customer = await createCustomerFixture(userId);
   const contract = await createContractRow({ customerId: customer.id, createdBy: userId });
   const service = invoiceServiceFor(userId, actor);
-  const pendingInvoice = await service.createInvoice({ contractId: contract.id, amount: '1000.00' });
-  const rejectedInvoice = await service.createInvoice({ contractId: contract.id, amount: '2000.00' });
-  await service.rejectInvoice(rejectedInvoice.id, {});
+  const pendingInvoice = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '1000.00' });
+  const rejectedInvoice = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '2000.00' });
+  await reviewerService().rejectInvoice(rejectedInvoice.id, {});
 
   await assert.rejects(
     () => service.completeInvoice(pendingInvoice.id, {}),
@@ -893,8 +901,8 @@ test('completeInvoice requires the invoice.complete action permission', async ()
   const customer = await createCustomerFixture(userId);
   const contract = await createContractRow({ customerId: customer.id, createdBy: userId });
   const service = invoiceServiceFor(userId, actor);
-  const created = await service.createInvoice({ contractId: contract.id, amount: '1000.00' });
-  await service.approveInvoice(created.id, {});
+  const created = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '1000.00' });
+  await reviewerService().approveInvoice(created.id, {});
   const denied = invoiceServiceFor(userId, actor, {
     permissionCodes: ['invoice.read', 'invoice.create', 'invoice.approve'],
   });
@@ -953,7 +961,7 @@ test('getInvoice returns the view and 404s for a missing or invisible invoice', 
   const customer = await createCustomerFixture(userId);
   const contract = await createContractRow({ customerId: customer.id, createdBy: userId });
   const service = invoiceServiceFor(userId, actor);
-  const created = await service.createInvoice({
+  const created = await service.createInvoice({ reviewerId,
     contractId: contract.id,
     amount: '4000.00',
     reason: '首笔开票',

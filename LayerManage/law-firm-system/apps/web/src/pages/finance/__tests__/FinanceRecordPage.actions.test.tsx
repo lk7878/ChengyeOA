@@ -62,8 +62,8 @@ function permissions(codes: PermissionCode[]) {
     },
   });
 }
-function open(kind: FinanceKind, status = 'PENDING') {
-  mocks.detail.mockResolvedValue({ data: { ...record, status } });
+function open(kind: FinanceKind, status = 'PENDING', invoiceFlags: { reviewerId?: string; canReview?: boolean; canComplete?: boolean } = {}) {
+  mocks.detail.mockResolvedValue({ data: { ...record, status, ...invoiceFlags } });
   return render(
     <MemoryRouter initialEntries={['/record/original-id']}>
       <Routes>
@@ -82,8 +82,6 @@ beforeEach(() => {
 test.each([
   ['payment', 'PENDING', 'payment.confirm', '确认收款'],
   ['payment', 'CONFIRMED', 'payment.void', '冲销收款'],
-  ['invoice', 'PENDING', 'invoice.approve', '审批通过'],
-  ['invoice', 'APPROVED', 'invoice.complete', '完成开票'],
   ['refund', 'APPROVED', 'refund.execute', '执行退款减免'],
   ['cost', 'PENDING', 'cost.delete', '删除成本'],
 ] as const)('%s %s exposes %s only to the authorized operator', async (kind, status, permission, label) => {
@@ -108,10 +106,20 @@ test('payment reversal requires a nonblank reason and uses the original payment 
   fireEvent.click(within(dialog).getByRole('button', { name: '确认办理' }));
   await waitFor(() => expect(mocks.void).toHaveBeenCalledWith('original-id', { reason: '原收款重复登记' }));
 });
+test('invoice action visibility follows assignment and completion scope returned by the server', async () => {
+  permissions(['invoice.read', 'invoice.approve', 'invoice.complete']);
+  const generic = open('invoice', 'PENDING', { reviewerId: 'chosen', canReview: false });
+  await screen.findByText('待审核');
+  expect(screen.queryByRole('button', { name: '审批通过' })).not.toBeInTheDocument();
+  generic.unmount();
+  permissions(['invoice.create']);
+  open('invoice', 'APPROVED', { canComplete: true });
+  expect(await screen.findByRole('button', { name: '完成开票' })).toBeInTheDocument();
+});
+
 test('invoice approval failure retains the comment and does not complete an invoice', async () => {
   mocks.approve.mockRejectedValue({ response: { status: 409, data: { message: '版本冲突' } } });
-  permissions(['invoice.read', 'invoice.approve']);
-  open('invoice');
+  open('invoice', 'PENDING', { reviewerId: 'chosen', canReview: true });
   fireEvent.click(await screen.findByRole('button', { name: '审批通过' }));
   const dialog = await screen.findByRole('dialog');
   fireEvent.change(within(dialog).getByLabelText('办理意见'), { target: { value: '核对原票据' } });

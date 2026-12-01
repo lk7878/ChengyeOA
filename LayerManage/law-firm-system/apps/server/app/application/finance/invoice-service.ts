@@ -3,36 +3,7 @@ import { notifyDeliveryChange } from '../collaboration/delivery-change';
 import { createOnce } from './domain-mutation';
 import { buildFinancialRecordScopeWhere, FinancialRecordScope } from './financial-record-scope';
 import { canonicalFinanceCase, assertFinancialCaseLink, financialCaseFilter, projectFinancialCases } from './financial-case-projection';
-// SPEC-011 Task 5: invoice-service —— 开票申请全生命周期（FIN-02），finance 模块首个服务层件。
-// 形态逐段镜像 contract/receivable-service.ts 收款段（Task 9 先例）：3 参构造
-// (prisma, actor, authorizationContext) + 可选 outbox；requireAction 每公开方法第一行；
-// assertExactKeys 入参白名单；同事务 EventLog + OperationLog；buildScopeWhere 委托
-// buildContractScopeWhere（resource 传 'invoice'——与 permission-catalog invoice.* 码的
-// resource 逐字一致，错传则 ('contract','invoice.*') 恒空集 fail-closed 全 404，S15 教训）；
-// envelope objectType 'INVOICE_REQUEST'、organizationId 恒 null、branchId/teamId 锚合同
-// 自身组织列（registry 定 sourceModule 'FINANCE'）。
-// 规则（设计 §5.1/§6.1 + 协调者裁决）：
-//   状态机：approve PENDING→APPROVED；reject PENDING→REJECTED；complete APPROVED→COMPLETED
-//     （REJECTED/COMPLETED 终态——canTransitionInvoice 终态先行做翻转前置校验）。
-//   额度不变量：占用 = 同合同 status ∈ PENDING/APPROVED/COMPLETED 的 Σamount（在途占额度，
-//     REJECTED 释放）。create：事务内 Contract 行 FOR UPDATE + 占用+新额 ≤ contract.amount，
-//     否则 INVOICE_AMOUNT_EXCEEDED 400；approve 重验：聚合口径同 create 且已含本单（本单
-//     翻转后即 APPROVED），判定 = 聚合值 ≤ contract.amount、不再加任何新额，超标 →
-//     INVOICE_AMOUNT_EXCEEDED 409 整事务回滚（状态保持 PENDING，零事件零审计）。
-//   幂等：翻转 updateMany {id, version, status:源态} → count=0 → 重读：已在目标态 → 返回
-//     现状投影（幂等重放，零事件零审计）；其他态 → INVOICE_STATE_INVALID 409。
-//   reject 挂 invoice.approve 权限码（设计复核裁决 12：reject 路由挂 approve 码，router.ts:183
-//     先例——catalog 无 invoice.reject 码）；驳回决定元数据落 approvedBy/approvedAt/
-//     approvalComment 三列（与 Approval 词位对齐，设计 §12）。
-//   审计：action 字面量 INVOICE_CREATE/INVOICE_APPROVE/INVOICE_REJECT/INVOICE_COMPLETE，
-//     targetType 'INVOICE_REQUEST'；newValues 只落标识符（requestNo/contractId/fromStatus/
-//     toStatus/amount toFixed(2)；complete 含 hasInvoiceNo 布尔，invoiceNo 文本不落）——
-//     reason/comment 自由文本落行不落审计。
-//   互斥依据声明（沿 confirmPayment 先例）：本服务全部写事务首把锁同为 Contract 行
-//     FOR UPDATE——create 的额度校验与 approve 的额度重验在同合同上整体串行，并发超开
-//     防线因此只见已提交一致占用；锁序恒 Contract→InvoiceRequest，无交叉持锁路径。
-//   InvoiceRequest 模型无 deletedAt 列：探查/列表不加 deletedAt 过滤。
-
+// Lock the contract before any invoice write so capacity checks and reviewer changes serialize.
 import { randomUUID } from 'node:crypto';
 
 import { Contract, InvoiceRequest, Prisma, PrismaClient } from '@prisma/client';
@@ -42,6 +13,7 @@ import { DataScopeService } from '../authorization/data-scope-service';
 import { EventOutboxWriter, PrismaEventOutboxWriter } from '../events/event-outbox-writer';
 import { AuditActor } from '../master-data/master-data-types';
 import { PermissionCode } from '../../domain/authorization/authorization-types';
+import { AuthorizationError, AUTHORIZATION_CODES } from '../../domain/authorization/authorization-errors';
 import {
   CONTRACT_ERROR_CODES,
   ContractError,
@@ -61,6 +33,7 @@ import { FINANCE_ERROR_CODES, FinanceError } from '../../domain/finance/finance-
 import { canTransitionInvoice } from '../../domain/finance/finance-policy';
 import { INVOICE_STATUSES, InvoiceStatus } from '../../domain/finance/finance-types';
 import { MasterDataError } from '../../domain/master-data/master-data-errors';
+import { check } from '../../domain/workflow/schema';
 import {
   assertExactKeys,
   normalizeAllowedValue,
@@ -78,6 +51,7 @@ import {
   PagedResult,
 } from './finance-types';
 import { InvoiceRequestView, projectInvoiceRequest } from './finance-projection';
+import { activeEmployeeAccountWhere, eligibleInvoiceReviewerWhere, invoiceReviewerLabel, invoiceReviewerSelect } from './invoice-review-policy';
 
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 100;
@@ -113,10 +87,12 @@ export class InvoiceService {
    */
   async createInvoice(input: CreateInvoiceInput): Promise<InvoiceRequestView> {
     this.authorization.requireAction(this.authorizationContext, 'invoice.create');
-    assertExactKeys(input, ['contractId', 'caseId', 'caseNo', 'amount', 'reason', 'idempotencyKey']);
+    assertExactKeys(input, ['contractId', 'caseId', 'caseNo', 'amount', 'reason', 'idempotencyKey', 'reviewerId']);
     const contractId = normalizeRequiredText(input.contractId, 1, 100);
     const amount = normalizeInvoiceAmount(input.amount);
     const reason = normalizeOptionalText(input.reason, 500);
+    check(typeof input.reviewerId === 'string' && input.reviewerId.trim(), '请选择开票审核人');
+    const reviewerId = normalizeRequiredText(input.reviewerId, 1, 100);
     const idempotencyKey = normalizeOptionalText(input.idempotencyKey, 100);
 
     const scopeWhere = await this.buildScopeWhere('invoice.create');
@@ -135,14 +111,57 @@ export class InvoiceService {
       customerId: contract.customerId,
       amount,
       reason,
+      reviewerId,
       status: 'PENDING',
       createdBy: this.actor.actorUserId,
     }, idempotencyKey, caseNo, requestedCaseId);
     return projectInvoiceRequest(created);
   }
 
+  async listReviewers(): Promise<{ id: string; label: string }[]> {
+    this.authorization.requireAction(this.authorizationContext, 'invoice.create');
+    const users = await this.prisma.user.findMany({
+      where: eligibleInvoiceReviewerWhere(this.actor.actorUserId),
+      select: invoiceReviewerSelect,
+      orderBy: { username: 'asc' },
+    });
+    return users.map(user => ({ id: user.id, label: invoiceReviewerLabel(user) }));
+  }
+
+  async assignReviewer(id: string, input: { reviewerId: string; version: number }): Promise<InvoiceRequestView> {
+    this.authorization.requireAction(this.authorizationContext, 'invoice.create');
+    assertExactKeys(input, ['reviewerId', 'version']);
+    const invoiceId = normalizeRequiredText(id, 1, 100);
+    const reviewerId = normalizeRequiredText(input.reviewerId, 1, 100);
+    const version = normalizeNonNegativeInteger(input.version);
+    const scopeWhere: Prisma.InvoiceRequestWhereInput = {
+      AND: [await this.buildRecordScopeWhere('invoice.create'), { createdBy: this.actor.actorUserId }],
+    };
+
+    return this.prisma.$transaction(async tx => {
+      const initial = await this.probeInvoice(tx, invoiceId, scopeWhere);
+      await this.lockContract(tx, initial.contractId);
+      const invoice = await this.probeInvoice(tx, invoiceId, scopeWhere);
+      check(invoice.status === 'PENDING', '只有待审核的开票申请可指定审核人', 409);
+      await this.requireEligibleReviewer(tx, reviewerId, invoice.createdBy);
+      if (invoice.reviewerId === reviewerId) return projectInvoiceRequest(invoice);
+      if (invoice.version !== version) throw new MasterDataError('VERSION_CONFLICT', 409);
+      const after = await tx.invoiceRequest.update({
+        where: { id: invoice.id },
+        data: { reviewerId, updatedBy: this.actor.actorUserId, version: { increment: 1 } },
+      });
+      await this.closeReviewNotification(tx, invoice);
+      await this.notifyReviewer(tx, after);
+      await this.appendAudit(tx, invoice, 'INVOICE_ASSIGN_REVIEWER', {
+        previousReviewerId: invoice.reviewerId,
+        reviewerId,
+      });
+      return projectInvoiceRequest(after);
+    });
+  }
+
   /**
-   * 开票审批：invoice.approve → 探查（范围经 { contract: … } 包裹，INVOICE_NOT_FOUND 404）
+   * 指定审核人审批：校验当前指派与人员资格（INVOICE_NOT_FOUND 404）
    * → Contract 行 FOR UPDATE（事务内首把锁，额度重验串行化）→ 翻转前置校验
    * （canTransitionInvoice 终态先行，非法且非幂等重放 → INVOICE_STATE_INVALID 409）→
    * 幂等翻转 {id, version, status:'PENDING'}→APPROVED（approvedBy/At、approvalComment、
@@ -153,17 +172,17 @@ export class InvoiceService {
    * → 重读投影。
    */
   async approveInvoice(id: string, input: InvoiceActionInput): Promise<InvoiceRequestView> {
-    this.authorization.requireAction(this.authorizationContext, 'invoice.approve');
     assertExactKeys(input, ['comment', 'idempotencyKey']);
     const comment = normalizeOptionalText(input.comment, 500);
     // idempotencyKey 仅作接口位校验（S8 先例）：APPROVED 重放由翻转谓词覆盖。
     normalizeOptionalText(input.idempotencyKey, 100);
     const invoiceId = normalizeRequiredText(id, 1, 100);
-    const scopeWhere = await this.buildRecordScopeWhere('invoice.approve');
+    const scopeWhere = await this.invoiceAccessScope('invoice.approve');
 
     return this.prisma.$transaction(async tx => {
+      const initial = await this.probeInvoice(tx, invoiceId, scopeWhere);
+      const contract = await this.lockContract(tx, initial.contractId);
       const invoice = await this.probeInvoice(tx, invoiceId, scopeWhere);
-      const contract = await this.lockContract(tx, invoice.contractId);
       if (invoice.status !== 'APPROVED') await assertFinanceContractEligible(tx, contract.id);
 
       this.assertTransitionOrReplay(invoice, 'approve', 'APPROVED');
@@ -205,6 +224,8 @@ export class InvoiceService {
         fromStatus: 'PENDING',
         toStatus: 'APPROVED',
       });
+      await this.closeReviewNotification(tx, invoice);
+      await this.notifyApplicant(tx, invoice, '审核通过，请完成开票');
       await notifyDeliveryChange(tx, this.actor.actorUserId, invoice.id);
       const after = await tx.invoiceRequest.findUniqueOrThrow({ where: { id: invoice.id } });
       return projectInvoiceRequest(after);
@@ -212,22 +233,21 @@ export class InvoiceService {
   }
 
   /**
-   * 开票驳回：同 approve 骨架（含挂 invoice.approve 权限码——catalog 无 invoice.reject 码，
-   * 设计复核裁决 12），目标 REJECTED；驳回决定元数据落 approvedBy/approvedAt/
+   * 指定审核人驳回：目标 REJECTED；驳回决定元数据落 approvedBy/approvedAt/
    * approvalComment（与 Approval 词位对齐）；无额度重验（REJECTED 释放占用，只降不升）；
    * 幂等重放 = 已 REJECTED；事件 invoice.rejected（恰 3 键）+ OperationLog INVOICE_REJECT。
    */
   async rejectInvoice(id: string, input: InvoiceActionInput): Promise<InvoiceRequestView> {
-    this.authorization.requireAction(this.authorizationContext, 'invoice.approve');
     assertExactKeys(input, ['comment', 'idempotencyKey']);
     const comment = normalizeOptionalText(input.comment, 500);
     normalizeOptionalText(input.idempotencyKey, 100);
     const invoiceId = normalizeRequiredText(id, 1, 100);
-    const scopeWhere = await this.buildRecordScopeWhere('invoice.approve');
+    const scopeWhere = await this.invoiceAccessScope('invoice.approve');
 
     return this.prisma.$transaction(async tx => {
+      const initial = await this.probeInvoice(tx, invoiceId, scopeWhere);
+      const contract = await this.lockContract(tx, initial.contractId);
       const invoice = await this.probeInvoice(tx, invoiceId, scopeWhere);
-      const contract = await this.lockContract(tx, invoice.contractId);
 
       this.assertTransitionOrReplay(invoice, 'reject', 'REJECTED');
       const flipped = await tx.invoiceRequest.updateMany({
@@ -257,6 +277,9 @@ export class InvoiceService {
         fromStatus: 'PENDING',
         toStatus: 'REJECTED',
       });
+      await this.closeReviewNotification(tx, invoice);
+      await this.notifyApplicant(tx, invoice, '申请已驳回');
+      await notifyDeliveryChange(tx, this.actor.actorUserId, invoice.id);
       const after = await tx.invoiceRequest.findUniqueOrThrow({ where: { id: invoice.id } });
       return projectInvoiceRequest(after);
     });
@@ -272,12 +295,12 @@ export class InvoiceService {
    * 占用不变）。
    */
   async completeInvoice(id: string, input: CompleteInvoiceInput): Promise<InvoiceRequestView> {
-    this.authorization.requireAction(this.authorizationContext, 'invoice.complete');
+    const scopeWhere = await this.completionScope();
+    if (!scopeWhere) throw new AuthorizationError(AUTHORIZATION_CODES.permission, 403);
     assertExactKeys(input, ['invoiceNo', 'idempotencyKey']);
     const invoiceNo = normalizeOptionalText(input.invoiceNo, 100);
     normalizeOptionalText(input.idempotencyKey, 100);
     const invoiceId = normalizeRequiredText(id, 1, 100);
-    const scopeWhere = await this.buildRecordScopeWhere('invoice.complete');
 
     return this.prisma.$transaction(async tx => {
       const invoice = await this.probeInvoice(tx, invoiceId, scopeWhere);
@@ -369,23 +392,139 @@ export class InvoiceService {
    * INVOICE_NOT_FOUND 404 不泄露存在性。
    */
   async getInvoice(id: string): Promise<InvoiceRequestView> {
-    this.authorization.requireAction(this.authorizationContext, 'invoice.read');
     const invoiceId = normalizeRequiredText(id, 1, 100);
-    const scopeWhere = await this.buildRecordScopeWhere('invoice.read');
+    const scopeWhere = await this.invoiceAccessScope('invoice.read');
     const invoice = await this.prisma.invoiceRequest.findFirst({
       where: { id: invoiceId, AND: [scopeWhere, { contract: { deletedAt: null } }] },
+      include: {
+        reviewer: { select: invoiceReviewerSelect },
+        contract: { select: { contractNo: true, case: { select: { caseNo: true } } } },
+        case: { select: { caseNo: true } },
+      },
     });
     if (!invoice) {
       throw new FinanceError(FINANCE_ERROR_CODES.INVOICE_NOT_FOUND, 404, 'invoice request not found');
     }
-    return projectInvoiceRequest(invoice);
+    const canCreate = this.authorizationContext.permissionCodes.includes('invoice.create');
+    let canAssignReviewer = false;
+    let canReview = false;
+    let canComplete = false;
+    if (invoice.status === 'PENDING') {
+      if (canCreate && invoice.createdBy === this.actor.actorUserId) {
+        canAssignReviewer = await this.matchesInvoiceScope(invoice.id, await this.buildRecordScopeWhere('invoice.create'));
+      }
+      if (invoice.reviewerId === this.actor.actorUserId) {
+        canReview = await this.matchesInvoiceScope(invoice.id, this.assignedReviewerScope());
+      }
+    } else if (invoice.status === 'APPROVED') {
+      const scope = await this.completionScope();
+      if (scope) canComplete = await this.matchesInvoiceScope(invoice.id, scope);
+    }
+    const { contract, case: linkedCase, reviewer, ...request } = invoice;
+    return {
+      ...projectInvoiceRequest(request),
+      contractNo: contract.contractNo,
+      caseNo: linkedCase?.caseNo ?? contract.case?.caseNo ?? null,
+      ...(reviewer ? { reviewerLabel: invoiceReviewerLabel(reviewer) } : {}),
+      canReview,
+      canAssignReviewer,
+      canComplete,
+    };
+  }
+
+  private assignedReviewerScope(): Prisma.InvoiceRequestWhereInput {
+    return {
+      reviewerId: this.actor.actorUserId,
+      createdBy: { not: this.actor.actorUserId },
+      reviewer: eligibleInvoiceReviewerWhere(),
+    };
+  }
+
+  private async invoiceAccessScope(permission: 'invoice.approve' | 'invoice.read'): Promise<Prisma.InvoiceRequestWhereInput> {
+    const assigned = this.assignedReviewerScope();
+    if (permission === 'invoice.read' && this.authorizationContext.permissionCodes.includes(permission)) {
+      const scope = await this.buildRecordScopeWhere(permission);
+      // Prisma ignores empty OR branches, so an unrestricted scope must be returned directly.
+      return Object.keys(scope).length ? { OR: [assigned, scope] } : scope;
+    }
+    if (!this.authorizationContext.permissionCodes.includes(permission)) {
+      const eligible = await this.prisma.user.findFirst({
+        where: { id: this.actor.actorUserId, AND: [eligibleInvoiceReviewerWhere()] },
+        select: { id: true },
+      });
+      if (!eligible) this.authorization.requireAction(this.authorizationContext, permission);
+    }
+    return assigned;
+  }
+
+  private async completionScope(): Promise<Prisma.InvoiceRequestWhereInput | null> {
+    const canComplete = this.authorizationContext.permissionCodes.includes('invoice.complete');
+    const canCreate = this.authorizationContext.permissionCodes.includes('invoice.create');
+    if (canComplete) return this.buildRecordScopeWhere('invoice.complete');
+    if (!canCreate) return null;
+    const finance = await this.prisma.user.findFirst({
+      where: { id: this.actor.actorUserId, ...activeEmployeeAccountWhere(), AND: [{ employee: { type: 'FINANCE' } }] },
+      select: { id: true },
+    });
+    if (!finance) return null;
+    return { AND: [await this.buildRecordScopeWhere('invoice.create'), { reviewerId: { not: null } }] };
+  }
+
+  private async matchesInvoiceScope(id: string, scope: Prisma.InvoiceRequestWhereInput): Promise<boolean> {
+    return Boolean(await this.prisma.invoiceRequest.findFirst({
+      where: { id, AND: [scope] },
+      select: { id: true },
+    }));
+  }
+
+  private async requireEligibleReviewer(tx: Prisma.TransactionClient, reviewerId: string, submitterId: string) {
+    const reviewer = await tx.user.findFirst({
+      where: { id: reviewerId, AND: [eligibleInvoiceReviewerWhere(submitterId)] },
+      select: { id: true },
+    });
+    check(reviewer, '请选择一名当前可用的合伙人或已授权的开票审核人，提交人不能审核本人申请');
+  }
+
+  private async notifyReviewer(tx: Prisma.TransactionClient, invoice: InvoiceRequest) {
+    if (!invoice.reviewerId) return;
+    await tx.notification.create({ data: {
+      userId: invoice.reviewerId,
+      type: 'APPROVAL',
+      title: '待审核开票申请',
+      content: `请审核开票申请 ${invoice.requestNo}。`,
+      relatedType: 'INVOICE_REVIEW',
+      relatedId: invoice.id,
+      routeUrl: `/invoices/${invoice.id}`,
+      deduplicationKey: `invoice-review:${invoice.id}:${invoice.version}`,
+    } });
+  }
+
+  private async closeReviewNotification(tx: Prisma.TransactionClient, invoice: InvoiceRequest) {
+    if (!invoice.reviewerId) return;
+    await tx.notification.updateMany({
+      where: { userId: invoice.reviewerId, relatedType: 'INVOICE_REVIEW', relatedId: invoice.id, isRead: false },
+      data: { isRead: true },
+    });
+  }
+
+  private async notifyApplicant(tx: Prisma.TransactionClient, invoice: InvoiceRequest, title: string) {
+    await tx.notification.create({ data: {
+      userId: invoice.createdBy,
+      type: 'APPROVAL',
+      title,
+      content: `开票申请 ${invoice.requestNo}。`,
+      relatedType: 'INVOICE_REVIEW_RESULT',
+      relatedId: invoice.id,
+      routeUrl: `/invoices/${invoice.id}`,
+      deduplicationKey: `invoice-review-result:${invoice.id}`,
+    } });
   }
 
   /** 范围包裹探查：不存在/越权统一 INVOICE_NOT_FOUND 404（InvoiceRequest 无 deletedAt 列）。 */
   private async probeInvoice(
     tx: Prisma.TransactionClient,
     invoiceId: string,
-    scopeWhere: FinancialRecordScope,
+    scopeWhere: Prisma.InvoiceRequestWhereInput,
   ): Promise<InvoiceRequest> {
     const invoice = await tx.invoiceRequest.findFirst({
       where: { id: invoiceId, AND: [scopeWhere, { contract: { deletedAt: null } }] },
@@ -468,6 +607,7 @@ export class InvoiceService {
     reason: string | null;
     status: 'PENDING';
     createdBy: string;
+    reviewerId: string;
   }, idempotencyKey: string | null, caseNo: string | null, requestedCaseId: string | null): Promise<InvoiceRequest> {
     const replayScope = await this.buildRecordScopeWhere('invoice.create');
     for (let attempt = 0; attempt < INVOICE_NO_RETRY_LIMIT; attempt += 1) {
@@ -484,9 +624,11 @@ export class InvoiceService {
               'invoice amount exceeds the contract remaining invoicable amount',
             );
           }
+          await this.requireEligibleReviewer(tx, data.reviewerId, data.createdBy);
           const invoice = await tx.invoiceRequest.create({
             data: { ...data, caseId: await canonicalFinanceCase(tx, data.contractId, requestedCaseId), requestNo: nextInvoiceNo() },
           });
+          await this.notifyReviewer(tx, invoice);
           const payload: InvoiceRequestedV1 = {
             invoiceRequestId: invoice.id,
             requestNo: invoice.requestNo,
@@ -506,6 +648,7 @@ export class InvoiceService {
                 requestNo: invoice.requestNo,
                 contractId: invoice.contractId,
                 amount: invoice.amount.toFixed(2),
+                reviewerId: data.reviewerId,
               }),
               ip: this.actor.ip,
             },
@@ -528,7 +671,7 @@ export class InvoiceService {
   private async appendAudit(
     tx: Prisma.TransactionClient,
     invoice: InvoiceRequest,
-    action: 'INVOICE_APPROVE' | 'INVOICE_REJECT' | 'INVOICE_COMPLETE',
+    action: 'INVOICE_APPROVE' | 'INVOICE_REJECT' | 'INVOICE_COMPLETE' | 'INVOICE_ASSIGN_REVIEWER',
     newValues: Record<string, unknown>,
   ): Promise<void> {
     await tx.operationLog.create({

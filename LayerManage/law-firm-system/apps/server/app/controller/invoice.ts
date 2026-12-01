@@ -1,8 +1,4 @@
-// SPEC-011 Task 10: invoice HTTP 控制器（开票申请全生命周期）。
-// 薄控制器纪律（逐字仿 SPEC-010 T10 payment.ts）：传输层解析 → 调 Task 5 冻结服务 →
-// 包络响应；白名单 assertExactKeys、query 数字解析 parseQueryInteger、respond 包络
-// { code:200, message:'success', data } 全同母版。业务校验/权限/范围/幂等全在服务层。
-
+// 开票申请接口。财务范围、指定审核人和状态转换由服务层校验。
 import { Controller } from 'egg';
 
 import { invoiceService } from '../application/finance/finance-factory';
@@ -16,7 +12,7 @@ import { InvoiceStatus } from '../domain/finance/finance-types';
 import { MasterDataError } from '../domain/master-data/master-data-errors';
 import { assertExactKeys } from '../domain/master-data/master-data-validation';
 
-const CREATE_BODY_KEYS = ['contractId', 'caseId', 'caseNo', 'amount', 'reason', 'idempotencyKey'] as const;
+const CREATE_BODY_KEYS = ['contractId', 'caseId', 'caseNo', 'amount', 'reason', 'idempotencyKey', 'reviewerId'] as const;
 const ACTION_BODY_KEYS = ['comment', 'idempotencyKey'] as const;
 const COMPLETE_BODY_KEYS = ['invoiceNo', 'idempotencyKey'] as const;
 
@@ -28,17 +24,30 @@ export default class InvoiceController extends Controller {
     this.respond(await invoiceService(this.ctx).createInvoice(body as unknown as CreateInvoiceInput));
   }
 
+  async reviewers() {
+    this.respond(await invoiceService(this.ctx).listReviewers());
+  }
+
+  async assignReviewer() {
+    const body = this.ctx.request.body;
+    assertExactKeys(body, ['reviewerId', 'version']);
+    this.respond(await invoiceService(this.ctx).assignReviewer(
+      this.ctx.params.id,
+      body as unknown as { reviewerId: string; version: number },
+    ));
+  }
+
   /** GET /api/v1/invoices（invoice.read）：范围列表 + status/contractId/customerId 过滤。 */
   async index() {
     this.respond(await invoiceService(this.ctx).listInvoices(parseInvoiceListQuery(this.ctx.query)));
   }
 
-  /** GET /api/v1/invoices/:id（invoice.read）：详情，不存在/越权统一 404。 */
+  /** GET /api/v1/invoices/:id：详情，含指定审核人本单读取权限。 */
   async show() {
     this.respond(await invoiceService(this.ctx).getInvoice(this.ctx.params.id));
   }
 
-  /** POST /api/v1/invoices/:id/approve（invoice.approve）：PENDING→APPROVED。 */
+  /** POST /api/v1/invoices/:id/approve：PENDING→APPROVED。 */
   async approve() {
     const body = this.ctx.request.body;
     assertExactKeys(body, ACTION_BODY_KEYS);
@@ -48,7 +57,7 @@ export default class InvoiceController extends Controller {
     ));
   }
 
-  /** POST /api/v1/invoices/:id/reject（invoice.approve 权限码，router.ts:183 先例）：PENDING→REJECTED。 */
+  /** POST /api/v1/invoices/:id/reject：PENDING→REJECTED。 */
   async reject() {
     const body = this.ctx.request.body;
     assertExactKeys(body, ACTION_BODY_KEYS);
@@ -58,7 +67,7 @@ export default class InvoiceController extends Controller {
     ));
   }
 
-  /** POST /api/v1/invoices/:id/complete（invoice.complete）：APPROVED→COMPLETED。 */
+  /** POST /api/v1/invoices/:id/complete：APPROVED→COMPLETED。 */
   async complete() {
     const body = this.ctx.request.body;
     assertExactKeys(body, COMPLETE_BODY_KEYS);

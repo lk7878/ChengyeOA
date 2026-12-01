@@ -2,10 +2,10 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, expect, test, vi } from 'vitest';
 import FinanceCreatePage from '../FinanceCreatePage';
-const mocks = vi.hoisted(() => ({ get: vi.fn(), detail: vi.fn(), plans: vi.fn(), create: vi.fn(), permissions: [] as string[] }));
+const mocks = vi.hoisted(() => ({ get: vi.fn(), detail: vi.fn(), plans: vi.fn(), create: vi.fn(), reviewers: vi.fn(), permissions: [] as string[] }));
 vi.mock('@/features/workspaces/api', () => ({ get: mocks.get }));
 vi.mock('@/api/contract', () => ({ contractApi: { detail: mocks.detail, plans: mocks.plans } }));
-vi.mock('@/api/invoice', () => ({ invoiceApi: { create: mocks.create } }));
+vi.mock('@/api/invoice', () => ({ invoiceApi: { create: mocks.create, reviewers: mocks.reviewers } }));
 vi.mock('@/stores/authStore', () => ({ useAuthStore: (select: (s: { hasPermission: (p: string) => boolean }) => unknown) => select({ hasPermission: p => mocks.permissions.includes(p) }) }));
 const choice = { id: 'contract-one', label: 'TEST-001｜合成客户｜CA-001', contractNo: 'TEST-001', customerName: '合成客户', caseId: 'case-one', caseNo: 'CA-001', amount: '1000.00', receivedAmount: '100.00', outstandingAmount: '900.00', status: 'EFFECTIVE', organizationName: '总所' };
 beforeEach(() => {
@@ -17,7 +17,14 @@ beforeEach(() => {
   });
   mocks.plans.mockResolvedValue({ data: [] });
   mocks.create.mockResolvedValue({ data: { id: 'invoice-new' } });
+  mocks.reviewers.mockResolvedValue({ data: [{ id: 'reviewer-one', label: '合成合伙人（testpartner）' }] });
 });
+async function selectReviewer() {
+  const field = screen.getByRole('combobox', { name: '开票审核人' });
+  await waitFor(() => expect(field).not.toBeDisabled());
+  fireEvent.mouseDown(field);
+  fireEvent.click(await screen.findByText('合成合伙人（testpartner）', { selector: '.ant-select-item-option-content' }));
+}
 for (const kind of ['payment', 'invoice'] as const) test(`${kind} loads scoped summary without contract.read or workspace membership`, async () => {
   render(<MemoryRouter initialEntries={['/?contract=contract-one&caseNo=CA-001&workspace=not-a-member']}><FinanceCreatePage kind={kind} /></MemoryRouter>);
   await screen.findByText('合成客户');
@@ -29,8 +36,12 @@ for (const kind of ['payment', 'invoice'] as const) test(`${kind} loads scoped s
   expect(mocks.get.mock.calls.every(([url]) => (url.startsWith('/finance-contracts?') || url.startsWith('/finance-cases?')))).toBe(true);
   if (kind === 'invoice') {
     fireEvent.change(screen.getByRole('spinbutton', { name: '单据金额' }), { target: { value: '25.50' } });
-    fireEvent.click(screen.getByRole('button', { name: '保存单据' }));
-    await waitFor(() => expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ contractId: 'contract-one', caseId: 'case-one', amount: '25.5', idempotencyKey: expect.any(String) })));
+    fireEvent.click(screen.getByRole('button', { name: '提交审核' }));
+    await screen.findByText('请选择开票审核人');
+    expect(mocks.create).not.toHaveBeenCalled();
+    await selectReviewer();
+    fireEvent.click(screen.getByRole('button', { name: '提交审核' }));
+    await waitFor(() => expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ contractId: 'contract-one', caseId: 'case-one', amount: '25.5', reviewerId: 'reviewer-one', idempotencyKey: expect.any(String) })));
   }
 });
 test('finance read-only cannot create or load create choices', () => {
@@ -45,7 +56,7 @@ test('a saved link outside the current finance scope clears its selection', asyn
   render(<MemoryRouter initialEntries={['/?contract=out-of-scope']}><FinanceCreatePage kind="invoice" /></MemoryRouter>);
   await screen.findByText('该合同不存在或不在你的财务授权范围内，请联系管理员核对组织范围。');
   expect(screen.queryByText('合成客户')).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: '保存单据' }));
+  fireEvent.click(screen.getByRole('button', { name: '提交审核' }));
   await screen.findByText('关联合同为必填项');
   expect(mocks.create).not.toHaveBeenCalled();
 });
@@ -60,7 +71,7 @@ for (const kind of ['payment', 'invoice'] as const) test(`${kind} can select an 
   mocks.get.mockResolvedValue({ total: 1, list: [{ ...choice, status: 'PENDING_SIGN' }] });
   render(<MemoryRouter initialEntries={['/?contract=contract-one']}><FinanceCreatePage kind={kind} /></MemoryRouter>);
   await screen.findByText('合成客户');
-  expect(screen.getByRole('button', { name: '保存单据' })).not.toBeDisabled();
+  expect(screen.getByRole('button', { name: kind === 'invoice' ? '提交审核' : '保存单据' })).not.toBeDisabled();
   expect(screen.getByText('待签署（案件登记已审批）')).toBeInTheDocument();
   expect(screen.queryByText('已生效')).not.toBeInTheDocument();
 });
@@ -69,7 +80,8 @@ test('case UUID resolves a finance summary and is submitted instead of a mutable
   render(<MemoryRouter initialEntries={['/?case=case-one']}><FinanceCreatePage kind="invoice" /></MemoryRouter>);
   await screen.findByText('合成客户');
   fireEvent.change(screen.getByRole('spinbutton', { name: '单据金额' }), { target: { value: '20' } });
-  fireEvent.click(screen.getByRole('button', { name: '保存单据' }));
+  await selectReviewer();
+  fireEvent.click(screen.getByRole('button', { name: '提交审核' }));
   await waitFor(() => expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ caseId: 'case-one', contractId: 'contract-one' })));
   expect(mocks.create.mock.calls[0][0]).not.toHaveProperty('caseNo');
   expect(mocks.detail).not.toHaveBeenCalled();
@@ -79,7 +91,7 @@ test('no-contract case links to its stable financial task and prevents a contrac
   render(<MemoryRouter initialEntries={['/?case=case-one']}><FinanceCreatePage kind="invoice" /></MemoryRouter>);
   const link = await screen.findByRole('link', { name: '办理该案件收款与发票' });
   expect(link).toHaveAttribute('href', '/payments?caseFinance=1&task=task-one');
-  expect(screen.getByRole('button', { name: '保存单据' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '提交审核' })).toBeDisabled();
 });
 
 test('pending receipt is separate from confirmed cash and a legacy amount mismatch is explained', async () => {
@@ -101,7 +113,8 @@ test('asks the user to review a changed case link before posting a finance recor
     ? { total: 1, list: [{ ...choice, caseId: 'case-two', caseNo: 'CA-002' }] }
     : { total: 0, list: [] });
   fireEvent.change(screen.getByRole('spinbutton', { name: '单据金额' }), { target: { value: '20' } });
-  fireEvent.click(screen.getByRole('button', { name: '保存单据' }));
+  await selectReviewer();
+  fireEvent.click(screen.getByRole('button', { name: '提交审核' }));
   await screen.findByText('关联合同的案件已变化，请核对后重新提交。');
   expect(mocks.create).not.toHaveBeenCalled();
   await waitFor(() => expect(screen.getByRole('combobox', { name: '关联案件' }).closest('.ant-select')).toHaveTextContent('CA-002'));

@@ -1,3 +1,4 @@
+import { createInvoiceReviewerFixture } from '../helpers/invoice-reviewer';
 import { seedCaseNumbering } from '../helpers/case-numbering';
 import { InvoiceService } from '../../app/application/finance/invoice-service';
 import { standardizeCaseWorksheets } from '../../scripts/maintenance/standardize-case-worksheets';
@@ -43,9 +44,13 @@ test('three canonical receipts sync to cases; edits, delete/undo, vouchers and r
   const file=await db.collabAttachment.create({data:{tableId:payments.id,ownerId:user,name:'第一笔.pdf',mimeType:'application/pdf',size:1,storageKey:key()}});
   await svc.saveRecord(payments.id,saved[0].id,{schemaVersion:1,version:saved[0].version,values:{[pf('voucherFiles').id]:[file.id]}},key());
   const invoices=new InvoiceService(db,{actorUserId:user},ctx);
-  const invoice=await invoices.createInvoice({contractId:contract.id,amount:'10000'});
+  const { id: reviewerId } = await createInvoiceReviewerFixture(db);
+  const invoiceReview = new InvoiceService(db, { actorUserId: reviewerId }, {
+    ...ctx, userId: reviewerId, grants: [], permissionCodes: [], isSystemSuperAdmin: false,
+  });
+  const invoice=await invoices.createInvoice({reviewerId,contractId:contract.id,amount:'10000'});
   assert.equal(((await read()).values[cf('receiptDetails').id] as {invoiceStatus:string}[])[0].invoiceStatus,'NOT_ISSUED');
-  await invoices.approveInvoice(invoice.id,{});
+  await invoiceReview.approveInvoice(invoice.id,{});
   await invoices.completeInvoice(invoice.id,{invoiceNo:'INV-001'});
   assert.equal(((await read()).values[cf('receiptDetails').id] as {invoiceStatus:string}[])[0].invoiceStatus,'ISSUED');
   assert.equal((await svc.record(payments.id,saved[0].id)).record.values[pf('invoiceNo').id],'INV-001');

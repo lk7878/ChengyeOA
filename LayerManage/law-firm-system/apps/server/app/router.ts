@@ -482,14 +482,15 @@ export default (app: Application) => {
   router.post('/api/v1/payments/:id/cancelled-trash/purge', requirePermission('payment.cancelled.purge'), controller.payment.purgeCancelled);
   router.post('/api/v1/payments/:id/confirm', requirePermission('payment.confirm'), controller.payment.confirm);
 
-  // 财务运营模块（SPEC-011 Task 10：全部经 requirePermission，仿 SPEC-010 T10 先例。
-  // reject 挂 approve 码沿 router.ts:183 先例——catalog 无 invoice.reject/refund.reject 码。）
+  // 开票详情和办理在服务层区分财务数据范围与逐笔指定的审核人。
   router.post('/api/v1/invoices', requirePermission('invoice.create'), controller.invoice.create);
   router.get('/api/v1/invoices', requirePermission('invoice.read'), controller.invoice.index);
-  router.get('/api/v1/invoices/:id', requirePermission('invoice.read'), controller.invoice.show);
-  router.post('/api/v1/invoices/:id/approve', requirePermission('invoice.approve'), controller.invoice.approve);
-  router.post('/api/v1/invoices/:id/reject', requirePermission('invoice.approve'), controller.invoice.reject);
-  router.post('/api/v1/invoices/:id/complete', requirePermission('invoice.complete'), controller.invoice.complete);
+  router.get('/api/v1/invoices/reviewers', requirePermission('invoice.create'), controller.invoice.reviewers);
+  router.post('/api/v1/invoices/:id/assign-reviewer', requirePermission('invoice.create'), controller.invoice.assignReviewer);
+  router.get('/api/v1/invoices/:id', controller.invoice.show);
+  router.post('/api/v1/invoices/:id/approve', controller.invoice.approve);
+  router.post('/api/v1/invoices/:id/reject', controller.invoice.reject);
+  router.post('/api/v1/invoices/:id/complete', controller.invoice.complete);
   router.post('/api/v1/refunds', requirePermission('refund.create'), controller.refund.create);
   router.get('/api/v1/refunds', requirePermission('refund.read'), controller.refund.index);
   router.get('/api/v1/refunds/:id', requirePermission('refund.read'), controller.refund.show);

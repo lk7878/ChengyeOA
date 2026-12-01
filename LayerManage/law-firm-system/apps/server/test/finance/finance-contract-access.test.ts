@@ -1,3 +1,4 @@
+import { createInvoiceReviewerFixture } from '../helpers/invoice-reviewer';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
@@ -62,9 +63,10 @@ for (const mode of ['role', 'worksheet'] as const) test(`finance ${mode} grant a
     const payment = new ReceivableService(db, audit, actor), invoice = new InvoiceService(db, audit, actor);
     const paid = await payment.createPayment({ contractId: contracts[1].id, caseNo: 'CASE-SUMMARY-1', amount: '10.00', paidAt: '2026-11-30T00:00:00.000Z' });
     assert.equal(paid.status, 'PENDING');
-    assert.equal((await invoice.createInvoice({ contractId: contracts[1].id, caseNo: 'CASE-SUMMARY-1', amount: '10.00' })).status, 'PENDING');
+    const { id: reviewerId } = await createInvoiceReviewerFixture(db);
+    assert.equal((await invoice.createInvoice({ reviewerId, contractId: contracts[1].id, caseNo: 'CASE-SUMMARY-1', amount: '10.00' })).status, 'PENDING');
     await assert.rejects(payment.createPayment({ contractId: contracts[2].id, amount: '10.00', paidAt: '2026-11-30T00:00:00.000Z' }), { code: 'CONTRACT_NOT_FOUND' });
-    await assert.rejects(invoice.createInvoice({ contractId: contracts[2].id, amount: '10.00' }), { code: 'CONTRACT_NOT_FOUND' });
+    await assert.rejects(invoice.createInvoice({ reviewerId, contractId: contracts[2].id, amount: '10.00' }), { code: 'CONTRACT_NOT_FOUND' });
     await assert.rejects(payment.createPayment({ contractId: contracts[0].id, caseNo: 'CASE-SUMMARY-1', amount: '10.00', paidAt: '2026-11-30T00:00:00.000Z' }), { code: 'FINANCE_CASE_MISMATCH' });
     const reader = { ...actor, permissionCodes: actor.permissionCodes.filter(p => !p.endsWith('.create')), grants: actor.grants.filter(g => !g.permissionCode.endsWith('.create')) };
     assert.equal((await financeContractChoices(db, reader, { page: 1, keyword: '' }, 'payment.read')).total, 2);

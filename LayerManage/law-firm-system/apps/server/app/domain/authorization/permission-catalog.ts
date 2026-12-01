@@ -247,6 +247,7 @@ export const PERMISSION_CATALOG = Object.freeze([
   permission('invoice.read', '查看开票', 'ACTION', 'invoice', 'read', 'LOW'),
   permission('invoice.create', '创建开票申请', 'ACTION', 'invoice', 'create', 'MEDIUM'),
   permission('invoice.approve', '审核开票', 'ACTION', 'invoice', 'approve', 'HIGH'),
+  permission('invoice.review.assigned', '担任开票指定审核人', 'ACTION', 'invoice', 'review.assigned', 'HIGH'),
   permission('invoice.complete', '完成开票', 'ACTION', 'invoice', 'complete', 'MEDIUM'),
   permission('refund.read', '查看退款减免', 'ACTION', 'refund', 'read', 'LOW'),
   permission('refund.create', '创建退款减免申请', 'ACTION', 'refund', 'create', 'MEDIUM'),

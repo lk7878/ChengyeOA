@@ -57,3 +57,10 @@ test('SOP and quality notifications open original records only with current perm
     expect(notificationTarget(row, { ...auth, permissions: [], menus: [] })).toBeNull();
   }
 });
+
+test('assigned invoice reviewers can follow the notification to the scoped detail without invoice.read', () => {
+  const row = { relatedType: 'INVOICE_REVIEW', relatedId: 'assigned-invoice', routeUrl: '/invoices/assigned-invoice' };
+  expect(notificationTarget(row, { ...auth, permissions: [], menus: [] })).toBe('/invoices/assigned-invoice');
+  expect(notificationTarget(row, null)).toBeNull();
+  expect(notificationTarget({ ...row, routeUrl: '/invoices' }, { ...auth, permissions: [], menus: [] })).toBeNull();
+});

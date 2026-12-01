@@ -1,7 +1,4 @@
-// SPEC-011 Task 11: 开票申请 API 客户端，逐条对齐 Task 10 冻结路由表（FIN-02）。
-// 纪律：仅经 src/api/request 封装（SPEC-006 鉴权/CSRF 拦截器），禁止裸 fetch；
-// 包络 { code, message, data }；金额以 toFixed(2) 字符串投影，前端原样渲染不转 number；
-// reject 挂 invoice.approve 权限码（catalog 无独立 reject 码，router.ts:183 先例）。
+// 开票申请金额以十进制字符串传输；详情接口同时返回当前人员的办理权限。
 import request from './request';
 import type { ApiResponse } from '@/types';
 import type { PagedResult } from './types';
@@ -20,6 +17,13 @@ export interface InvoiceView {
   amount: string;
   reason: string | null;
   status: InvoiceStatus;
+  reviewerId: string | null;
+  contractNo?: string;
+  caseNo?: string | null;
+  reviewerLabel?: string;
+  canReview?: boolean;
+  canAssignReviewer?: boolean;
+  canComplete?: boolean;
   approvedBy: string | null;
   approvedAt: string | null;
   approvalComment: string | null;
@@ -39,6 +43,7 @@ export interface CreateInvoiceInput {
   caseNo?: string;
   contractId: string;
   amount: string | number;
+  reviewerId: string;
   reason?: string;
   idempotencyKey?: string;
 }
@@ -49,7 +54,7 @@ export interface InvoiceActionInput {
   idempotencyKey?: string;
 }
 
-/** 镜像 finance-types.ts CompleteInvoiceInput；invoiceNo 可选（缺省服务端自动编号）。 */
+/** 镜像 finance-types.ts CompleteInvoiceInput；invoiceNo 可选。 */
 export interface CompleteInvoiceInput {
   invoiceNo?: string;
   idempotencyKey?: string;
@@ -66,7 +71,15 @@ export interface ListInvoicesQuery {
   customerId?: string;
 }
 
+export interface InvoiceReviewer {
+  id: string;
+  label: string;
+}
+
 export const invoiceApi = {
+  reviewers: () => request.get<ApiResponse<InvoiceReviewer[]>>('/v1/invoices/reviewers'),
+  assignReviewer: (id: string, data: { reviewerId: string; version: number }) =>
+    request.post<ApiResponse<InvoiceView>>(`/v1/invoices/${id}/assign-reviewer`, data),
   /** POST /api/v1/invoices（invoice.create）：开票申请（仅 SIGNED/EFFECTIVE 合同），PENDING。 */
   create: (data: CreateInvoiceInput) =>
     request.post<ApiResponse<InvoiceView>>('/v1/invoices', data),
@@ -76,13 +89,13 @@ export const invoiceApi = {
   /** GET /api/v1/invoices/:id */
   detail: (id: string) =>
     request.get<ApiResponse<InvoiceView>>(`/v1/invoices/${id}`),
-  /** POST /api/v1/invoices/:id/approve（invoice.approve）：PENDING→APPROVED。 */
+  /** POST /api/v1/invoices/:id/approve：PENDING→APPROVED。 */
   approve: (id: string, data: InvoiceActionInput = {}) =>
     request.post<ApiResponse<InvoiceView>>(`/v1/invoices/${id}/approve`, data),
-  /** POST /api/v1/invoices/:id/reject（invoice.approve）：PENDING→REJECTED，comment 必填。 */
+  /** POST /api/v1/invoices/:id/reject：PENDING→REJECTED，comment 必填。 */
   reject: (id: string, data: InvoiceActionInput) =>
     request.post<ApiResponse<InvoiceView>>(`/v1/invoices/${id}/reject`, data),
-  /** POST /api/v1/invoices/:id/complete（invoice.complete）：APPROVED→COMPLETED，录发票号。 */
+  /** POST /api/v1/invoices/:id/complete：APPROVED→COMPLETED，录发票号。 */
   complete: (id: string, data: CompleteInvoiceInput) =>
     request.post<ApiResponse<InvoiceView>>(`/v1/invoices/${id}/complete`, data),
 };

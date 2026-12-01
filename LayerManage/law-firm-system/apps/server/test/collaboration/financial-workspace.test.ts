@@ -1,3 +1,4 @@
+import { createInvoiceReviewerFixture } from '../helpers/invoice-reviewer';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID as key } from 'node:crypto';
@@ -284,6 +285,7 @@ test('all financial creates persist one result for concurrent normalized retries
       createdBy: owner.actor.userId,
     },
   });
+  const { id: reviewerId } = await createInvoiceReviewerFixture(db);
   const jobs = [
     {
       make: (amount: string, idempotencyKey: string) =>
@@ -291,7 +293,7 @@ test('all financial creates persist one result for concurrent normalized retries
     },
     {
       make: (amount: string, idempotencyKey: string) =>
-        invoice().createInvoice({ contractId: contract.id, amount, idempotencyKey }),
+        invoice().createInvoice({ contractId: contract.id, amount, reviewerId, idempotencyKey }),
     },
     {
       make: (amount: string, idempotencyKey: string) =>
@@ -330,7 +332,8 @@ test('creation replay cannot cross operation types or revoked scopes and survive
   const created = await payment().createPayment({...input,paidAt:'2026-10-21T03:00:00Z'});
   await db.contract.update({ where: { id: contract.id }, data: { status: 'TERMINATED' } });
   assert.equal((await payment().createPayment({...input,paidAt:'2026-10-21T03:00:00Z'})).id, created.id);
-  await assert.rejects(invoice().createInvoice(input), rejects('IDEMPOTENCY_CONFLICT'));
+  const { id: reviewerId } = await createInvoiceReviewerFixture(db);
+  await assert.rejects(invoice().createInvoice({ ...input, reviewerId }), rejects('IDEMPOTENCY_CONFLICT'));
   const noScope = { ...staff.actor, grants: staff.actor.grants.map((g) => ({ ...g, scopeIds: [] })) };
   await assert.rejects(payment(noScope).createPayment({...input,paidAt:'2026-10-21T03:00:00Z'}), httpStatus(404));
   const noAction = {
@@ -343,7 +346,8 @@ test('creation replay cannot cross operation types or revoked scopes and survive
 
 test('failed outbox rolls back the financial row, audit and completed request marker before an identical retry', async () => {
   const contract = await contractFixture();
-  const input = { contractId: contract.id, amount: '0.20', idempotencyKey: key() };
+  const { id: reviewerId } = await createInvoiceReviewerFixture(db);
+  const input = { contractId: contract.id, amount: '0.20', reviewerId, idempotencyKey: key() };
   const broken = new InvoiceService(db, actor(), staff.actor, {
     append: async () => {
       throw new Error('OUTBOX_TEST_FAILURE');

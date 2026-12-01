@@ -1,3 +1,4 @@
+import { createInvoiceReviewerFixture } from '../helpers/invoice-reviewer';
 import { seedCaseNumbering } from '../helpers/case-numbering';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -365,11 +366,12 @@ test('finance queries join by unique case number and existing contract records l
     assert.equal(list.list[0].linkedCase?.id, row.id);
   }
   assert.equal((await invoices.listInvoices({ caseNo: row.caseNo.slice(1) })).total, 0);
+  const { id: reviewerId } = await createInvoiceReviewerFixture(db);
   await assert.rejects(
-    invoices.createInvoice({ contractId: contract.id, caseNo: 'INVALID-CASE', amount: '10' }),
+    invoices.createInvoice({ reviewerId, contractId: contract.id, caseNo: 'INVALID-CASE', amount: '10' }),
     { code: 'FINANCE_CASE_MISMATCH' },
   );
-  const added = await invoices.createInvoice({ contractId: contract.id, caseNo: row.caseNo, amount: '10' });
+  const added = await invoices.createInvoice({ reviewerId, contractId: contract.id, caseNo: row.caseNo, amount: '10' });
   assert.equal(added.contractId, contract.id);
   const other = await cases.createCase({ branchId: numberingOrganizationId,
     title: '其他案件',

@@ -34,3 +34,10 @@ export const refundStatusLabels: Record<string, string> = {
   REJECTED: '已驳回',
   EXECUTED: '已执行',
 };
+
+export const invoiceStatusLabels: Record<string, string> = {
+  PENDING: '待审核',
+  APPROVED: '审核通过（待开票）',
+  REJECTED: '已驳回',
+  COMPLETED: '已开票',
+};

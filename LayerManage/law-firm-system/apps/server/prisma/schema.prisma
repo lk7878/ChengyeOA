@@ -183,6 +183,7 @@ model ProfessionalTeamMember {
 // ==================== 用户/权限模块 ====================
 
 model User {
+  invoiceReviews InvoiceRequest[] @relation("InvoiceReviewer")
   contractReadGrants ContractReadGrant[]
   directedCasePayPolicies CasePayPolicy[]
   casePayShares CasePayShare[]
@@ -1105,6 +1106,8 @@ model InvoiceRequest {
   amount          Decimal   @db.Decimal(18, 2)
   reason          String?
   status          String    @default("PENDING") // PENDING|APPROVED|REJECTED|COMPLETED
+  reviewerId      String?
+  reviewer        User? @relation("InvoiceReviewer", fields: [reviewerId], references: [id], onDelete: Restrict)
   approvedBy      String?
   approvedAt      DateTime?
   approvalComment String?
@@ -1123,6 +1126,7 @@ model InvoiceRequest {
   @@index([contractId])
   @@index([customerId])
   @@index([status])
+  @@index([reviewerId, status])
   @@map("invoice_request")
 }
 

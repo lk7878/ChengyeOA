@@ -8,6 +8,7 @@ export interface CreateInvoiceInput {
   caseNo?: string;
   contractId: string;
   amount: string | number;
+  reviewerId: string;
   reason?: string;
   idempotencyKey?: string;
 }

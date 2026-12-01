@@ -28,6 +28,7 @@ import { get } from '@/features/workspaces/api';
 import type { Directory, Workspace } from '@/features/workspaces/types';
 import { moneyBalance, moneyMinor } from '@/features/workspaces/money';
 import FinanceChoicePicker, { type ChoiceLoader, type FinanceChoice } from './FinanceChoicePicker';
+import InvoiceReviewerField from './InvoiceReviewerField';
 import type { FinanceKind } from './FinanceRecordPage';
 
 const names = { payment: '登记收款', invoice: '申请发票', refund: '申请退款减免', cost: '登记成本' };
@@ -51,6 +52,7 @@ interface Values {
   paidAt?: Dayjs;
   remark?: string;
   reason?: string;
+  reviewerId?: string;
   type: RefundType;
   paymentId?: string;
   planId?: string;
@@ -349,7 +351,7 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
             paidAt: values.paidAt?.toISOString(),
             remark: values.remark?.trim(),
           };
-        else if (kind === 'invoice') input = { ...common, reason: values.reason?.trim() };
+        else if (kind === 'invoice') input = { ...common, reviewerId: values.reviewerId, reason: values.reason?.trim() };
         else {
           if (!canReadPayment) throw new Error('选择退款收款或减免计划需要收款读取权限。');
           if (values.type === 'REFUND') {
@@ -400,7 +402,7 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
               ? await refundApi.create(payload as Parameters<typeof refundApi.create>[0])
               : await costApi.create(payload as Parameters<typeof costApi.create>[0]);
       if (!alive.current) return;
-      message.success('已保存正式单据');
+      message.success(kind === 'invoice' ? '已提交开票审核' : '已保存正式单据');
       navigate(paths[kind] + '/' + result.data.id + (params.size ? '?' + params.toString() : ''));
     } catch (e) {
       if (alive.current) setError(requestErrorMessage(e));
@@ -650,6 +652,7 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
               </Form.Item>
             </>
           )}
+          {kind === 'invoice' && hasPermission('invoice.create') && <InvoiceReviewerField />}
           {(kind === 'invoice' || kind === 'refund') && (
             <Form.Item
               name="reason"
@@ -681,7 +684,7 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
               }
               onClick={() => void submit()}
             >
-              保存单据
+              {kind === 'invoice' ? '提交审核' : '保存单据'}
             </Button>
             <Link to={back}>取消</Link>
           </Space>

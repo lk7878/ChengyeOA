@@ -255,7 +255,7 @@ export const entries: NavigationEntry[] = [
     title: '发票详情与办理',
     area: 'apps',
     group: '财务运营',
-    required: ['invoice.read'],
+    // The detail API checks finance scope or this invoice's designated reviewer.
     hidden: true,
   },
   {

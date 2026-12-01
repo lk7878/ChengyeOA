@@ -1,4 +1,4 @@
-import { formatMoney, formatBusinessDate, refundStatusLabels } from '@/utils/business-format';
+import { formatMoney, formatBusinessDate, invoiceStatusLabels, refundStatusLabels } from '@/utils/business-format';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
@@ -26,6 +26,7 @@ import { requestErrorMessage as errorMessage } from '@/api/errors';
 import { BusinessTableLinks } from '@/features/crm/BusinessWorkspacePage';
 import type { PermissionCode } from '@/features/authorization/types';
 import FinanceCreatePage from './FinanceCreatePage';
+import InvoiceReviewerField from './InvoiceReviewerField';
 
 export type FinanceKind = 'payment' | 'invoice' | 'refund' | 'cost';
 type RecordView = PaymentView | InvoiceView | RefundView | CostView;
@@ -53,8 +54,9 @@ const categories: Record<string, string> = {
   OFFICE: '办公成本',
   REIMBURSEMENT: '报销成本',
 };
-type ActionName = 'cancel' | 'confirm' | 'void' | 'approve' | 'reject' | 'complete' | 'execute' | 'edit' | 'delete';
+type ActionName = 'assignReviewer' | 'cancel' | 'confirm' | 'void' | 'approve' | 'reject' | 'complete' | 'execute' | 'edit' | 'delete';
 const actionNames: Record<ActionName, string> = {
+  assignReviewer: '指定开票审核人',
   cancel: '取消待确认收款',
   confirm: '确认收款',
   void: '冲销收款',
@@ -143,6 +145,20 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
   }, [refresh, removed]);
   const permission = (name: ActionName) =>
     (kind + '.' + (name === 'cancel' ? 'confirm' : name === 'reject' ? 'approve' : name === 'edit' ? 'update' : name)) as PermissionCode;
+  const invoice = kind === 'invoice' ? record as InvoiceView | undefined : undefined;
+  const canAct = (name: ActionName) => {
+    if (invoice) {
+      if (name === 'assignReviewer') return invoice.canAssignReviewer === true;
+      if (name === 'approve' || name === 'reject') return invoice.canReview === true;
+      if (name === 'complete') return invoice.canComplete === true;
+    }
+    return hasPermission(permission(name));
+  };
+  const invoiceStatus = invoice?.status === 'PENDING' && !invoice.reviewerId
+    ? '待指定审核人'
+    : invoice && invoiceStatusLabels[invoice.status];
+  const actionLabel = (name: ActionName) =>
+    name === 'assignReviewer' && invoice?.reviewerId ? '更换开票审核人' : actionNames[name];
   const available: ActionName[] = !record
     ? []
     : kind === 'cost'
@@ -155,7 +171,7 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
               ? ['void']
               : []
           : record.status === 'PENDING'
-            ? ['approve', 'reject']
+            ? kind === 'invoice' ? ['assignReviewer', 'approve', 'reject'] : ['approve', 'reject']
             : record.status === 'APPROVED'
               ? [kind === 'invoice' ? 'complete' : 'execute']
               : []
@@ -169,7 +185,7 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
     setAction({ name, record });
   };
   const submit = async () => {
-    if (!action || busy || !hasPermission(permission(action.name))) return;
+    if (!action || busy || !canAct(action.name)) return;
     let values;
     try {
       values = await form.validateFields();
@@ -187,12 +203,15 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
             ? await paymentApi.confirm(id)
             : action.name === 'cancel' ? await paymentApi.cancel(id, { reason: values.reason.trim(), version: current.version }) : await paymentApi.void(id, { reason: values.reason.trim() });
       } else if (kind === 'invoice') {
-        result =
-          action.name === 'approve'
-            ? await invoiceApi.approve(id, { comment: values.comment?.trim() })
-            : action.name === 'reject'
-              ? await invoiceApi.reject(id, { comment: values.comment.trim() })
-              : await invoiceApi.complete(id, { invoiceNo: values.invoiceNo?.trim() || undefined });
+        if (action.name === 'assignReviewer') {
+          result = await invoiceApi.assignReviewer(id, { reviewerId: values.reviewerId, version: current.version });
+        } else if (action.name === 'approve') {
+          result = await invoiceApi.approve(id, { comment: values.comment?.trim() });
+        } else if (action.name === 'reject') {
+          result = await invoiceApi.reject(id, { comment: values.comment.trim() });
+        } else {
+          result = await invoiceApi.complete(id, { invoiceNo: values.invoiceNo?.trim() || undefined });
+        }
       } else if (kind === 'refund') {
         if (action.name === 'approve')
           result = await refundApi.approve(id, {
@@ -224,7 +243,8 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
         );
       setAction(undefined);
       form.resetFields();
-      message.success('操作已完成');
+      if (invoice) void refresh();
+      message.success(action.name === 'assignReviewer' ? '已提交开票审核' : '操作已完成');
     } catch (e) {
       if (alive.current && (e as Error).message !== 'STEP_UP_CANCELLED') setActionError(errorMessage(e));
     } finally {
@@ -234,8 +254,10 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
   return (
     <div className="unified-area-page">
       <Space wrap>
-        <Link to={back}>返回{meta[kind].title}工作表</Link>
-        {record && <BusinessTableLinks source={meta[kind].source} recordId={id} />}
+        {kind === 'invoice' && !hasPermission('invoice.read')
+          ? <Link to="/notifications">返回通知中心</Link>
+          : <Link to={back}>返回{meta[kind].title}工作表</Link>}
+        {record && (kind !== 'invoice' || hasPermission('invoice.read')) && <BusinessTableLinks source={meta[kind].source} recordId={id} />}
       </Space>
       <h1>{meta[kind].title}详情</h1>
       {error && (
@@ -249,16 +271,16 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
         record && (
           <>
             <Space wrap style={{ marginBottom: 16 }}>
-              {'status' in record && <Tag>{(kind === 'refund' ? refundStatusLabels[record.status] : kind === 'payment' && record.status === 'PENDING' ? '待确认到账' : statusNames[record.status]) || record.status}</Tag>}
+              {'status' in record && <Tag>{(kind === 'refund' ? refundStatusLabels[record.status] : kind === 'payment' && record.status === 'PENDING' ? '待确认到账' : invoiceStatus || statusNames[record.status]) || record.status}</Tag>}
               {available
-                .filter((name) => hasPermission(permission(name)))
+                .filter(canAct)
                 .map((name) => (
                   <Button
                     key={name}
                     danger={['cancel', 'void', 'delete', 'reject'].includes(name)}
                     onClick={() => open(name)}
                   >
-                    {actionNames[name]}
+                    {actionLabel(name)}
                   </Button>
                 ))}
               <Button onClick={() => void refresh()}>刷新</Button>
@@ -311,9 +333,9 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
                           key: 'contract',
                           label: '关联合同',
                           children: !record.contractId ? '无需合同' : hasPermission('contract.read') ? (
-                            <Link to={'/contracts/' + record.contractId}>打开关联合同</Link>
+                            <Link to={'/contracts/' + record.contractId}>{invoice?.contractNo || '打开关联合同'}</Link>
                           ) : (
-                            '按单据权限查看'
+                            invoice?.contractNo || '按单据权限查看'
                           ),
                         },
                       ]
@@ -337,9 +359,12 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
                         {
                           key: 'case',
                           label: '关联案件',
-                          children: <Link to={'/cases/' + record.caseId}>打开关联案件</Link>,
+                          children: <Link to={'/cases/' + record.caseId}>{invoice?.caseNo || '打开关联案件'}</Link>,
                         },
                       ]
+                    : []),
+                  ...(invoice?.caseNo && (!invoice.caseId || !hasPermission('case.read'))
+                    ? [{ key: 'caseNo', label: '案件编号', children: invoice.caseNo }]
                     : []),
                   ...('method' in record
                     ? [
@@ -352,8 +377,9 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
                         },
                       ]
                     : []),
-                  ...('invoiceNo' in record
-                    ? [{ key: 'invoiceNo', label: '发票号码', children: record.invoiceNo || '—' }]
+                  ...(invoice
+                    ? [{ key: 'reviewer', label: '开票审核人', children: invoice.reviewerLabel || '—' },
+                       { key: 'invoiceNo', label: '发票号码', children: invoice.invoiceNo || '—' }]
                     : []),
                   ...('occurredAt' in record
                     ? [
@@ -419,13 +445,13 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
         )
       )}
       <Modal
-        title={action ? actionNames[action.name] : ''}
+        title={action ? actionLabel(action.name) : ''}
         open={!!action}
         confirmLoading={busy}
         closable={!busy}
         keyboard={!busy}
-        okButtonProps={{ disabled: !!action && !hasPermission(permission(action.name)) }}
-        okText="确认办理"
+        okButtonProps={{ disabled: !!action && !canAct(action.name) }}
+        okText={action?.name === 'assignReviewer' ? '提交审核' : '确认办理'}
         onOk={() => void submit()}
         onCancel={() => {
           if (!busy) setAction(undefined);
@@ -452,8 +478,9 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
               <Input.TextArea maxLength={500} />
             </Form.Item>
           )}
+          {action?.name === 'assignReviewer' && <InvoiceReviewerField />}
           {action?.name === 'complete' && (
-            <Form.Item name="invoiceNo" label="发票号码（可留空自动生成）">
+            <Form.Item name="invoiceNo" label="发票号码">
               <Input maxLength={100} />
             </Form.Item>
           )}
