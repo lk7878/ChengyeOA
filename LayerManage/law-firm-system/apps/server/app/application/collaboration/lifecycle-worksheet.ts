@@ -1,3 +1,4 @@
+import { caseRefundPlaceholderReason } from '../../domain/workflow/case-refund-fields';
 import { INTAKE_OPTIONS } from '../case/intake-contract';
 import { nextRefundNo } from '../contract/contract-number-service';
 import { PrismaEventOutboxWriter } from '../events/event-outbox-writer';
@@ -515,7 +516,7 @@ export class LifecycleWorksheet {
       const fieldKey = lifecycleKey(field);
       if (fieldKey === 'upstreamId') values[field.id] = source.id;
       else if (fieldKey === 'status') values[field.id] = 'OPEN';
-      else if (fieldKey === 'content') values[field.id] = '售后转退费，待补充退款信息';
+      else if (fieldKey === 'content') values[field.id] = caseRefundPlaceholderReason;
       else if (fieldKey === 'createdAt' || fieldKey === 'updatedAt') values[field.id] = new Date().toISOString();
     }
     if (!target.fields.some(f => lifecycleKey(f) === 'upstreamId') || !target.fields.some(f => lifecycleKey(f) === 'amount')) fail('LIFECYCLE_REFUND_TARGET_UNAVAILABLE', 409);

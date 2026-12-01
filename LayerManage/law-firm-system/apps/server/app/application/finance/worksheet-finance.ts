@@ -1,3 +1,4 @@
+import { requireCaseRefundReview } from '../workflow/case-refund-review';
 import { assertFinanceContractEligible } from '../contract/finance-contract-eligibility';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
@@ -134,6 +135,7 @@ export class WorksheetFinance {
     if (!row) fail('COLLAB_NOT_FOUND', 404);
     if (row.type !== 'REFUND') fail('COLLAB_USE_BUSINESS_ACTION',409);
     await tx.$queryRaw`SELECT id FROM contract WHERE id=${row.contractId} FOR UPDATE`;
+    await requireCaseRefundReview(tx, row.sourceRecordId);
     const data: Prisma.RefundRequestUpdateManyMutationInput = {};
     for (const [key, value] of Object.entries(patch)) {
       if (!refundExecutionKeys.includes(key)) fail('COLLAB_READONLY_FIELD', 403);

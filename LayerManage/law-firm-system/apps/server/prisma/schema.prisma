@@ -2697,6 +2697,8 @@ model WorkflowInstance {
   version Int @default(1)
   visit Int @default(1)
   targetRecordId String?
+  caseRefundRecordId String?
+  caseRefundVersion Int?
   syncStatus String @default("NONE")
   syncError String?
   requestKey String @unique
@@ -2710,6 +2712,7 @@ model WorkflowInstance {
   deliveries WorkflowDelivery[]
   @@index([applicantId,createdAt])
   @@index([status,updatedAt])
+  @@index([caseRefundRecordId,status])
   @@map("workflow_instance")
 }
 

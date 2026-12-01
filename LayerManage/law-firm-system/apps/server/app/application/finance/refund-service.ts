@@ -1,3 +1,4 @@
+import { requireCaseRefundReview } from '../workflow/case-refund-review';
 import { createOnce } from './domain-mutation';
 import { notifyDeliveryChange } from '../collaboration/delivery-change';
 import { fail } from '../collaboration/collaboration-policy';
@@ -216,6 +217,7 @@ export class RefundService {
       const contract = await this.lockContract(tx, refund.contractId);
 
       this.assertTransitionOrReplay(refund, 'approve', 'APPROVED');
+      if (refund.status === 'PENDING') await requireCaseRefundReview(tx, refund.sourceRecordId);
       const flipped = await tx.refundRequest.updateMany({
         where: { id: refund.id, version: expectedVersion ?? refund.version, status: 'PENDING' },
         data: {
@@ -343,6 +345,7 @@ export class RefundService {
         if(current.status!=='APPROVED') fail('REFUND_STATE_INVALID',409);
         const link=current.sourceRecord?.lifecycleLink;
         if(current.sourceRecordId && (!link||current.sourceRecord?.archived||link.kind!=='CASE_REFUNDS'||link.case.deletedAt||link.case.contractId!==current.contractId)) fail('LIFECYCLE_PARENT_UNAVAILABLE',409);
+        await requireCaseRefundReview(tx, current.sourceRecordId);
         const amount=current.actualAmount;
         if(!amount||!amount.greaterThan(0)||amount.greaterThan(current.amount)||!current.paidAt||!Array.isArray(current.voucherFiles)||!current.voucherFiles.length) fail('REFUND_EXECUTION_DETAILS_REQUIRED',422);
         if(amount.greaterThan(contract.receivedAmount)) fail('REFUND_AMOUNT_EXCEEDED',409);

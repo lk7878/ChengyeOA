@@ -1,6 +1,6 @@
 import OfficeCasePicker from '../../Office/OfficeCasePicker';
 import FilePreviewButton from '@/features/files/FilePreviewButton';
-import RecordPicker from './RelationPicker';
+import RecordPicker, { type RefundReference } from './RelationPicker';
 import type { RelationSnapshots } from '../../../../../server/app/domain/workflow/relation-display';
 import { Button, DatePicker, Input, InputNumber, Select, Space, Upload, message } from 'antd';
 import dayjs from 'dayjs';
@@ -24,6 +24,7 @@ export default function WorkflowForm({
   users,
   instanceId,
   relationSnapshots,
+  onRefundReady,
   preview = false,
 }: {
   fields: FormField[];
@@ -33,6 +34,7 @@ export default function WorkflowForm({
   users: Option[];
   instanceId?: string;
   relationSnapshots?: RelationSnapshots;
+  onRefundReady?: (reference: RefundReference | undefined) => void;
   preview?: boolean;
 }) {
   let display = values;
@@ -109,6 +111,7 @@ export default function WorkflowForm({
                     key={f.key + f.tableId}
                     field={f}
                     saved={relationSnapshots?.[f.key]}
+                    onRefundReady={onRefundReady}
                     tableId={f.tableId}
                     disabled={disabled}
                     value={value as string}

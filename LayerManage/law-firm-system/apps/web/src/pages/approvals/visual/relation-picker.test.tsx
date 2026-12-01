@@ -1,10 +1,15 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, test, vi } from 'vitest';
 import RelationPicker from './RelationPicker';
+import { post as saveWorkspaceRecord } from '@/features/workspaces/api';
 import WorkflowDesigner from './WorkflowDesigner';
 import { get, post, type FormField, starter } from './api';
 import { relationSnapshot } from '../../../../../server/app/domain/workflow/relation-display';
 vi.mock('./api', async original => ({ ...(await original<object>()), get: vi.fn(), post: vi.fn() }));
+vi.mock('@/features/workspaces/api', async original => ({
+  ...(await original<object>()),
+  post: vi.fn(),
+}));
 const fields = [
   { id: 'created', name: '创建时间', type: 'DATETIME' },
   { id: 'code', name: '合同编号', type: 'TEXT' },
@@ -67,4 +72,36 @@ test('designer saves ordered label and reference fields and clears them when swi
   fireEvent.click(await screen.findByRole('button', { name: /保存草稿/ }));
   await waitFor(() => expect(vi.mocked(post).mock.calls).toHaveLength(2));
   expect(vi.mocked(post).mock.calls[1][1]).toMatchObject({ schema: { fields: [{ tableId: 't2', displayFieldIds: [], referenceFieldIds: [] }] } });
+});
+
+test('refund supplement updates the selected worksheet record and refreshes its approval preview', async () => {
+  const refundFields = [
+    { id: 'amount', name: '申请退款金额', type: 'CURRENCY', writable: true, options: { lifecycleKey: 'amount' } },
+    { id: 'case', name: '承办律师', type: 'TEXT', writable: false, options: { lifecycleKey: 'handlingLawyer' } },
+  ];
+  const refund = { ...row, writable: true, values: { case: '合成律师' } as Record<string, unknown> };
+  const onRefundReady = vi.fn();
+  vi.mocked(get).mockImplementation(async url => url.includes('/records/')
+    ? { record: refund }
+    : { table: { id: 't', baseId: 'base', schemaVersion: 2, lifecycleKind: 'CASE_REFUNDS' }, fields: refundFields });
+  vi.mocked(post).mockResolvedValue({ records: [refund], total: 1 });
+  vi.mocked(saveWorkspaceRecord).mockImplementation(async () => {
+    refund.values = { ...refund.values, amount: '123.45' };
+    refund.version++;
+  });
+  render(<RelationPicker tableId="t" field={{ ...field, referenceFieldIds: ['amount', 'case'] }}
+    value={refund.id} onChange={vi.fn()} onRefundReady={onRefundReady} />);
+  expect(await screen.findByText(/待补齐：申请退款金额/)).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: '在退费管理表中打开' })).toHaveAttribute('href',
+    '/cases?base=base&table=t&record=' + refund.id);
+  fireEvent.click(screen.getByRole('button', { name: '补录退费资料' }));
+  const editor = await screen.findByRole('dialog');
+  expect(within(editor).getByText('补录退费资料')).toBeInTheDocument();
+  expect(within(editor).queryByLabelText('承办律师')).not.toBeInTheDocument();
+  fireEvent.change(within(editor).getByRole('spinbutton', { name: '申请退款金额' }), { target: { value: '123.45' } });
+  fireEvent.click(within(editor).getByRole('button', { name: '保存退费资料' }));
+  await waitFor(() => expect(saveWorkspaceRecord).toHaveBeenCalledWith('/tables/t/records/' + refund.id + '/update',
+    { schemaVersion: 2, version: 3, values: { amount: '123.45' } }));
+  expect(await screen.findByText('123.45')).toBeInTheDocument();
+  await waitFor(() => expect(onRefundReady).toHaveBeenLastCalledWith(expect.objectContaining({ recordId: refund.id, version: 4 })));
 });

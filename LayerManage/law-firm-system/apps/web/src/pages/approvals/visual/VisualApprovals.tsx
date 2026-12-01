@@ -7,6 +7,7 @@ import DraggableModal from '@/components/DraggableModal';
 import { useAuthStore } from '@/stores/authStore';
 import WorkflowDesigner from './WorkflowDesigner';
 import WorkflowForm, { RecordPicker } from './WorkflowForm';
+import type { RefundReference } from './RelationPicker';
 import ApprovalPrint from './ApprovalPrint';
 import { displayValue } from './print-format';
 import {
@@ -73,6 +74,8 @@ export default function VisualApprovals() {
     [nextApprovers, setNextApprovers] = useState<string[]>([]),
     [returnNode, setReturnNode] = useState('');
   const startPayload = useRef('');
+  const [startRefund, setStartRefund] = useState<RefundReference>();
+  const [returnedRefund, setReturnedRefund] = useState<RefundReference>();
   const [correction, setCorrection] = useState<Instance>(),
     [printing, setPrinting] = useState<Instance>();
   const startKey = useRef(crypto.randomUUID()),
@@ -214,11 +217,14 @@ export default function VisualApprovals() {
             matches(chosen.schema.fields.find((f) => f.key === k)?.visibleWhen, values),
         ),
       );
+      const refund = startRefund && Object.values(content).includes(startRefund.recordId) ? startRefund : undefined;
+      if (refund?.missing.length) throw new Error('请先补齐退费资料：' + refund.missing.join('、'));
       const payload = {
         definitionId,
         title,
         content,
         selections,
+        ...(refund ? { caseRefundVersion: refund.version } : {}),
         ...(correction ? { correctionOf: correction.id } : {}),
         ...(target ? { targetRecordId: target } : {}),
         ...(payroll && !correction ? { payrollBatchId: payroll.id, payrollVersion: payroll.version } : {}),
@@ -261,6 +267,9 @@ export default function VisualApprovals() {
             JSON.stringify(v) !== JSON.stringify(detail.content[k]),
         ),
       );
+      const refund = action === 'RESUBMIT' && returnedRefund && Object.values(draft).includes(returnedRefund.recordId)
+        ? returnedRefund : undefined;
+      if (refund?.missing.length) throw new Error('请先补齐退费资料：' + refund.missing.join('、'));
       const result = await post<Instance>(
         `/workflows/instances/${detail.id}/actions`,
         {
@@ -272,6 +281,7 @@ export default function VisualApprovals() {
           ...(action === 'APPROVE' && detail.currentNode === 'review' && ['OFFICE_SUPPLIES','REIMBURSEMENT'].includes(detail.businessType??'') ? {nextApproverIds:nextApprovers} : {}),
           ...(action === 'RETURN' ? { returnNode } : {}),
           ...(targetVersion ? { targetVersion } : {}),
+          ...(refund ? { caseRefundVersion: refund.version } : {}),
         },
         actionKey.current,
       );
@@ -559,6 +569,7 @@ export default function VisualApprovals() {
               }))}
             onChange={(id) => {
               setDefinitionId(id);
+              setStartRefund(undefined);
               setValues({});
               setSelections({});
               setTitle(definitions.find((d) => d.id === id)?.name ?? '');
@@ -592,6 +603,7 @@ export default function VisualApprovals() {
               onChange={setValues}
               users={options.users}
               editable={editable}
+              onRefundReady={setStartRefund}
             />
             {chosen.schema.nodes
               .filter((n) => recipientRules(n).some((r) => r.type === 'SELECT'))
@@ -733,6 +745,7 @@ export default function VisualApprovals() {
                         editable={detail.editable}
                         instanceId={detail.id}
                         relationSnapshots={detail.relationSnapshots}
+                        onRefundReady={pending && node?.type === 'START' && apply ? setReturnedRefund : undefined}
                       />
                       {pending && (process || (node?.type === 'START' && apply)) && (
                         <div className="wf-actions">
