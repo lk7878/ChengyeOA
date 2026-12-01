@@ -8,6 +8,8 @@ export type Source = {
   contractNo: string;
   amount: string;
   received: string;
+  grossReceived?: string;
+  refunded?: string;
   lawyer: { id: string; name: string } | null;
 };
 export type Line = {
@@ -33,6 +35,8 @@ export type Settlement = {
   status: string;
   remark: string;
   basisAmount: string;
+  currentNetReceived?: string;
+  needsReceiptRecheck?: boolean;
   pool: string;
   payrollId: string | null;
   lines: Line[];

@@ -1,3 +1,4 @@
+import { requireCurrentSettlementReceipts } from './settlement-receipt-basis';
 import type { Prisma } from '@prisma/client';
 import { check } from '../../domain/workflow/schema';
 
@@ -10,8 +11,9 @@ export async function checkSettlementApprovals(tx: Prisma.TransactionClient, id:
   if (!batch) return;
   const rows = await tx.caseSettlement.findMany({
     where: { payrollId: batch.id },
-    select: { snapshot: true },
+    select: { snapshot: true, caseId: true, basisAmount: true, status: true },
   });
+  await requireCurrentSettlementReceipts(tx, rows.filter(row => row.status !== 'PAID'));
   const directors = new Set(rows.map((r) => (r.snapshot as { directorId: string }).directorId));
   if (!directors.size) return;
   const signed = workflow

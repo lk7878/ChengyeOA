@@ -28,7 +28,7 @@ export function fieldHint(field: Field) {
   if (field.options.helpText) return field.options.helpText;
   if (field.type === 'AUTONUMBER') return '创建时自动递增编号，删除后不复用；不可手动修改。';
   if (field.options.businessSource === 'PAYMENTS' && ['invoiceNo','invoiceStatus'].includes(field.options.businessKey || '')) return '按关联合同的已完成开票申请同步；请在发票业务表办理开票。';
-  if (['receiptDetails','receiptTotal','receiptFiles'].includes(field.options.businessKey || '') || ['actualRefundAmount','refundPaidAt','refundStatus','refundReceiptLookup'].includes(field.options.lifecycleKey || '')) return '财务数据仅限财务部录入，此处为自动同步。';
+  if (['receiptDetails','receiptTotal','refundTotal','netReceiptTotal','receiptFiles'].includes(field.options.businessKey || '') || ['actualRefundAmount','refundPaidAt','refundStatus','refundReceiptLookup'].includes(field.options.lifecycleKey || '')) return '财务数据仅限财务部录入，此处为自动同步。';
   if (field.options.lifecycleKey === 'status' && field.options.choices?.some(choice => choice.id === 'REFUND_REQUIRED'))
     return '选择“协商未果 / 需退款”并保存后，自动生成退费待办；改回其他状态将撤回待办。已审批或已退款的记录不可自动撤回。';
   if (field.options.lifecycleKey === 'terminated') return '判断规则待补充；暂时保持只读空值。';

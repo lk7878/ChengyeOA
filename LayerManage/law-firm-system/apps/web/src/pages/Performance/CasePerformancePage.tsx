@@ -99,7 +99,7 @@ export default function CasePerformancePage() {
   const staleDrafts = filtered.filter((r) => {
     if (!view || !r.canSettle || r.status !== 'DRAFT') return false;
     const p = applicablePolicy(view, r.teamId, r.ownerEmployeeId ?? undefined);
-    return p && (p.scopeId !== r.policyId || p.version !== r.snapshot.policyVersion);
+    return r.needsReceiptRecheck || (p && (p.scopeId !== r.policyId || p.version !== r.snapshot.policyVersion));
   });
   const submitting = action?.kind === 'submit' ? action.row : undefined;
   const remainder = submitting
@@ -160,16 +160,16 @@ export default function CasePerformancePage() {
             <Button size="small" onClick={() => setEdit(row)}>
               编辑
             </Button>
-            {prompt(row, 'submit', '提交财务')}
+            {!row.needsReceiptRecheck && prompt(row, 'submit', '提交财务')}
           </>
         )}
         {manage && row.status === 'DRAFT' && prompt(row, 'delete', '删除草稿')}
         {manage && prompt(row, 'share', '共享设置')}
-        {finance && row.status === 'SUBMITTED' && prompt(row, 'confirm', '确认金额')}
+        {finance && row.status === 'SUBMITTED' && !row.needsReceiptRecheck && prompt(row, 'confirm', '确认金额')}
         {finance && ['SUBMITTED', 'CONFIRMED'].includes(row.status) && prompt(row, 'return', '退回修改')}
         {finance &&
           linked?.status === 'APPROVED' &&
-          row.status === 'IN_PAYROLL' &&
+          row.status === 'IN_PAYROLL' && !row.needsReceiptRecheck &&
           prompt(row, 'paid', '登记已发放')}
         {finance &&
           linked?.owner &&
@@ -185,7 +185,7 @@ export default function CasePerformancePage() {
     string,
     { id: string; name: string; no: string; amount: bigint; cases: Settlement[] }
   >();
-  for (const r of financeRows)
+  for (const r of financeRows.filter(row => !row.needsReceiptRecheck || row.status === 'PAID'))
     for (const l of r.lines) {
       const item = totals.get(l.employeeId) ?? {
         id: l.employeeId,
@@ -254,10 +254,10 @@ export default function CasePerformancePage() {
           key={r.id}
           type="warning"
           showIcon
-          title={r.snapshot.source.caseNo + ' 的草稿按旧规则计算，请核对后更新分配明细。'}
+          title={r.snapshot.source.caseNo + (r.needsReceiptRecheck ? ' 的草稿须按当前净到账重算。' : ' 的草稿按旧规则计算，请核对后更新分配明细。')}
           action={
             <Button size="small" onClick={() => setEdit(r)}>
-              按最新规则重算
+              重算草稿
             </Button>
           }
         />
@@ -285,7 +285,8 @@ export default function CasePerformancePage() {
                   expandedRowRender: (r) => (
                     <p>
                       承办律师 {r.snapshot.source.lawyer?.name ?? '待关联'} · 代理费{' '}
-                      {r.snapshot.source.amount} 元 · 到款 {r.snapshot.source.received} 元 · 规则 v
+                      {r.snapshot.source.amount} 元 · 结算时净到账 {r.snapshot.source.received} 元
+                      · 当前净到账 {r.currentNetReceived ?? r.snapshot.source.received} 元 · 规则 v
                       {r.snapshot.policyVersion} · {r.snapshot.formula} ·{' '}
                       {Object.entries(r.snapshot.inputs)
                         .map(([k, v]) => k + ' ' + v)
@@ -299,7 +300,9 @@ export default function CasePerformancePage() {
                   { title: '团队 / 个人', render: (_, r) => teamName(r) },
                   { title: '本期基数（元）', dataIndex: 'basisAmount', align: 'right', className: 'ui-money' },
                   { title: '可分配（元）', dataIndex: 'pool', align: 'right', className: 'ui-money ui-money-primary' },
-                  { title: '状态', render: (_, r) => <Tag>{statusName[r.status]}</Tag> },
+                  { title: '状态', render: (_, r) => <Space wrap><Tag>{statusName[r.status]}</Tag>
+                    {r.needsReceiptRecheck && <Tag color="orange">{r.status === 'PAID' ? '历史差额待复核' : '净到账待重算'}</Tag>}
+                  </Space> },
                   { title: '操作', render: (_, r) => buttons(r) },
                 ]}
               />
@@ -360,7 +363,7 @@ export default function CasePerformancePage() {
                           { title: '姓名', dataIndex: 'name' },
                           { title: '案件数', render: (_, t) => t.cases.length },
                           {
-                            title: '已确认绩效合计（元）',
+                            title: '已确认可入薪及已发放合计（元）',
                             render: (_, t) => displayCents(t.amount),
                           },
                         ]}
@@ -374,11 +377,11 @@ export default function CasePerformancePage() {
                           selectedRowKeys: ids,
                           onChange: (keys) => setIds(keys.map(String)),
                           getCheckboxProps: (r) => ({
-                            disabled:
-                              r.status !== 'CONFIRMED' &&
+                            disabled: !!r.needsReceiptRecheck ||
+                              (r.status !== 'CONFIRMED' &&
                               !['REJECTED', 'WITHDRAWN'].includes(
                                 view.batches.find((b) => b.id === r.payrollId)?.status ?? '',
-                              ),
+                              )),
                           }),
                         }}
                         columns={[
@@ -389,7 +392,9 @@ export default function CasePerformancePage() {
                             render: (_, r) =>
                               view.batches.find((b) => b.id === r.payrollId)?.title ?? '待导入',
                           },
-                          { title: '状态', render: (_, r) => statusName[r.status] },
+                          { title: '状态', render: (_, r) => r.needsReceiptRecheck
+                            ? <Tag color="orange">{r.status === 'PAID' ? '历史差额待复核' : '净到账待重算'}</Tag>
+                            : statusName[r.status] },
                         ]}
                       />
                       <Space wrap>

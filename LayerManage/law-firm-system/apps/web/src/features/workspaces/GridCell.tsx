@@ -43,7 +43,7 @@ export default function GridCell({
         field.options.businessKey,
       ),
   );
-  const financeReadonly = ['receiptDetails','receiptTotal','receiptFiles'].includes(field.options.businessKey || '') || ['actualRefundAmount','refundPaidAt','refundStatus','refundReceiptLookup'].includes(field.options.lifecycleKey || '');
+  const financeReadonly = ['receiptDetails','receiptTotal','refundTotal','netReceiptTotal','receiptFiles'].includes(field.options.businessKey || '') || ['actualRefundAmount','refundPaidAt','refundStatus','refundReceiptLookup'].includes(field.options.lifecycleKey || '');
   const readonlyReason = financeReadonly ? '财务数据仅限财务部录入，此处为自动同步' : row.readonlyFields?.includes(field.id)
     ? '此字段从关联合同或客户档案同步，请在来源记录中维护。'
     : !field.writable

@@ -1,3 +1,4 @@
+import { requireCurrentSettlementReceipts } from '../performance/settlement-receipt-basis';
 import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
@@ -43,6 +44,7 @@ export async function preparePayroll(
       ),
     '工资审批必须人工处理，不能自动通过或跳过审核',
   );
+  await requireCurrentSettlementReceipts(tx, await tx.caseSettlement.findMany({ where: { payrollId: id } }));
   return row;
 }
 

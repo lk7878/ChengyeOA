@@ -36,7 +36,7 @@ export function SettlementEditor({
   const [source, setSource] = useState(row?.snapshot.source);
   const [options, setOptions] = useState<SourceOption[]>([]);
   const [query, setQuery] = useState('');
-  const [basis, setBasis] = useState(row?.basisAmount ?? '');
+  const [basis, setBasis] = useState(row?.needsReceiptRecheck ? row.currentNetReceived ?? '' : row?.basisAmount ?? '');
   const [inputs, setInputs] = useState<Record<string, string>>(row?.snapshot.inputs ?? {});
   const nextLine = useRef(0);
   const [lines, setLines] = useState(
@@ -56,7 +56,7 @@ export function SettlementEditor({
     ...(p?.teamInputFields ?? []),
     ...lines.flatMap((line) => memberRule(line.employeeId)?.inputFields ?? []),
   ]);
-  const stale = !!row && !!p && (row.snapshot.policyVersion !== p.version || row.policyId !== p.scopeId);
+  const stale = !!row && (!!row.needsReceiptRecheck || !!p && (row.snapshot.policyVersion !== p.version || row.policyId !== p.scopeId));
   const members = employeeOptions(view, team);
   function changeScope(id: string | null) {
     setTeam(id);
@@ -90,7 +90,7 @@ export function SettlementEditor({
       title={row ? '编辑案件结算' : '新建案件结算'}
       onCancel={close}
       confirmLoading={busy}
-      okText={stale ? '按最新规则重算并保存' : '保存草稿'}
+      okText={stale ? '按最新净到账重算并保存' : '保存草稿'}
       okButtonProps={{ disabled: !p || !source || !!source.existing }}
       onOk={() =>
         run(async () => {
@@ -115,10 +115,9 @@ export function SettlementEditor({
       {error && <Alert type="error" title={error} />}
       <Form layout="vertical">
         {stale && (
-          <Alert
-            type="info"
-            title={'草稿使用规则 v' + row.snapshot.policyVersion + '，保存后按 v' + p.version + ' 重新计算。'}
-          />
+          <Alert type="info" title={row.needsReceiptRecheck
+            ? '净到账已变化或结算口径已更新，请核对并重新分配。'
+            : '结算规则已更新，请核对并重新分配。'} />
         )}
         <Space wrap>
           <Form.Item label="结算月份">{period}</Form.Item>
@@ -177,13 +176,18 @@ export function SettlementEditor({
             <Select
               style={{ width: '100%' }}
               placeholder="选择案件"
+              aria-label="选择案件"
               value={source?.id}
               options={options.map((s) => ({
                 value: s.id,
                 disabled: 'unavailableReason' in s,
                 label: s.caseNo + ' · ' + ('unavailableReason' in s ? s.unavailableReason : s.title + (s.existing ? '（已有结算）' : '')),
               }))}
-              onChange={(id) => setSource(options.find((s): s is Source => s.id === id && !('unavailableReason' in s)))}
+              onChange={(id) => {
+                const selected = options.find((s): s is Source => s.id === id && !('unavailableReason' in s));
+                setSource(selected);
+                setBasis(selected?.received ?? '');
+              }}
             />
           </Form.Item>
         )}
@@ -203,7 +207,7 @@ export function SettlementEditor({
         {source && (
           <p>
             {source.title} · 合同 {source.contractNo || '待登记'} · 承办律师 {source.lawyer?.name || '待关联'}{' '}
-            · 代理费 {source.amount} 元 · 到款 {source.received} 元
+            · 合同或代理费 {source.amount} 元 · 累计净到账 {row?.currentNetReceived ?? source.received} 元
           </p>
         )}
         {p && (
@@ -212,8 +216,8 @@ export function SettlementEditor({
               <Tag>规则 v{p.version}</Tag>可分配金额 = {p.formula}
             </p>
             <Space wrap>
-              <Form.Item label={'本期基数（元，按' + (p.basis === 'received' ? '到款' : '代理费') + '）'}>
-                <Input value={basis} onChange={(e) => setBasis(e.target.value)} />
+              <Form.Item label="本期基数（元，最高为累计净到账）">
+                <Input aria-label="本期基数" value={basis} onChange={(e) => setBasis(e.target.value)} />
               </Form.Item>
               {p.fields
                 .filter((field) => inputFields.has(field))
@@ -421,7 +425,7 @@ function PolicyForm({
     <Form
       layout="vertical"
       initialValues={{
-        basis: p?.basis ?? 'received',
+        basis: 'received',
         formula: p?.formula ?? '基数',
         fields: p?.fields.join('，') ?? '',
         financeIds: p?.financeIds ?? [],
@@ -453,12 +457,7 @@ function PolicyForm({
     >
       {error && <Alert type="error" title={error} />}
       <Form.Item name="basis" label="结算基数来源">
-        <Select
-          options={[
-            { value: 'received', label: '到款金额' },
-            { value: 'amount', label: '合同或案件代理费总额' },
-          ]}
-        />
+        <Select disabled options={[{ value: 'received', label: '累计净到账' }]} />
       </Form.Item>
       <Form.Item name="fields" label="自定义数值字段（逗号分隔）">
         <Input placeholder="成本，提成比例" />
