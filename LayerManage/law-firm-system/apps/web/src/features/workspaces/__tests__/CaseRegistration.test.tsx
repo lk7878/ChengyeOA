@@ -41,3 +41,30 @@ test('linked contract registration cannot bypass contract processing', async () 
     version: 3, reviewerId: 'reviewer', contractRequired: true, sealReviewerId: 'sealer',
   }));
 });
+
+test('original reviewer recalls without selecting another reviewer and sees completion instead of a resubmission form', async () => {
+  const base = { caseNo: 'TEST-CASE', title: '合成案件', version: 3, needsNumber: false,
+    numberingOptions: [], sealReviewers: [], reviewers: [],
+    history: [{ id: 'registration', status: 'APPROVED', createdAt: '2026-12-01T00:00:00Z', workflowInstanceId: 'approval' }] };
+  mocks.get.mockResolvedValueOnce({ ...base, canSubmit: false,
+    recall: { tableId: 'table', caseId: 'case', registrationId: 'registration', version: 4, blockedReason: null } });
+  mocks.get.mockResolvedValue({ ...base, canSubmit: true, recall: null,
+    history: [{ ...base.history[0], status: 'REVOKED' }] });
+  render(<MemoryRouter><CaseRegistration tableId="table" caseId="case" onChanged={() => {}} /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button', { name: '登记审批' }));
+  fireEvent.click(await screen.findByRole('button', { name: '撤销通过并退回修改' }));
+  expect(screen.queryByRole('combobox', { name: '案件管理员' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /确认提交案件管理员/ })).not.toBeInTheDocument();
+  fireEvent.change(screen.getByRole('textbox', { name: '撤销审批原因' }), { target: { value: '登记材料需要更正' } });
+  fireEvent.click(screen.getByRole('button', { name: '确认撤销并退回' }));
+  await screen.findByText('登记审批已撤销，案件已退回修改');
+  expect(mocks.post).toHaveBeenCalledExactlyOnceWith('/tables/table/records/case/case-registration/recall', {
+    registrationId: 'registration', version: 4, reason: '登记材料需要更正',
+  });
+  expect(screen.queryByRole('combobox', { name: '案件管理员' })).not.toBeInTheDocument();
+  expect(screen.queryByText(/暂无其他可用案件管理员/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '重新提交登记' }));
+  expect(screen.getByRole('combobox', { name: '案件管理员' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /确认提交案件管理员/ })).toBeDisabled();
+  expect(screen.getByText(/重新提交不能由提交人本人审核，可由原提交人重新提交/)).toBeInTheDocument();
+});
