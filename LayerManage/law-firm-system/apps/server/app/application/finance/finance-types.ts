@@ -20,6 +20,7 @@ export interface InvoiceActionInput {
 
 export interface CompleteInvoiceInput {
   invoiceNo?: string;
+  attachments?: unknown;
   idempotencyKey?: string;
 }
 

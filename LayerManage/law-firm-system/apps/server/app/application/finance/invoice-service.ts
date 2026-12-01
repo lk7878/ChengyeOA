@@ -64,6 +64,8 @@ import {
   type InvoiceReviewMaterialsView,
 } from './invoice-review-materials';
 
+import { prepareIssuedInvoiceFiles, sameIssuedInvoiceFiles } from './invoice-files';
+
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 100;
 // requestNo 随机码碰撞重试上限（同 lead-service/receivable-service BUSINESS_NO_RETRY_LIMIT 纪律）。
@@ -300,29 +302,25 @@ export class InvoiceService {
     });
   }
 
-  /**
-   * 开票完成：invoice.complete → 探查（范围包裹，INVOICE_NOT_FOUND 404）→ Contract 行
-   * FOR UPDATE（锁序统一）→ 翻转 {id, version, status:'APPROVED'}→COMPLETED（invoiceNo=
-   * 规范化可空 ≤100、completedBy/At、version+1；count=0 → 重读：已 COMPLETED → 幂等重放
-   * 零事件零审计，其他 → INVOICE_STATE_INVALID 409）→ invoice.completed v1（恰 3 键）
-   * + OperationLog INVOICE_COMPLETE（requestNo/contractId/fromStatus/toStatus/
-   * hasInvoiceNo 布尔——invoiceNo 文本不落审计）。无额度重验（COMPLETED 仍在占用词位内，
-   * 占用不变）。
-   */
+  /** Persist the issued files and the final status under the same contract lock and transaction. */
   async completeInvoice(id: string, input: CompleteInvoiceInput): Promise<InvoiceRequestView> {
     const scopeWhere = await this.completionScope();
     if (!scopeWhere) throw new AuthorizationError(AUTHORIZATION_CODES.permission, 403);
-    assertExactKeys(input, ['invoiceNo', 'idempotencyKey']);
-    const invoiceNo = normalizeOptionalText(input.invoiceNo, 100);
+    assertExactKeys(input, ['invoiceNo', 'attachments', 'idempotencyKey']);
     normalizeOptionalText(input.idempotencyKey, 100);
     const invoiceId = normalizeRequiredText(id, 1, 100);
 
     return this.prisma.$transaction(async tx => {
+      const initial = await this.probeInvoice(tx, invoiceId, scopeWhere);
+      const contract = await this.lockContract(tx, initial.contractId);
       const invoice = await this.probeInvoice(tx, invoiceId, scopeWhere);
-      const contract = await this.lockContract(tx, invoice.contractId);
-      if (invoice.status !== 'COMPLETED') await assertFinanceContractEligible(tx, contract.id);
+      if (invoice.status === 'COMPLETED') return projectInvoiceRequest(invoice);
 
+      await assertFinanceContractEligible(tx, contract.id);
       this.assertTransitionOrReplay(invoice, 'complete', 'COMPLETED');
+      check(typeof input.invoiceNo === 'string' && input.invoiceNo.trim(), '请输入发票号码');
+      const invoiceNo = normalizeRequiredText(input.invoiceNo, 1, 100);
+      const files = prepareIssuedInvoiceFiles(input.attachments);
       const flipped = await tx.invoiceRequest.updateMany({
         where: { id: invoice.id, version: invoice.version, status: 'APPROVED' },
         data: {
@@ -338,6 +336,7 @@ export class InvoiceService {
         return this.replayOrStateInvalid(tx, invoice.id, 'COMPLETED', 'complete');
       }
 
+      await tx.invoiceFile.createMany({ data: files.map(file => ({ ...file, invoiceRequestId: invoice.id })) });
       const payload: InvoiceCompletedV1 = {
         invoiceRequestId: invoice.id,
         contractId: contract.id,
@@ -350,11 +349,71 @@ export class InvoiceService {
         contractId: contract.id,
         fromStatus: 'APPROVED',
         toStatus: 'COMPLETED',
-        hasInvoiceNo: invoiceNo !== null,
+        hasInvoiceNo: true,
+        fileCount: files.length,
       });
       const after = await tx.invoiceRequest.findUniqueOrThrow({ where: { id: invoice.id } });
       return projectInvoiceRequest(after);
     });
+  }
+
+  async addIssuedFiles(id: string, input: { version: number; attachments: unknown }): Promise<InvoiceRequestView> {
+    const scopeWhere = await this.completionScope();
+    if (!scopeWhere) throw new AuthorizationError(AUTHORIZATION_CODES.permission, 403);
+    assertExactKeys(input, ['version', 'attachments']);
+    const invoiceId = normalizeRequiredText(id, 1, 100);
+    const version = normalizeNonNegativeInteger(input.version);
+
+    return this.prisma.$transaction(async tx => {
+      const initial = await this.probeInvoice(tx, invoiceId, scopeWhere);
+      await this.lockContract(tx, initial.contractId);
+      const invoice = await this.probeInvoice(tx, invoiceId, scopeWhere);
+      check(invoice.status === 'COMPLETED', '仅已开票单据可补传发票附件', 409);
+      const files = prepareIssuedInvoiceFiles(input.attachments);
+      const existing = await tx.invoiceFile.findMany({
+        where: { invoiceRequestId: invoice.id },
+        select: { fileName: true, sha256: true },
+      });
+      if (existing.length) {
+        check(sameIssuedInvoiceFiles(existing, files), '该单据已登记发票附件，请刷新详情', 409);
+        return projectInvoiceRequest(invoice);
+      }
+      if (invoice.version !== version) throw new MasterDataError('VERSION_CONFLICT', 409);
+      const after = await tx.invoiceRequest.update({
+        where: { id: invoice.id },
+        data: { updatedBy: this.actor.actorUserId, version: { increment: 1 } },
+      });
+      await tx.invoiceFile.createMany({ data: files.map(file => ({ ...file, invoiceRequestId: invoice.id })) });
+      await this.appendAudit(tx, invoice, 'INVOICE_ATTACHMENTS_ADDED', {
+        requestNo: invoice.requestNo, fileCount: files.length,
+      });
+      await notifyDeliveryChange(tx, this.actor.actorUserId, invoice.id);
+      return projectInvoiceRequest(after);
+    });
+  }
+
+  async readIssuedFile(id: string, inputFileId: string): Promise<{ fileName: string; bytes: Buffer }> {
+    const file = await this.findIssuedFile(id, inputFileId, true);
+    return { fileName: file.fileName, bytes: file.bytes };
+  }
+
+  async checkIssuedFile(id: string, inputFileId: string) {
+    await this.findIssuedFile(id, inputFileId, false);
+  }
+
+  private async findIssuedFile<T extends boolean>(id: string, inputFileId: string, withBytes: T) {
+    this.authorization.requireAction(this.authorizationContext, 'invoice.read');
+    const invoiceId = normalizeRequiredText(id, 1, 100);
+    const fileId = normalizeRequiredText(inputFileId, 1, 100);
+    const scope = await this.buildRecordScopeWhere('invoice.read');
+    const file = await this.prisma.invoiceFile.findFirst({
+      where: { id: fileId, invoiceRequestId: invoiceId, invoice: {
+        AND: [scope, { status: 'COMPLETED', contract: { deletedAt: null } }],
+      } },
+      select: { fileName: true, bytes: withBytes },
+    });
+    check(file, '发票附件不存在或不可访问', 404);
+    return file;
   }
 
   /**
@@ -424,6 +483,8 @@ export class InvoiceService {
     let canAssignReviewer = false;
     let canReview = false;
     let canComplete = false;
+    let canAddIssuedFiles = false;
+    let issuedFiles: { id: string; fileName: string }[] | undefined;
     if (invoice.status === 'PENDING') {
       if (canCreate && invoice.createdBy === this.actor.actorUserId) {
         canAssignReviewer = await this.matchesInvoiceScope(invoice.id, await this.buildRecordScopeWhere('invoice.create'));
@@ -431,9 +492,23 @@ export class InvoiceService {
       if (invoice.reviewerId === this.actor.actorUserId) {
         canReview = await this.matchesInvoiceScope(invoice.id, this.assignedReviewerScope());
       }
-    } else if (invoice.status === 'APPROVED') {
+    } else if (invoice.status === 'APPROVED' || invoice.status === 'COMPLETED') {
       const scope = await this.completionScope();
-      if (scope) canComplete = await this.matchesInvoiceScope(invoice.id, scope);
+      const canWrite = scope && await this.matchesInvoiceScope(invoice.id, scope);
+      if (invoice.status === 'APPROVED') {
+        canComplete = Boolean(canWrite);
+      } else {
+        if (this.authorizationContext.permissionCodes.includes('invoice.read') &&
+          await this.matchesInvoiceScope(invoice.id, await this.buildRecordScopeWhere('invoice.read'))) {
+          issuedFiles = await this.prisma.invoiceFile.findMany({
+            where: { invoiceRequestId: invoice.id },
+            select: { id: true, fileName: true },
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          });
+        }
+        if (canWrite) canAddIssuedFiles = (issuedFiles?.length ??
+          await this.prisma.invoiceFile.count({ where: { invoiceRequestId: invoice.id } })) === 0;
+      }
     }
     const reviewMaterials = invoice.reviewerId === this.actor.actorUserId
       ? await this.getReviewMaterials(invoice.id)
@@ -448,6 +523,8 @@ export class InvoiceService {
       canReview,
       canAssignReviewer,
       canComplete,
+      canAddIssuedFiles,
+      ...(issuedFiles ? { issuedFiles } : {}),
     };
   }
 
@@ -751,7 +828,7 @@ export class InvoiceService {
   private async appendAudit(
     tx: Prisma.TransactionClient,
     invoice: InvoiceRequest,
-    action: 'INVOICE_APPROVE' | 'INVOICE_REJECT' | 'INVOICE_COMPLETE' | 'INVOICE_ASSIGN_REVIEWER',
+    action: 'INVOICE_APPROVE' | 'INVOICE_REJECT' | 'INVOICE_COMPLETE' | 'INVOICE_ASSIGN_REVIEWER' | 'INVOICE_ATTACHMENTS_ADDED',
     newValues: Record<string, unknown>,
   ): Promise<void> {
     await tx.operationLog.create({

@@ -20,3 +20,8 @@ export async function createInvoiceReviewerFixture(db: PrismaClient, type = 'PAR
     employeeId: employee.id,
   } });
 }
+
+export const issuedInvoiceFixture = {
+  fileName: '合成发票.pdf',
+  base64: Buffer.from('%PDF-1.4\n% Synthetic invoice attachment\n').toString('base64'),
+};

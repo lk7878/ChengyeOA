@@ -15,7 +15,7 @@ import { assertExactKeys } from '../domain/master-data/master-data-validation';
 
 const CREATE_BODY_KEYS = ['contractId', 'caseId', 'caseNo', 'amount', 'reason', 'idempotencyKey', 'reviewerId'] as const;
 const ACTION_BODY_KEYS = ['comment', 'idempotencyKey'] as const;
-const COMPLETE_BODY_KEYS = ['invoiceNo', 'idempotencyKey'] as const;
+const COMPLETE_BODY_KEYS = ['invoiceNo', 'attachments', 'idempotencyKey'] as const;
 
 export default class InvoiceController extends Controller {
   /** POST /api/v1/invoices（invoice.create）：开票申请，PENDING。 */
@@ -53,11 +53,29 @@ export default class InvoiceController extends Controller {
     const { id, fileId } = this.ctx.params;
     const service = invoiceService(this.ctx);
     this.ctx.set('Cache-Control', 'private, no-store');
-    const file = await service.readReviewFile(id, fileId);
+    await this.respondFile(await service.readReviewFile(id, fileId), () => service.checkReviewFile(id, fileId));
+  }
+
+  async issuedFile() {
+    const { id, fileId } = this.ctx.params;
+    const service = invoiceService(this.ctx);
+    this.ctx.set('Cache-Control', 'private, no-store');
+    await this.respondFile(await service.readIssuedFile(id, fileId), () => service.checkIssuedFile(id, fileId));
+  }
+
+  async addIssuedFiles() {
+    const body = this.ctx.request.body;
+    assertExactKeys(body, ['version', 'attachments']);
+    this.respond(await invoiceService(this.ctx).addIssuedFiles(
+      this.ctx.params.id, body as unknown as { version: number; attachments: unknown },
+    ));
+  }
+
+  private async respondFile(file: { fileName: string; bytes: Buffer }, verify: () => Promise<void>) {
     if (this.ctx.query.preview === '1') {
       await servePreview(this.ctx, file.fileName, file.bytes);
       try {
-        await service.checkReviewFile(id, fileId);
+        await verify();
       } catch (error) {
         this.ctx.remove('Content-Disposition');
         this.ctx.remove('X-OA-Preview');
@@ -65,7 +83,7 @@ export default class InvoiceController extends Controller {
       }
       return;
     }
-    await service.checkReviewFile(id, fileId);
+    await verify();
     this.ctx.attachment(file.fileName);
     this.ctx.set('X-Content-Type-Options', 'nosniff');
     this.ctx.type = 'application/octet-stream';

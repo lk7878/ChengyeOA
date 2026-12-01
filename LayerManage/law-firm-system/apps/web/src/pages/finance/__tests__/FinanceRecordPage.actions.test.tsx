@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   approve: vi.fn(),
   reject: vi.fn(),
   complete: vi.fn(),
+  addIssuedFiles: vi.fn(),
   execute: vi.fn(),
   remove: vi.fn(),
 }));
@@ -25,6 +26,7 @@ vi.mock('@/api/invoice', () => ({
     approve: mocks.approve,
     reject: mocks.reject,
     complete: mocks.complete,
+    addIssuedFiles: mocks.addIssuedFiles,
   },
 }));
 vi.mock('@/api/refund', () => ({
@@ -75,7 +77,7 @@ function open(kind: FinanceKind, status = 'PENDING', invoiceFlags: Partial<Invoi
 }
 beforeEach(() => {
   vi.clearAllMocks();
-  for (const action of ['confirm', 'void', 'approve', 'reject', 'complete', 'execute'] as const)
+  for (const action of ['confirm', 'void', 'approve', 'reject', 'complete', 'addIssuedFiles', 'execute'] as const)
     mocks[action].mockResolvedValue({ data: { ...record, status: 'COMPLETED' } });
   mocks.remove.mockResolvedValue({ data: null });
   permissions([]);
@@ -116,6 +118,53 @@ test('invoice action visibility follows assignment and completion scope returned
   permissions(['invoice.create']);
   open('invoice', 'APPROVED', { canComplete: true });
   expect(await screen.findByRole('button', { name: '完成开票' })).toBeInTheDocument();
+});
+
+test('invoice completion requires both the number and an attachment and submits them together', async () => {
+  open('invoice', 'APPROVED', { canComplete: true });
+  fireEvent.click(await screen.findByRole('button', { name: '完成开票' }));
+  const dialog = await screen.findByRole('dialog');
+  const confirm = within(dialog).getByRole('button', { name: '确认办理' });
+  const number = within(dialog).getByLabelText('发票号码');
+  fireEvent.click(confirm);
+  expect(await within(dialog).findByText('请输入发票号码')).toBeInTheDocument();
+  expect(await within(dialog).findByText('请上传发票附件')).toBeInTheDocument();
+  expect(mocks.complete).not.toHaveBeenCalled();
+  fireEvent.change(number, { target: { value: '  1234567  ' } });
+  fireEvent.click(confirm);
+  expect(mocks.complete).not.toHaveBeenCalled();
+  const file = new File(['%PDF-1.4'], '测试发票.pdf', { type: 'application/pdf' });
+  fireEvent.change(dialog.querySelector('input[type=file]')!, { target: { files: [file] } });
+  await within(dialog).findByText('测试发票.pdf');
+  fireEvent.click(confirm);
+  await waitFor(() => expect(mocks.complete).toHaveBeenCalledWith('original-id', {
+    invoiceNo: '1234567',
+    attachments: [{ fileName: '测试发票.pdf', base64: 'JVBERi0xLjQ=' }],
+  }));
+});
+
+test('historical invoice can add a missing attachment without changing the invoice number', async () => {
+  permissions(['invoice.read']);
+  open('invoice', 'COMPLETED', { canAddIssuedFiles: true, issuedFiles: [] });
+  expect(await screen.findByText('未上传')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '补传发票附件' }));
+  const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).queryByLabelText('发票号码')).not.toBeInTheDocument();
+  const file = new File(['%PDF-1.4'], '补传发票.pdf', { type: 'application/pdf' });
+  fireEvent.change(dialog.querySelector('input[type=file]')!, { target: { files: [file] } });
+  await within(dialog).findByText('补传发票.pdf');
+  mocks.detail.mockResolvedValue({ data: {
+    ...record, status: 'COMPLETED', version: 8,
+    issuedFiles: [{ id: 'file-id', fileName: file.name }], canAddIssuedFiles: false,
+  } });
+  fireEvent.click(within(dialog).getByRole('button', { name: '确认办理' }));
+  await waitFor(() => expect(mocks.addIssuedFiles).toHaveBeenCalledWith('original-id', {
+    version: 7,
+    attachments: [{ fileName: '补传发票.pdf', base64: 'JVBERi0xLjQ=' }],
+  }));
+  expect(await screen.findByRole('button', { name: '补传发票.pdf' })).toBeInTheDocument();
+  expect(screen.getByText('INV-original')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '补传发票附件' })).not.toBeInTheDocument();
 });
 
 test('invoice approval failure retains the comment and does not complete an invoice', async () => {

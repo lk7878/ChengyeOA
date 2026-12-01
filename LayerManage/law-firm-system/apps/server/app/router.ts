@@ -489,6 +489,8 @@ export default (app: Application) => {
   router.post('/api/v1/invoices/:id/assign-reviewer', requirePermission('invoice.create'), controller.invoice.assignReviewer);
   router.get('/api/v1/invoices/:id', controller.invoice.show);
   router.get('/api/v1/invoices/:id/review-files/:fileId', controller.invoice.reviewFile);
+  router.get('/api/v1/invoices/:id/issued-files/:fileId', controller.invoice.issuedFile);
+  router.post('/api/v1/invoices/:id/issued-files', controller.invoice.addIssuedFiles);
   router.post('/api/v1/invoices/:id/approve', controller.invoice.approve);
   router.post('/api/v1/invoices/:id/reject', controller.invoice.reject);
   router.post('/api/v1/invoices/:id/complete', controller.invoice.complete);

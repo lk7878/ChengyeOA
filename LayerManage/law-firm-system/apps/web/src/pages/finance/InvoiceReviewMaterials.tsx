@@ -1,9 +1,6 @@
-import { Button, Card, Descriptions, Space, Typography, message } from 'antd';
-import { downloadBlob } from '@/api/approval-materials';
+import { Card, Descriptions, Space, Typography } from 'antd';
 import type { InvoiceReviewMaterials as ReviewMaterials } from '@/api/invoice';
-import { inPreviewFrame } from '@/features/authorization/preview-frame';
-import FilePreviewButton from '@/features/files/FilePreviewButton';
-import { authenticatedFetch } from '@/features/workspaces/api';
+import InvoiceFileLinks from './InvoiceFileLinks';
 import { formatBusinessDate, formatMoney } from '@/utils/business-format';
 
 export default function InvoiceReviewMaterials({ invoiceId, materials }: { invoiceId: string; materials: ReviewMaterials }) {
@@ -21,24 +18,9 @@ export default function InvoiceReviewMaterials({ invoiceId, materials }: { invoi
         <Space vertical size={4} style={{ marginTop: 16 }}>
           <Typography.Text strong>送审附件</Typography.Text>
           {materials.attachments.length === 0 && <Typography.Text type="secondary">暂无可查看的送审附件</Typography.Text>}
-          {materials.attachments.map(file => {
-            const url = `/api/v1/invoices/${encodeURIComponent(invoiceId)}/review-files/${encodeURIComponent(file.id)}`;
-            async function download() {
-              try {
-                const response = await authenticatedFetch(url);
-                if (!response.ok) throw new Error('unavailable');
-                downloadBlob(await response.blob(), file.fileName);
-              } catch {
-                message.error('附件已不可访问，请刷新审批详情。');
-              }
-            }
-            return (
-              <Space key={file.id} wrap>
-                <FilePreviewButton link url={url} name={file.fileName}>{file.fileName}</FilePreviewButton>
-                <Button size="small" type="link" disabled={inPreviewFrame} onClick={() => void download()}>下载</Button>
-              </Space>
-            );
-          })}
+          {materials.attachments.map(file => (
+            <InvoiceFileLinks key={file.id} invoiceId={invoiceId} file={file} source="review-files" />
+          ))}
         </Space>
       )}
     </Card>

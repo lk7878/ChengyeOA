@@ -1123,12 +1123,26 @@ model InvoiceRequest {
 
   contract Contract @relation(fields: [contractId], references: [id])
   customer Customer @relation(fields: [customerId], references: [id])
+  files    InvoiceFile[]
 
   @@index([contractId])
   @@index([customerId])
   @@index([status])
   @@index([reviewerId, status])
   @@map("invoice_request")
+}
+
+model InvoiceFile {
+  id               String         @id @default(uuid())
+  invoiceRequestId String
+  fileName         String
+  sha256           String
+  bytes            Bytes
+  createdAt        DateTime       @default(now())
+  invoice          InvoiceRequest @relation(fields: [invoiceRequestId], references: [id], onDelete: Restrict)
+
+  @@index([invoiceRequestId])
+  @@map("invoice_file")
 }
 
 model RefundRequest {

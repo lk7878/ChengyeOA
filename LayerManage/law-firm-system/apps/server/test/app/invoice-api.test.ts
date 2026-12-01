@@ -6,7 +6,7 @@ import path from 'node:path';
 import { Prisma, PrismaClient } from '@prisma/client';
 import mm from 'egg-mock';
 import { clearTestApplicationData, createTestPrisma } from '../helpers/test-database';
-import { createInvoiceEmployeeFixture, createInvoiceReviewerFixture } from '../helpers/invoice-reviewer';
+import { createInvoiceEmployeeFixture, createInvoiceReviewerFixture, issuedInvoiceFixture } from '../helpers/invoice-reviewer';
 import { createApiSession } from '../helpers/auth-session';
 import { hashPhone } from '../../app/domain/crm/lead-policy';
 
@@ -222,14 +222,31 @@ test('finance selects a reviewer who can open only their assignment, then comple
   assert.equal(await prisma.notification.count({ where: { relatedId: invoiceId, userId: session.userId, relatedType: 'INVOICE_REVIEW_RESULT' } }), 1);
   assert.ok(approved.body.data.approvedAt);
 
+  await app.httpRequest().post(`/api/v1/invoices/${invoiceId}/complete`)
+    .set(bearer(session.token)).send({ invoiceNo: 'INV-NO-2026-001' }).expect(422);
+
   const completed = await app.httpRequest()
     .post(`/api/v1/invoices/${invoiceId}/complete`)
     .set(bearer(session.token))
-    .send({ invoiceNo: 'INV-NO-2026-001' })
+    .send({ invoiceNo: 'INV-NO-2026-001', attachments: [issuedInvoiceFixture] })
     .expect(200);
   assert.equal(completed.body.data.status, 'COMPLETED');
   assert.equal(completed.body.data.invoiceNo, 'INV-NO-2026-001');
   assert.ok(completed.body.data.completedAt);
+
+  const issuedDetail = await app.httpRequest().get(`/api/v1/invoices/${invoiceId}`).set(bearer(session.token)).expect(200);
+  assert.equal(issuedDetail.body.data.canAddIssuedFiles, false);
+  const [file] = issuedDetail.body.data.issuedFiles;
+  assert.deepEqual(file, { id: file.id, fileName: issuedInvoiceFixture.fileName });
+  const filePath = `/api/v1/invoices/${invoiceId}/issued-files/${file.id}`;
+  const download = await app.httpRequest().get(filePath).set(bearer(session.token))
+    .expect('Cache-Control', 'private, no-store').expect(200);
+  assert.equal(download.body.toString('base64'), issuedInvoiceFixture.base64);
+  await app.httpRequest().get(filePath + '?preview=1').set(bearer(session.token)).expect('X-OA-Preview', 'pdf').expect(200);
+  await app.httpRequest().get(filePath).set(bearer(reviewerToken)).expect(403);
+  const outsideScope = await createFinanceSession({ permissions: ['invoice.read'], scope: { kind: 'SELF' } });
+  await app.httpRequest().get(filePath).set(bearer(outsideScope.token)).expect(404);
+  await app.httpRequest().get(`/api/v1/invoices/${randomUUID()}/issued-files/${file.id}`).set(bearer(session.token)).expect(404);
 
   // 幂等：complete 重放返回现状不翻倍。
   const replay = await app.httpRequest()
@@ -260,6 +277,49 @@ test('finance selects a reviewer who can open only their assignment, then comple
     .set(bearer(session.token))
     .expect(200);
   assert.equal(pendingList.body.data.total, 0);
+});
+
+test('finance can supplement a historical invoice once and retain the original completion', async () => {
+  const finance = await createInvoiceEmployeeFixture(prisma, 'FINANCE');
+  const session = await createFinanceSession({ permissions: ['invoice.create', 'invoice.read'], employeeId: finance.id });
+  const reviewer = await createInvoiceReviewerFixture(prisma);
+  const reviewerToken = (await createApiSession(prisma, reviewer.id)).token;
+  const customer = await createCustomerFixture(session.userId);
+  const contract = await seedContract({ customerId: customer.id, createdBy: session.userId });
+  const completedAt = new Date('2026-10-01T01:02:03Z');
+  const historical = await prisma.invoiceRequest.create({ data: {
+    requestNo: 'INV2026-LEGACY', contractId: contract.id, customerId: customer.id, amount: '10.00',
+    reviewerId: reviewer.id, approvedBy: reviewer.id, approvedAt: completedAt,
+    status: 'COMPLETED', invoiceNo: '1234567', completedAt, completedBy: session.userId, createdBy: session.userId,
+  } });
+  const invoicePath = `/api/v1/invoices/${historical.id}`;
+  const filePath = invoicePath + '/issued-files';
+  const detail = await app.httpRequest().get(invoicePath).set(bearer(session.token)).expect(200);
+  assert.equal(detail.body.data.canAddIssuedFiles, true);
+  assert.deepEqual(detail.body.data.issuedFiles, []);
+
+  const body = { version: historical.version, attachments: [issuedInvoiceFixture] };
+  await app.httpRequest().post(filePath).set(bearer(reviewerToken)).send(body).expect(403);
+  await app.httpRequest().post(filePath).set(bearer(session.token)).send({ ...body, version: body.version + 1 }).expect(409);
+  const added = await app.httpRequest().post(filePath).set(bearer(session.token)).send(body).expect(200);
+  assert.equal(added.body.data.version, historical.version + 1);
+  const replay = await app.httpRequest().post(filePath).set(bearer(session.token)).send(body).expect(200);
+  assert.equal(replay.body.data.version, added.body.data.version);
+  const conflicting = { ...body, attachments: [{ ...issuedInvoiceFixture, fileName: '另一张发票.pdf' }] };
+  await app.httpRequest().post(filePath).set(bearer(session.token)).send(conflicting).expect(409);
+
+  const refreshed = await app.httpRequest().get(invoicePath).set(bearer(session.token)).expect(200);
+  assert.equal(refreshed.body.data.canAddIssuedFiles, false);
+  assert.equal(refreshed.body.data.issuedFiles.length, 1);
+  assert.equal(refreshed.body.data.invoiceNo, historical.invoiceNo);
+  assert.equal(refreshed.body.data.completedAt, completedAt.toISOString());
+  assert.equal(refreshed.body.data.completedBy, historical.completedBy);
+  assert.equal(refreshed.body.data.approvedBy, historical.approvedBy);
+  assert.equal(refreshed.body.data.status, 'COMPLETED');
+  assert.equal(await prisma.eventLog.count({ where: { objectId: historical.id, eventType: 'invoice.completed' } }), 0);
+  assert.equal(await prisma.operationLog.count({
+    where: { targetId: historical.id, userId: session.userId, action: 'INVOICE_ATTACHMENTS_ADDED' },
+  }), 1);
 });
 
 test('supports reject transition and keeps capacity accounting', async () => {

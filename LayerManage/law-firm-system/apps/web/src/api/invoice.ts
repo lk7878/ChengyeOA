@@ -6,6 +6,11 @@ import type { PagedResult } from './types';
 export const INVOICE_STATUSES = ['PENDING', 'APPROVED', 'REJECTED', 'COMPLETED'] as const;
 export type InvoiceStatus = (typeof INVOICE_STATUSES)[number];
 
+export interface InvoiceFile {
+  id: string;
+  fileName: string;
+}
+
 export interface InvoiceReviewMaterials {
   source: 'SUBMITTED' | 'BACKFILLED';
   capturedAt: string;
@@ -14,7 +19,7 @@ export interface InvoiceReviewMaterials {
   customerName: string;
   caseNo: string | null;
   submitterName: string | null;
-  attachments: { id: string; fileName: string }[];
+  attachments: InvoiceFile[];
   attachmentsAvailable: boolean;
 }
 
@@ -37,6 +42,8 @@ export interface InvoiceView {
   canReview?: boolean;
   canAssignReviewer?: boolean;
   canComplete?: boolean;
+  canAddIssuedFiles?: boolean;
+  issuedFiles?: InvoiceFile[];
   approvedBy: string | null;
   approvedAt: string | null;
   approvalComment: string | null;
@@ -67,9 +74,14 @@ export interface InvoiceActionInput {
   idempotencyKey?: string;
 }
 
-/** 镜像 finance-types.ts CompleteInvoiceInput；invoiceNo 可选。 */
+export interface InvoiceFileUpload {
+  fileName: string;
+  base64: string;
+}
+
 export interface CompleteInvoiceInput {
-  invoiceNo?: string;
+  invoiceNo: string;
+  attachments: InvoiceFileUpload[];
   idempotencyKey?: string;
 }
 
@@ -108,7 +120,9 @@ export const invoiceApi = {
   /** POST /api/v1/invoices/:id/reject：PENDING→REJECTED，comment 必填。 */
   reject: (id: string, data: InvoiceActionInput) =>
     request.post<ApiResponse<InvoiceView>>(`/v1/invoices/${id}/reject`, data),
-  /** POST /api/v1/invoices/:id/complete：APPROVED→COMPLETED，录发票号。 */
+  /** POST /api/v1/invoices/:id/complete：APPROVED→COMPLETED，保存发票号码和附件。 */
   complete: (id: string, data: CompleteInvoiceInput) =>
-    request.post<ApiResponse<InvoiceView>>(`/v1/invoices/${id}/complete`, data),
+    request.post<ApiResponse<InvoiceView>>(`/v1/invoices/${id}/complete`, data, { timeout: 60000 }),
+  addIssuedFiles: (id: string, data: { version: number; attachments: InvoiceFileUpload[] }) =>
+    request.post<ApiResponse<InvoiceView>>(`/v1/invoices/${id}/issued-files`, data, { timeout: 60000 }),
 };

@@ -1,4 +1,4 @@
-import { createInvoiceReviewerFixture } from '../helpers/invoice-reviewer';
+import { createInvoiceReviewerFixture, issuedInvoiceFixture } from '../helpers/invoice-reviewer';
 import { financeCaseChoices } from '../../app/application/finance/finance-case-choices';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -66,7 +66,7 @@ test('approved case permits finance before signature, with scope, state, confirm
     const issued = await invoice.createInvoice({ reviewerId, contractId: contract.id, caseId: row.id, amount: '100' });
     assert.equal((await db.invoiceRequest.findUniqueOrThrow({ where: { id: issued.id } })).caseId, row.id);
     await invoiceReview.approveInvoice(issued.id, {});
-    assert.equal((await invoice.completeInvoice(issued.id, { invoiceNo: 'SYNTHETIC-001' })).status, 'COMPLETED');
+    assert.equal((await invoice.completeInvoice(issued.id, { invoiceNo: 'SYNTHETIC-001', attachments: [issuedInvoiceFixture] })).status, 'COMPLETED');
     await assert.rejects(invoice.createInvoice({ reviewerId, contractId: contract.id, amount: '1000' }), { code: 'INVOICE_AMOUNT_EXCEEDED' });
     const awaitingInvoice = await invoice.createInvoice({ reviewerId, contractId: contract.id, amount: '10' });
     for (const status of ['DRAFT', 'PENDING_APPROVAL', 'VOID', 'TERMINATED']) {

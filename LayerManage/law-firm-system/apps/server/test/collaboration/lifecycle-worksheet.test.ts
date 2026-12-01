@@ -1,4 +1,4 @@
-import { createInvoiceReviewerFixture } from '../helpers/invoice-reviewer';
+import { createInvoiceReviewerFixture, issuedInvoiceFixture } from '../helpers/invoice-reviewer';
 import { seedCaseNumbering } from '../helpers/case-numbering';
 import { InvoiceService } from '../../app/application/finance/invoice-service';
 import { standardizeCaseWorksheets } from '../../scripts/maintenance/standardize-case-worksheets';
@@ -51,7 +51,7 @@ test('three canonical receipts sync to cases; edits, delete/undo, vouchers and r
   const invoice=await invoices.createInvoice({reviewerId,contractId:contract.id,amount:'10000'});
   assert.equal(((await read()).values[cf('receiptDetails').id] as {invoiceStatus:string}[])[0].invoiceStatus,'NOT_ISSUED');
   await invoiceReview.approveInvoice(invoice.id,{});
-  await invoices.completeInvoice(invoice.id,{invoiceNo:'INV-001'});
+  await invoices.completeInvoice(invoice.id,{invoiceNo:'INV-001',attachments:[issuedInvoiceFixture]});
   assert.equal(((await read()).values[cf('receiptDetails').id] as {invoiceStatus:string}[])[0].invoiceStatus,'ISSUED');
   assert.equal((await svc.record(payments.id,saved[0].id)).record.values[pf('invoiceNo').id],'INV-001');
   await assert.rejects(finance.createPayment({contractId:contract.id,amount:'1'}),/VALIDATION_FAILED/);

@@ -34,6 +34,8 @@ export interface InvoiceRequestView {
   canReview?: boolean;
   canAssignReviewer?: boolean;
   canComplete?: boolean;
+  canAddIssuedFiles?: boolean;
+  issuedFiles?: { id: string; fileName: string }[];
   approvedBy: string | null;
   approvedAt: Date | null;
   approvalComment: string | null;

@@ -1,4 +1,4 @@
-import { createInvoiceReviewerFixture } from '../helpers/invoice-reviewer';
+import { createInvoiceReviewerFixture, issuedInvoiceFixture } from '../helpers/invoice-reviewer';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
@@ -494,7 +494,7 @@ test('approveInvoice rejects a REJECTED or COMPLETED invoice with INVOICE_STATE_
   await reviewerService().rejectInvoice(rejectedInvoice.id, {});
   const completedInvoice = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '2000.00' });
   await reviewerService().approveInvoice(completedInvoice.id, {});
-  await service.completeInvoice(completedInvoice.id, {});
+  await service.completeInvoice(completedInvoice.id, { invoiceNo: 'SYNTHETIC-001', attachments: [issuedInvoiceFixture] });
 
   await assert.rejects(
     () => reviewerService().approveInvoice(rejectedInvoice.id, {}),
@@ -724,7 +724,7 @@ test('rejectInvoice rejects an APPROVED or COMPLETED invoice with INVOICE_STATE_
   await reviewerService().approveInvoice(approvedInvoice.id, {});
   const completedInvoice = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '2000.00' });
   await reviewerService().approveInvoice(completedInvoice.id, {});
-  await service.completeInvoice(completedInvoice.id, {});
+  await service.completeInvoice(completedInvoice.id, { invoiceNo: 'SYNTHETIC-001', attachments: [issuedInvoiceFixture] });
 
   await assert.rejects(
     () => reviewerService().rejectInvoice(approvedInvoice.id, {}),
@@ -780,7 +780,7 @@ test('rejectInvoice frees the occupying amount for later creates', async () => {
 
 // ---------- 完成 completeInvoice ----------
 
-test('completeInvoice flips APPROVED to COMPLETED with invoiceNo, event and audit', async () => {
+test('completeInvoice flips APPROVED to COMPLETED with invoice number, attachment, event and audit', async () => {
   const { userId, actor } = await createInvoiceActor();
   const customer = await createCustomerFixture(userId);
   const contract = await createContractRow({ customerId: customer.id, createdBy: userId });
@@ -788,13 +788,16 @@ test('completeInvoice flips APPROVED to COMPLETED with invoiceNo, event and audi
   const created = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '4000.00' });
   await reviewerService().approveInvoice(created.id, {});
 
-  const view = await service.completeInvoice(created.id, { invoiceNo: 'INV-2026-000123' });
+  const view = await service.completeInvoice(created.id, { invoiceNo: 'INV-2026-000123', attachments: [issuedInvoiceFixture] });
 
   assert.equal(view.status, 'COMPLETED');
   assert.equal(view.invoiceNo, 'INV-2026-000123');
   assert.equal(view.completedBy, userId);
   assert.ok(view.completedAt instanceof Date);
   assert.equal(view.version, 3, 'approve + complete bump the version twice');
+  const storedFile = await prisma.invoiceFile.findFirstOrThrow({ where: { invoiceRequestId: created.id } });
+  assert.equal(storedFile.fileName, issuedInvoiceFixture.fileName);
+  assert.equal(storedFile.bytes.toString('base64'), issuedInvoiceFixture.base64);
 
   const event = await prisma.eventLog.findFirstOrThrow({
     where: { objectType: 'INVOICE_REQUEST', objectId: created.id, eventType: 'invoice.completed' },
@@ -817,11 +820,12 @@ test('completeInvoice flips APPROVED to COMPLETED with invoiceNo, event and audi
     fromStatus: 'APPROVED',
     toStatus: 'COMPLETED',
     hasInvoiceNo: true,
+    fileCount: 1,
   });
   assert.ok(!operationLog.newValues?.includes('INV-2026-000123'), 'invoiceNo text stays out of audit values');
 });
 
-test('completeInvoice without invoiceNo records hasInvoiceNo false', async () => {
+test('completeInvoice rejects missing or invalid inputs before persisting completion', async () => {
   const { userId, actor } = await createInvoiceActor();
   const customer = await createCustomerFixture(userId);
   const contract = await createContractRow({ customerId: customer.id, createdBy: userId });
@@ -829,21 +833,46 @@ test('completeInvoice without invoiceNo records hasInvoiceNo false', async () =>
   const created = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '4000.00' });
   await reviewerService().approveInvoice(created.id, {});
 
-  const view = await service.completeInvoice(created.id, {});
+  const invoiceNo = 'INV-2026-000123';
+  await assert.rejects(
+    () => service.completeInvoice(created.id, { invoiceNo: ' ', attachments: [issuedInvoiceFixture] }),
+    /请输入发票号码/,
+  );
+  await assert.rejects(() => service.completeInvoice(created.id, { invoiceNo }), /请上传/);
+  await assert.rejects(
+    () => service.completeInvoice(created.id, { invoiceNo, attachments: [{ ...issuedInvoiceFixture, fileName: 'fake.png' }] }),
+    /文件格式不一致/,
+  );
+  await assert.rejects(
+    () => service.completeInvoice(created.id, { invoiceNo, attachments: [{ ...issuedInvoiceFixture, fileName: '../fake.pdf' }] }),
+    /文件名无效/,
+  );
+  assert.equal((await service.getInvoice(created.id)).status, 'APPROVED');
+  assert.equal(await prisma.invoiceFile.count({ where: { invoiceRequestId: created.id } }), 0);
+  assert.equal(await prisma.eventLog.count({ where: { objectId: created.id, eventType: 'invoice.completed' } }), 0);
+  assert.equal(await prisma.operationLog.count({ where: { targetId: created.id, action: 'INVOICE_COMPLETE' } }), 0);
+});
 
-  assert.equal(view.status, 'COMPLETED');
-  assert.equal(view.invoiceNo, null);
-  const operationLog = await prisma.operationLog.findFirstOrThrow({
-    where: { targetType: 'INVOICE_REQUEST', targetId: created.id, action: 'INVOICE_COMPLETE' },
+test('completion rolls back both the attachment and invoice state if the completion event fails', async () => {
+  const { userId, actor } = await createInvoiceActor();
+  const customer = await createCustomerFixture(userId);
+  const contract = await createContractRow({ customerId: customer.id, createdBy: userId });
+  const service = invoiceServiceFor(userId, actor);
+  const created = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '4000.00' });
+  const approved = await reviewerService().approveInvoice(created.id, {});
+  const failingService = new InvoiceService(prisma, actor, invoiceContext(userId), {
+    append: async () => { throw new Error('Simulated completion outbox failure'); },
   });
-  const auditValues = JSON.parse(operationLog.newValues ?? '{}') as Record<string, unknown>;
-  assert.deepEqual(auditValues, {
-    requestNo: created.requestNo,
-    contractId: contract.id,
-    fromStatus: 'APPROVED',
-    toStatus: 'COMPLETED',
-    hasInvoiceNo: false,
-  });
+
+  await assert.rejects(
+    () => failingService.completeInvoice(created.id, { invoiceNo: '1234567', attachments: [issuedInvoiceFixture] }),
+    /Simulated completion outbox failure/,
+  );
+  const stored = await service.getInvoice(created.id);
+  assert.equal(stored.status, 'APPROVED');
+  assert.equal(stored.version, approved.version);
+  assert.equal(stored.invoiceNo, null);
+  assert.equal(await prisma.invoiceFile.count({ where: { invoiceRequestId: created.id } }), 0);
 });
 
 test('completeInvoice replays an already-completed invoice without a new event or audit', async () => {
@@ -854,7 +883,7 @@ test('completeInvoice replays an already-completed invoice without a new event o
   const created = await service.createInvoice({ reviewerId, contractId: contract.id, amount: '4000.00' });
   await reviewerService().approveInvoice(created.id, {});
 
-  const first = await service.completeInvoice(created.id, { invoiceNo: 'INV-2026-000123' });
+  const first = await service.completeInvoice(created.id, { invoiceNo: 'INV-2026-000123', attachments: [issuedInvoiceFixture] });
   const replayed = await service.completeInvoice(created.id, { invoiceNo: 'INV-2026-999999' });
 
   assert.equal(replayed.status, 'COMPLETED');

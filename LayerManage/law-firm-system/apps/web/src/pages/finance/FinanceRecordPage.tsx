@@ -12,6 +12,8 @@ import {
   Space,
   Spin,
   Tag,
+  Upload,
+  type UploadFile,
   message,
 } from 'antd';
 import Modal from '@/components/DraggableModal';
@@ -28,6 +30,7 @@ import type { PermissionCode } from '@/features/authorization/types';
 import FinanceCreatePage from './FinanceCreatePage';
 import InvoiceReviewerField from './InvoiceReviewerField';
 import InvoiceReviewMaterials from './InvoiceReviewMaterials';
+import InvoiceFileLinks from './InvoiceFileLinks';
 
 export type FinanceKind = 'payment' | 'invoice' | 'refund' | 'cost';
 type RecordView = PaymentView | InvoiceView | RefundView | CostView;
@@ -55,7 +58,7 @@ const categories: Record<string, string> = {
   OFFICE: '办公成本',
   REIMBURSEMENT: '报销成本',
 };
-type ActionName = 'assignReviewer' | 'cancel' | 'confirm' | 'void' | 'approve' | 'reject' | 'complete' | 'execute' | 'edit' | 'delete';
+type ActionName = 'assignReviewer' | 'cancel' | 'confirm' | 'void' | 'approve' | 'reject' | 'complete' | 'addIssuedFiles' | 'execute' | 'edit' | 'delete';
 const actionNames: Record<ActionName, string> = {
   assignReviewer: '指定开票审核人',
   cancel: '取消待确认收款',
@@ -64,10 +67,27 @@ const actionNames: Record<ActionName, string> = {
   approve: '审批通过',
   reject: '驳回申请',
   complete: '完成开票',
+  addIssuedFiles: '补传发票附件',
   execute: '执行退款减免',
   edit: '编辑成本',
   delete: '删除成本',
 };
+
+const invoiceFileSizeLimit = 10 * 1024 * 1024;
+const invoiceFileCountLimit = 20;
+
+function encodeInvoiceAttachment(file: UploadFile) {
+  return new Promise<{ fileName: string; base64: string }>((resolve, reject) => {
+    if (!file.originFileObj) {
+      reject(new Error('无法读取发票附件，请重新选择文件。'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('无法读取发票附件，请重新选择文件。'));
+    reader.onload = () => resolve({ fileName: file.name, base64: String(reader.result).split(',')[1] });
+    reader.readAsDataURL(file.originFileObj);
+  });
+}
 
 export default function FinanceRecordPage({ kind }: { kind: FinanceKind }) {
   const { id } = useParams();
@@ -153,6 +173,7 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
       if (name === 'assignReviewer') return invoice.canAssignReviewer === true;
       if (name === 'approve' || name === 'reject') return invoice.canReview === true;
       if (name === 'complete') return invoice.canComplete === true;
+      if (name === 'addIssuedFiles') return invoice.canAddIssuedFiles === true;
     }
     return hasPermission(permission(name));
   };
@@ -176,7 +197,7 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
             ? kind === 'invoice' ? ['assignReviewer', 'approve', 'reject'] : ['approve', 'reject']
             : record.status === 'APPROVED'
               ? [kind === 'invoice' ? 'complete' : 'execute']
-              : []
+              : invoice?.status === 'COMPLETED' ? ['addIssuedFiles'] : []
         : [];
   const open = (name: ActionName) => {
     if (!record) return;
@@ -212,7 +233,10 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
         } else if (action.name === 'reject') {
           result = await invoiceApi.reject(id, { comment: values.comment.trim() });
         } else {
-          result = await invoiceApi.complete(id, { invoiceNo: values.invoiceNo?.trim() || undefined });
+          const attachments = await Promise.all((values.attachments as UploadFile[]).map(encodeInvoiceAttachment));
+          result = action.name === 'addIssuedFiles'
+            ? await invoiceApi.addIssuedFiles(id, { version: current.version, attachments })
+            : await invoiceApi.complete(id, { invoiceNo: values.invoiceNo.trim(), attachments });
         }
       } else if (kind === 'refund') {
         if (action.name === 'approve')
@@ -399,6 +423,18 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
                   ...('remark' in record
                     ? [{ key: 'remark', label: '备注', children: record.remark || '—' }]
                     : []),
+                  ...(invoice?.issuedFiles ? [{
+                    key: 'issuedFiles',
+                    label: '发票附件',
+                    span: 3,
+                    children: invoice.issuedFiles.length ? (
+                      <Space vertical size={4}>
+                        {invoice.issuedFiles.map(file => (
+                          <InvoiceFileLinks key={file.id} invoiceId={invoice.id} file={file} source="issued-files" />
+                        ))}
+                      </Space>
+                    ) : '未上传',
+                  }] : []),
                   ...('approvalComment' in record
                     ? [{ key: 'approval', label: '审批意见', children: record.approvalComment || '—' }]
                     : []),
@@ -483,8 +519,33 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
           )}
           {action?.name === 'assignReviewer' && <InvoiceReviewerField />}
           {action?.name === 'complete' && (
-            <Form.Item name="invoiceNo" label="发票号码">
+            <Form.Item name="invoiceNo" label="发票号码" rules={[{ required: true, whitespace: true, message: '请输入发票号码' }]}>
               <Input maxLength={100} />
+            </Form.Item>
+          )}
+          {(action?.name === 'complete' || action?.name === 'addIssuedFiles') && (
+            <Form.Item
+              name="attachments"
+              label="发票附件"
+              valuePropName="fileList"
+              getValueFromEvent={event => event.fileList}
+              extra="支持 PDF、PNG、JPG，最多 20 个文件，合计不超过 10 MB。"
+              rules={[
+                { required: true, type: 'array', message: '请上传发票附件' },
+                { validator: async (_, files: UploadFile[] = []) => {
+                  if (files.length > invoiceFileCountLimit) throw new Error('最多可上传 20 个发票附件');
+                  if (files.some(file => !/\.(pdf|png|jpe?g)$/i.test(file.name) || !file.size)) {
+                    throw new Error('请选择非空的 PDF、PNG 或 JPG 文件');
+                  }
+                  if (files.reduce((sum, file) => sum + (file.size ?? 0), 0) > invoiceFileSizeLimit) {
+                    throw new Error('发票附件合计不能超过 10 MB');
+                  }
+                } },
+              ]}
+            >
+              <Upload accept=".pdf,.png,.jpg,.jpeg" beforeUpload={() => false} multiple>
+                <Button>选择发票附件</Button>
+              </Upload>
             </Form.Item>
           )}
           {action?.name === 'edit' && (
