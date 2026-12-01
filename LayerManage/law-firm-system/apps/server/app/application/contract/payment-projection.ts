@@ -30,6 +30,10 @@ export interface PaymentView {
   account: string | null;
   paidAt: Date | null;
   status: PaymentStatus;
+  cancelledByName?: string | null;
+  cancelledBy?: string | null;
+  cancelledAt?: Date | null;
+  cancelReason?: string | null;
   confirmedBy: string | null;
   confirmedAt: Date | null;
   /** SPEC-011 Task 7：冲销三字段投影（voidedBy/voidedAt Date 保持、voidReason 文本直投）。 */
@@ -76,6 +80,9 @@ export function projectPayment(payment: Payment & { contract?: { case: { id: str
     account: payment.account,
     paidAt: payment.paidAt,
     status: payment.status as PaymentStatus,
+    cancelledBy: payment.cancelledBy,
+    cancelledAt: payment.cancelledAt,
+    cancelReason: payment.cancelReason,
     confirmedBy: payment.confirmedBy,
     confirmedAt: payment.confirmedAt,
     voidedBy: payment.voidedBy,

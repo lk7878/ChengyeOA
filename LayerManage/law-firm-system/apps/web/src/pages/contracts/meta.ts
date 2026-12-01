@@ -37,6 +37,7 @@ export const PAYMENT_STATUS_META: Record<PaymentStatus, { text: string; color: s
   REFUNDED: { text: '已退款', color: 'red' },
   // SPEC-011 Task 11：冲销（FIN-03）——VOIDED 词汇并入收款状态矩阵。
   VOIDED: { text: '已冲销', color: 'default' },
+  CANCELLED: { text: '已取消', color: 'default' },
 };
 
 export const PAYMENT_PLAN_STATUS_META: Record<PaymentPlanStatus, { text: string; color: string }> = {

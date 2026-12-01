@@ -6,12 +6,12 @@ import { creatorIdsInOrganizations } from '../authorization/creator-organization
 import { PermissionCode } from '../../domain/authorization/authorization-types';
 
 /** Financial handoffs obey finance action/data scopes, not case-detail permissions. */
-export async function caseFinanceScope(db: PrismaClient | Prisma.TransactionClient, actor: AuthorizationContext, permission: PermissionCode): Promise<Prisma.CaseFinanceTaskWhereInput> {
+export async function caseFinanceScope(db: PrismaClient | Prisma.TransactionClient, actor: AuthorizationContext, permission: PermissionCode, includeInactiveCase = false): Promise<Prisma.CaseFinanceTaskWhereInput> {
   const auth = new AuthorizationService(new DataScopeService(db));
   auth.requireAction(actor, permission);
   const resource = permission.startsWith('invoice.') ? 'invoice' : 'payment';
   const resolved = await auth.resolveScopeTargets(actor, resource, permission);
-  const active: Prisma.CaseFinanceTaskWhereInput = { case: { deletedAt: null, status: { in: ['ACCEPTED', 'PROCESSING', 'CLOSED', 'ARCHIVED'] } } };
+  const active: Prisma.CaseFinanceTaskWhereInput = { case: { deletedAt: null, ...(includeInactiveCase ? {} : { status: { in: ['ACCEPTED', 'PROCESSING', 'CLOSED', 'ARCHIVED'] } }) } };
   if (resolved.all) return active;
   const OR: Prisma.CaseFinanceTaskWhereInput[] = [];
   if (resolved.employeeIds.length) {

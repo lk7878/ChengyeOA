@@ -74,7 +74,7 @@ export const CONTRACT_SOURCE_TYPES = ['CUSTOMER', 'NEGOTIATION', 'ANALYSIS', 'CA
 export type ContractSourceType = (typeof CONTRACT_SOURCE_TYPES)[number];
 
 /** schema Payment.status 注释取值；Task 9 建 payment-policy 时可迁移。 */
-export const PAYMENT_STATUS = ['PENDING', 'CONFIRMED', 'REFUNDED', 'VOIDED'] as const;
+export const PAYMENT_STATUS = ['PENDING', 'CONFIRMED', 'REFUNDED', 'VOIDED', 'CANCELLED'] as const;
 export type PaymentStatus = (typeof PAYMENT_STATUS)[number];
 
 export interface NegotiationCreatedV1 {

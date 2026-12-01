@@ -1,3 +1,4 @@
+import { registrationLifecycleBlockers } from './registration-lifecycle-blockers';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { AuthorizationContext } from '../authorization/authorization-service';
 import { AuthorizationContextLoader } from '../authorization/authorization-context-loader';
@@ -10,19 +11,21 @@ import { assertExactKeys } from '../../domain/master-data/master-data-validation
 
 type DB = PrismaClient | Prisma.TransactionClient;
 
-async function recallBlock(db: DB, caseId: string) {
+export async function registrationRecallBlock(db: DB, caseId: string) {
   const row = await db.case.findUniqueOrThrow({ where: { id: caseId }, include: { contract: true } });
   if (row.deletedAt || !['ACCEPTED', 'PROCESSING'].includes(row.status)) return '仅可撤销已受理或办理中的案件登记审批。';
   if (row.contract && !['PENDING_SIGN', 'SIGNED', 'EFFECTIVE'].includes(row.contract.status)) return '关联合同已作废或终止，请先核对合同处理记录。';
   const links: Prisma.PaymentWhereInput[] = [{ caseId }, { financeTask: { caseId } }, ...(row.contractId ? [{ contractId: row.contractId }] : [])];
-  if (row.contract?.receivedAmount.gt(0) || await db.payment.count({ where: { AND: [{ OR: links }, { OR: [{ confirmedAt: { not: null } }, { status: { in: ['CONFIRMED', 'REFUNDED'] } }, { invoiceStatus: 'ISSUED' }] }] } }))
+  if (row.contract?.receivedAmount.gt(0) || await db.payment.count({ where: { AND: [{ OR: links }, { OR: [{ confirmedAt: { not: null } }, { status: { in: ['CONFIRMED', 'REFUNDED', 'VOIDED'] } }, { invoiceStatus: 'ISSUED' }] }] } }))
     return '已有确认到账、冲销或开票历史，不能直接撤销登记审批；请先由财务核对后续处理。';
-  if (row.contractId && await db.invoiceRequest.count({ where: { contractId: row.contractId, status: { in: ['APPROVED', 'COMPLETED'] } } }))
+  if (row.contractId && await db.invoiceRequest.count({ where: { contractId: row.contractId, OR: [{ status: { in: ['APPROVED', 'COMPLETED'] } }, { completedAt: { not: null } }] } }))
     return '已有批准或完成的开票申请，不能直接撤销登记审批。';
-  if (row.contractId && await db.refundRequest.count({ where: { contractId: row.contractId, status: { notIn: ['REJECTED', 'CANCELLED'] } } }))
+  if (row.contractId && await db.refundRequest.count({ where: { contractId: row.contractId, OR: [{ status: { notIn: ['REJECTED', 'CANCELLED'] } }, { executedAt: { not: null } }, { paidAt: { not: null } }, { actualAmount: { gt: 0 } }] } }))
     return '已有退费业务，不能直接撤销登记审批。';
-  if (await db.caseSettlement.count({ where: { caseId } }) || await db.costEntry.count({ where: { caseId, deletedAt: null } }) || await db.collabLifecycleLink.count({ where: { caseId } }))
-    return '已有案件结算、费用或售后业务，请先处理关联业务后再撤销审批。';
+  if (await db.caseSettlement.count({ where: { caseId } }) || await db.costEntry.count({ where: { caseId, deletedAt: null } }))
+    return '已有案件结算或费用，请先处理关联业务后再撤销审批。';
+  const references = await registrationLifecycleBlockers(db, caseId);
+  if (references.length) return references.map(r => `「${r.tableName}」：${r.reason}（记录 ${r.recordId}）`).join('；');
   return null;
 }
 
@@ -40,7 +43,7 @@ export async function registrationRecallInfo(db: PrismaClient, actor: Authorizat
     throw error;
   }
   return { tableId: request.tableId, caseId: request.caseId, registrationId: request.id, version: request.workflow.version,
-    blockedReason: await recallBlock(db, request.caseId) };
+    blockedReason: await registrationRecallBlock(db, request.caseId), relatedRecords: await registrationLifecycleBlockers(db, request.caseId) };
 }
 
 export class RegistrationRecallService {
@@ -68,7 +71,7 @@ export class RegistrationRecallService {
       check(latest?.id === request.id, '案件已有新的登记申请，请刷新后核对', 409);
       if (request.status === 'REVOKED' && request.workflow.status === 'REVOKED') return { saved: true };
       check(request.status === 'APPROVED' && request.workflow.status === 'APPROVED' && request.workflow.version === input.version, '审批状态已变化，请刷新后操作', 409);
-      const blocked = await recallBlock(tx, caseId);
+      const blocked = await registrationRecallBlock(tx, caseId);
       check(!blocked, blocked || '', 409);
       const seal = await tx.caseSealRequest.findUnique({ where: { caseId } });
       if (seal) {

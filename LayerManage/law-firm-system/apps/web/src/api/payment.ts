@@ -6,7 +6,7 @@ import request from './request';
 import type { ApiResponse } from '@/types';
 import type { PagedResult } from './types';
 
-export const PAYMENT_STATUSES = ['PENDING', 'CONFIRMED', 'REFUNDED', 'VOIDED'] as const;
+export const PAYMENT_STATUSES = ['PENDING', 'CONFIRMED', 'REFUNDED', 'VOIDED', 'CANCELLED'] as const;
 export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 
 /** PaymentPlan.status 存储词汇；OVERDUE 仅为查询推导位，永不落库。
@@ -29,6 +29,10 @@ export interface PaymentView {
   account: string | null;
   paidAt: string | null;
   status: PaymentStatus;
+  cancelledByName?: string | null;
+  cancelledBy?: string | null;
+  cancelledAt?: string | null;
+  cancelReason?: string | null;
   confirmedBy: string | null;
   confirmedAt: string | null;
   /** SPEC-011 Task 7：冲销三字段（voidReason 自由文本落行不落审计）。 */
@@ -98,6 +102,7 @@ export interface ListPaymentsQuery {
 }
 
 export const paymentApi = {
+  cancel: (id: string, data: { reason: string; version: number }) => request.post<ApiResponse<PaymentView>>(`/v1/payments/${id}/cancel`, data),
   /** POST /api/v1/payments（payment.create）：收款登记（仅 SIGNED/EFFECTIVE 合同），PENDING。 */
   create: (data: CreatePaymentInput) =>
     request.post<ApiResponse<PaymentView>>('/v1/payments', data),

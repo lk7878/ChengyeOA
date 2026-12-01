@@ -946,3 +946,29 @@ test('concurrent source saves produce one todo and reject stale versions; no ref
   await assert.rejects(writer.saveRecord(r.table.id, todo.recordId, { schemaVersion: 1, version: todo.record.version, values: vals(r, { amount: '10' }) }, key()), /COLLAB_FORBIDDEN/);
   assert.equal(await db.refundRequest.count(), 0);
 });
+
+
+test('cancel unfinished refund todo keeps history and never creates a financial refund', async () => {
+  const { a, r, row, vals, create } = await setup();
+  const after = await create(a, { upstreamId: row.id, status: 'REFUND_REQUIRED', content: '合成退款诉求' });
+  const todo = await db.collabLifecycleLink.findFirstOrThrow({where:{parentRecordId:after.id},include:{record:true}});
+  const cancelled = await svc.saveRecord(r.table.id,todo.recordId,{schemaVersion:1,version:todo.record.version,values:vals(r,{status:'CANCELLED'})},key());
+  assert.equal((await db.collabLifecycleLink.findUniqueOrThrow({where:{recordId:todo.recordId}})).status,'CANCELLED');
+  assert.equal(await db.refundRequest.count(),0);
+  await svc.saveRecord(r.table.id,todo.recordId,{schemaVersion:1,version:cancelled.version,values:vals(r,{content:'保留取消说明'})},key());
+  assert.equal(await db.refundRequest.count(),0);
+  assert.ok(await db.collabRecord.findUnique({where:{id:todo.recordId}}));
+});
+
+test('cancel a populated unapproved refund preserves the request and original amount', async () => {
+  const { a, r, row, vals, create } = await setup();
+  const after=await create(a,{upstreamId:row.id,status:'REFUND_REQUIRED',content:'合成诉求'});
+  const refund=await create(r,{upstreamId:after.id,amount:'123.45',content:'合成退费申请'});
+  const original=await db.refundRequest.findUniqueOrThrow({where:{sourceRecordId:refund.id}});
+  await svc.saveRecord(r.table.id,refund.id,{schemaVersion:1,version:refund.version,values:vals(r,{status:'CANCELLED'})},key());
+  const current=await db.refundRequest.findUniqueOrThrow({where:{sourceRecordId:refund.id}});
+  assert.equal(current.id,original.id);assert.equal(current.amount.toFixed(2),'123.45');assert.equal(current.status,'REJECTED');assert.equal(current.approvalComment,'SOURCE_CANCELLED');assert.equal(current.executedAt,null);
+  const refundStatus=r.fields.find(f=>f.options.lifecycleKey==='refundStatus')!.id;
+  assert.equal((await svc.record(r.table.id,refund.id)).record.values[refundStatus],'已取消');
+  assert.equal(await db.operationLog.count({where:{targetId:current.id,action:'REFUND_APPLICATION_WITHDRAWN'}}),1);
+});

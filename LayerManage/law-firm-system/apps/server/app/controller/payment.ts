@@ -4,6 +4,7 @@
 // （FTN-001 §3.6：收款记录不得业务删除）；退款归 SPEC-011，原型 /refund 路径 404 锁死。
 
 import { Controller } from 'egg';
+import { PaymentCancellationService } from '../application/finance/payment-cancellation-service';
 
 import { receivableService } from '../application/contract/contract-factory';
 import {
@@ -59,6 +60,10 @@ export default class PaymentController extends Controller {
       this.ctx.params.id,
       body as unknown as VoidPaymentInput,
     ));
+  }
+
+  async cancel() {
+    this.respond(await new PaymentCancellationService(this.ctx.prisma, this.ctx.state.authorization).cancel(this.ctx.params.id, this.ctx.request.body));
   }
 
   private respond(data: unknown): void {

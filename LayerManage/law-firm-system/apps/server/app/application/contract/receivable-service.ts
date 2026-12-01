@@ -677,7 +677,8 @@ export class ReceivableService {
     if (!payment) {
       throw new ContractError(CONTRACT_ERROR_CODES.PAYMENT_NOT_FOUND, 404, 'payment not found');
     }
-    return projectPayment(payment);
+    const canceller = payment.cancelledBy ? await this.prisma.user.findUnique({ where: { id: payment.cancelledBy }, select: { username: true, employee: { select: { name: true } } } }) : null;
+    return { ...projectPayment(payment), cancelledByName: canceller ? canceller.employee?.name || canceller.username : null };
   }
 
   /** 应收计划列表：payment.read + 先合同可见性（不可见/不存在 CONTRACT_NOT_FOUND 404）再 period 升序。 */

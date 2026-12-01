@@ -72,7 +72,7 @@ export function displayValue(field: Field, value: unknown, directory: Directory)
       status: {
         PENDING: '待处理',
         CONFIRMED: '已确认',
-        VOIDED: '已冲销',
+        VOIDED: '已冲销', CANCELLED: '已取消',
         REFUNDED: '已退款',
         APPROVED: '已批准',
         REJECTED: '已驳回',

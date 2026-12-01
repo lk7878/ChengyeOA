@@ -1059,7 +1059,10 @@ model Payment {
   method        String?
   account       String?
   paidAt        DateTime?
-  status        String    @default("PENDING") // PENDING|CONFIRMED|REFUNDED|VOIDED
+  status        String    @default("PENDING") // PENDING|CONFIRMED|REFUNDED|VOIDED|CANCELLED
+  cancelledBy   String?
+  cancelledAt   DateTime?
+  cancelReason  String?
   confirmedBy   String?
   confirmedAt   DateTime?
   voidedBy      String?

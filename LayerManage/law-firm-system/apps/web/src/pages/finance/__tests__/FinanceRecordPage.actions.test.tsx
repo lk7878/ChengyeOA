@@ -6,6 +6,7 @@ import { useAuthStore } from '@/stores/authStore';
 import type { PermissionCode } from '@/features/authorization/types';
 const mocks = vi.hoisted(() => ({
   detail: vi.fn(),
+  cancel: vi.fn(),
   confirm: vi.fn(),
   void: vi.fn(),
   approve: vi.fn(),
@@ -15,7 +16,7 @@ const mocks = vi.hoisted(() => ({
   remove: vi.fn(),
 }));
 vi.mock('@/api/payment', () => ({
-  paymentApi: { detail: mocks.detail, confirm: mocks.confirm, void: mocks.void },
+  paymentApi: { cancel: mocks.cancel, detail: mocks.detail, confirm: mocks.confirm, void: mocks.void },
 }));
 vi.mock('@/api/invoice', () => ({
   invoiceApi: {
@@ -147,4 +148,19 @@ test('receipt confirmation stays explicit and explains a zero contract amount wi
   expect(screen.getByText('待确认到账')).toBeInTheDocument();
   expect(mocks.confirm).toHaveBeenCalledTimes(1);
   expect(mocks.confirm.mock.calls[0][0]).toBe('original-id');
+});
+
+test('pending receipt cancellation requires reason and preserves the original id and displayed version', async () => {
+  permissions(['payment.read','payment.confirm']);
+  mocks.cancel.mockResolvedValue({data:{...record,status:'CANCELLED',version:8,cancelledAt:'2026-12-01T00:00:00Z',cancelledBy:'u',cancelReason:'重复'}});
+  open('payment');
+  fireEvent.click(await screen.findByRole('button',{name:'取消待确认收款'}));
+  const dialog=await screen.findByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button',{name:'确认办理'}));
+  await screen.findByText(/请输入|Please enter|is required/);expect(mocks.cancel).not.toHaveBeenCalled();
+  fireEvent.change(within(dialog).getByLabelText('取消原因'),{target:{value:'  重复  '}});
+  fireEvent.click(within(dialog).getByRole('button',{name:'确认办理'}));
+  await waitFor(()=>expect(mocks.cancel).toHaveBeenCalledWith('original-id',{reason:'重复',version:7}));
+  expect(mocks.confirm).not.toHaveBeenCalled();expect(mocks.void).not.toHaveBeenCalled();
+  expect(await screen.findByText('已取消')).toBeInTheDocument();
 });

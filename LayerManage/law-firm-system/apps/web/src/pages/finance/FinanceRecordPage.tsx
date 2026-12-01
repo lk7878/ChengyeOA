@@ -38,7 +38,7 @@ const meta = {
 const statusNames: Record<string, string> = {
   PENDING: '待处理',
   CONFIRMED: '已确认',
-  VOIDED: '已冲销',
+  VOIDED: '已冲销', CANCELLED: '已取消',
   REFUNDED: '已退款',
   APPROVED: '已批准',
   REJECTED: '已驳回',
@@ -53,8 +53,9 @@ const categories: Record<string, string> = {
   OFFICE: '办公成本',
   REIMBURSEMENT: '报销成本',
 };
-type ActionName = 'confirm' | 'void' | 'approve' | 'reject' | 'complete' | 'execute' | 'edit' | 'delete';
+type ActionName = 'cancel' | 'confirm' | 'void' | 'approve' | 'reject' | 'complete' | 'execute' | 'edit' | 'delete';
 const actionNames: Record<ActionName, string> = {
+  cancel: '取消待确认收款',
   confirm: '确认收款',
   void: '冲销收款',
   approve: '审批通过',
@@ -141,7 +142,7 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
     };
   }, [refresh, removed]);
   const permission = (name: ActionName) =>
-    (kind + '.' + (name === 'reject' ? 'approve' : name === 'edit' ? 'update' : name)) as PermissionCode;
+    (kind + '.' + (name === 'cancel' ? 'confirm' : name === 'reject' ? 'approve' : name === 'edit' ? 'update' : name)) as PermissionCode;
   const available: ActionName[] = !record
     ? []
     : kind === 'cost'
@@ -149,7 +150,7 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
       : record && 'status' in record
         ? kind === 'payment'
           ? record.status === 'PENDING'
-            ? ['confirm']
+            ? ['confirm', 'cancel']
             : record.status === 'CONFIRMED'
               ? ['void']
               : []
@@ -184,7 +185,7 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
         result =
           action.name === 'confirm'
             ? await paymentApi.confirm(id)
-            : await paymentApi.void(id, { reason: values.reason.trim() });
+            : action.name === 'cancel' ? await paymentApi.cancel(id, { reason: values.reason.trim(), version: current.version }) : await paymentApi.void(id, { reason: values.reason.trim() });
       } else if (kind === 'invoice') {
         result =
           action.name === 'approve'
@@ -254,7 +255,7 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
                 .map((name) => (
                   <Button
                     key={name}
-                    danger={['void', 'delete', 'reject'].includes(name)}
+                    danger={['cancel', 'void', 'delete', 'reject'].includes(name)}
                     onClick={() => open(name)}
                   >
                     {actionNames[name]}
@@ -373,6 +374,11 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
                   ...('approvalComment' in record
                     ? [{ key: 'approval', label: '审批意见', children: record.approvalComment || '—' }]
                     : []),
+                  ...('cancelledAt' in record && record.cancelledAt ? [
+                    { key: 'cancelledAt', label: '取消时间', children: formatBusinessDate(record.cancelledAt) },
+                    { key: 'cancelledBy', label: '取消人', children: record.cancelledByName || '已记录（刷新查看）' },
+                    { key: 'cancelReason', label: '取消原因', children: record.cancelReason },
+                  ] : []),
                   ...('voidReason' in record
                     ? [{ key: 'voidReason', label: '冲销原因', children: record.voidReason || '—' }]
                     : []),
@@ -431,8 +437,9 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
           <p>{kind === 'payment' && action.name === 'confirm' ? '请本人核对银行实际到账后再确认。登记收款不代表已经到账；确认后记录确认人和时间，并更新已收金额。' : '请核对金额和关联单据后确认，操作会更新正式业务记录。'}</p>
         )}
         <Form form={form} layout="vertical" disabled={busy}>
-          {action?.name === 'void' && (
-            <Form.Item name="reason" label="冲销原因" rules={[{ required: true, whitespace: true }]}>
+          {action?.name === 'cancel' && <p>取消后保留原单据和金额，不计入待确认或已收金额；此操作不发生退款。</p>}
+          {action && ['void', 'cancel'].includes(action.name) && (
+            <Form.Item name="reason" label={action?.name === 'cancel' ? '取消原因' : '冲销原因'} rules={[{ required: true, whitespace: true }]}>
               <Input.TextArea maxLength={500} />
             </Form.Item>
           )}

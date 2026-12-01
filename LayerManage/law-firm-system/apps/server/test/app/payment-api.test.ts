@@ -683,3 +683,22 @@ test('does not expose prototype payment routes removed by the rebuild (404 locks
     .send({})
     .expect(404);
 });
+
+test('cancels a pending receipt through scoped confirmation authority without confirming or reversing money', async () => {
+  const session = await createContractSession({ permissions: FULL_PAYMENT_PERMISSIONS });
+  const customer = await createCustomerFixture(session.userId);
+  const contractId = await createEffectiveContract(session.token, customer.id, { amount: '12000' });
+  const created = await app.httpRequest().post('/api/v1/payments').set(bearer(session.token)).send({contractId,amount:'100',paidAt:'2026-12-01T00:00:00Z'}).expect(200);
+  const row=created.body.data, url=`/api/v1/payments/${row.id}/cancel`, input={version:row.version,reason:'重复登记'};
+  await app.httpRequest().post(url).send(input).expect(401);
+  const reader=await createContractSession({permissions:['payment.read']});
+  await app.httpRequest().post(url).set(bearer(reader.token)).send(input).expect(403);
+  await app.httpRequest().post(url).set(bearer(session.token)).send({...input,amount:'1'}).expect(400);
+  const cancelled=await app.httpRequest().post(url).set(bearer(session.token)).send(input).expect(200);
+  assert.equal(cancelled.body.data.status,'CANCELLED');assert.equal(cancelled.body.data.amount,'100.00');assert.equal(cancelled.body.data.cancelledBy,session.userId);assert.ok(cancelled.body.data.cancelledAt);
+  await app.httpRequest().post(url).set(bearer(session.token)).send(input).expect(200);
+  await app.httpRequest().post(`/api/v1/payments/${row.id}/confirm`).set(bearer(session.token)).send({}).expect(409);
+  const list=await app.httpRequest().get('/api/v1/payments?status=CANCELLED').set(bearer(session.token)).expect(200);assert.equal(list.body.data.list[0].id,row.id);
+  assert.equal((await prisma.contract.findUniqueOrThrow({where:{id:contractId}})).receivedAmount.toString(),'0');
+  assert.equal(await prisma.operationLog.count({where:{targetId:row.id,action:'PAYMENT_CANCEL'}}),1);
+});

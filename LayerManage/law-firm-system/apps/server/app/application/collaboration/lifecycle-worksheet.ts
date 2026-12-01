@@ -284,7 +284,7 @@ export class LifecycleWorksheet {
       expressions.refundPaidAt=Prisma.sql`(SELECT f."paidAt"::text FROM refund_request f WHERE f."sourceRecordId"=r.id AND f.status='EXECUTED')`;
       expressions.refundReceiptLookup=Prisma.sql`(SELECT f."voucherFiles" FROM refund_request f WHERE f."sourceRecordId"=r.id AND f.status='EXECUTED')`;
       expressions.refundRequestNo=Prisma.sql`(SELECT f."requestNo" FROM refund_request f WHERE f."sourceRecordId"=r.id)`;
-      expressions.refundStatus=Prisma.sql`CASE WHEN x.status='AUTO_PENDING' THEN '待补充退款信息' ELSE (SELECT CASE f.status WHEN 'EXECUTED' THEN '已退款' WHEN 'REJECTED' THEN '已驳回' WHEN 'APPROVED' THEN '待退款（已审批）' ELSE '待退款（待审批）' END FROM refund_request f WHERE f."sourceRecordId"=r.id) END`;
+      expressions.refundStatus=Prisma.sql`CASE WHEN x.status='CANCELLED' THEN '已取消' WHEN x.status='AUTO_WITHDRAWN' THEN '已撤回' WHEN x.status='AUTO_PENDING' THEN '待补充退款信息' ELSE (SELECT CASE f.status WHEN 'EXECUTED' THEN '已退款' WHEN 'REJECTED' THEN '已驳回' WHEN 'APPROVED' THEN '待退款（已审批）' ELSE '待退款（待审批）' END FROM refund_request f WHERE f."sourceRecordId"=r.id) END`;
     }
     const visibleKeys = fields.map(lifecycleKey);
     const label = Prisma.sql`concat_ws(' · ', ${visibleKeys.includes('contractNo') || visibleKeys.includes('upstreamId') ? expressions.contractNo : Prisma.sql`NULL`}, ${visibleKeys.includes('caseNo') ? expressions.caseNo : Prisma.sql`NULL`}, ${visibleKeys.includes('caseTitle') ? expressions.caseTitle : Prisma.sql`NULL`})`;
@@ -394,11 +394,16 @@ export class LifecycleWorksheet {
       if (parent.status !== 'REFUND_REQUIRED') fail('LIFECYCLE_REFUND_STATE', 409);
       caseId = parent.caseId;
     }
+    // Match registration recall's contract -> case order before changing linked business state.
+    const lockCase = await tx.case.findUnique({ where: { id: caseId }, select: { contractId: true } });
+    if (lockCase?.contractId) await tx.$queryRaw`SELECT id FROM contract WHERE id=${lockCase.contractId} FOR UPDATE`;
     await tx.$queryRaw`SELECT id FROM "case" WHERE id = ${caseId} FOR UPDATE`;
-    const rows = await tx.$queryRaw<Array<{ id: string; contractId: string | null }>>(
-      Prisma.sql`SELECT b.id, b."contractId" FROM "case" b WHERE b.id = ${caseId} AND ${await domain.scope('CASES', access)} AND ${await domain.scope('CASES', access, deleting && table.lifecycleKind === 'AFTER_SALES' ? 'delete' : 'update')}`,
+    const rows = await tx.$queryRaw<Array<{ id: string; contractId: string | null; status: string }>>(
+      Prisma.sql`SELECT b.id, b."contractId", b.status FROM "case" b WHERE b.id = ${caseId} AND ${await domain.scope('CASES', access)} AND ${await domain.scope('CASES', access, deleting && table.lifecycleKind === 'AFTER_SALES' ? 'delete' : 'update')}`,
     );
     if (!rows.length) fail('LIFECYCLE_CASE_UNAVAILABLE', 404);
+    if (rows[0].contractId !== lockCase?.contractId) fail('LIFECYCLE_CASE_UNAVAILABLE', 409);
+    if (rows[0].status === 'PENDING' && !['RESOLVED', 'CANCELLED'].includes(String(get('status'))) && await tx.caseRegistration.count({ where: { caseId, status: 'REVOKED' } })) fail('LIFECYCLE_REFUND_STATE', 409);
     if (previous) {
       const old = await tx.collabLifecycleLink.findUnique({ where: { recordId: previous.id } });
       if (
@@ -414,7 +419,7 @@ export class LifecycleWorksheet {
     let pending = false;
     if (table.lifecycleKind === 'CASE_REFUNDS') {
       const link = previous ? await tx.collabLifecycleLink.findUnique({ where: { recordId: previous.id } }) : null;
-      pending = link?.status === 'AUTO_PENDING' && (get('amount') === undefined || get('amount') === null || get('amount') === '');
+      pending = (link?.status === 'AUTO_PENDING' || get('status') === 'CANCELLED') && (get('amount') === undefined || get('amount') === null || get('amount') === '');
       if (previous) {
         const financial = await tx.refundRequest.findUnique({where:{sourceRecordId:previous.id}});
         if (financial && (!['PENDING','REJECTED'].includes(financial.status) || financial.contractId !== rows[0].contractId)) fail('LIFECYCLE_FINANCE_LOCKED',409);
@@ -446,13 +451,13 @@ export class LifecycleWorksheet {
       caseId,
       parentRecordId,
       kind: table.lifecycleKind!,
-      status: pending ? 'AUTO_PENDING' : text(get('status')),
+      status: get('status') === 'CANCELLED' ? 'CANCELLED' : pending ? 'AUTO_PENDING' : text(get('status')),
     };
   }
   /** System-created todos are intentionally incomplete, never a zero-value financial request. */
   async pendingFields(tx: Tx, recordId: string | undefined, fields: CollabField[]) {
     const link = recordId ? await tx.collabLifecycleLink.findUnique({ where: { recordId } }) : null;
-    return link?.kind === 'CASE_REFUNDS' && link.status === 'AUTO_PENDING'
+    return link?.kind === 'CASE_REFUNDS' && ['AUTO_PENDING', 'CANCELLED'].includes(link.status)
       ? fields.map(f => lifecycleKey(f) === 'amount' ? { ...f, required: false } : f)
       : fields;
   }
@@ -528,6 +533,15 @@ export class LifecycleWorksheet {
     if (table.lifecycleKind !== 'CASE_REFUNDS') return;
     const link = await tx.collabLifecycleLink.findUnique({ where: { recordId: record.id } });
     if (link?.status === 'AUTO_PENDING') return;
+    if (link?.status === 'CANCELLED') {
+      const existing = await tx.refundRequest.findUnique({ where: { sourceRecordId: record.id } });
+      if (existing) {
+        if (!['PENDING', 'REJECTED'].includes(existing.status) || existing.executedAt || existing.paidAt) fail('LIFECYCLE_FINANCE_LOCKED', 409);
+        await tx.refundRequest.update({ where: { id: existing.id }, data: { status: 'REJECTED', approvalComment: 'SOURCE_CANCELLED', updatedBy: this.actor.userId, version: { increment: 1 } } });
+        await tx.operationLog.create({ data: { userId: this.actor.userId, action: 'REFUND_APPLICATION_WITHDRAWN', targetType: 'REFUND_REQUEST', targetId: existing.id, newValues: JSON.stringify({ sourceRecordId: record.id, status: 'REJECTED' }) } });
+      }
+      return;
+    }
     const values=object(record.values);
     const get=(key:string)=>values[fields.find(f=>lifecycleKey(f)===key)?.id??''];
     const linkedCase=await tx.case.findUniqueOrThrow({where:{id:caseId}});

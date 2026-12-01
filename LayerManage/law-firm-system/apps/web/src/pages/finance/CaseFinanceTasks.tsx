@@ -9,14 +9,14 @@ import { useAuthStore } from '@/stores/authStore';
 type Task = { id: string; caseNo: string; customerName: string; amount: string; contractNo: string | null; createdAt: string };
 type Receipt = { id: string; paymentNo: string; amount: string; payerName: string; status: string; version: number; invoiceStatus: string; invoiceNo: string | null; invoiceFiles: { id: string; name: string }[] };
 type Detail = { id: string; caseNo: string; amount: string; contractId: string | null; contractNo: string | null; contractStatus: string | null; snapshot: Record<string, string>; receipts: Receipt[] };
-const status: Record<string, string> = { PENDING: '待核实到账', CONFIRMED: '已确认到账', VOIDED: '已冲销', REFUNDED: '已退款' };
+const status: Record<string, string> = { PENDING: '待核实到账', CONFIRMED: '已确认到账', VOIDED: '已冲销', CANCELLED: '已取消', REFUNDED: '已退款' };
 export default function CaseFinanceTasks() {
   const [params] = useSearchParams();
   const [page, setPage] = useState(1), [search, setSearch] = useState(params.get('caseNo') || '');
   const [rows, setRows] = useState<Task[]>([]), [total, setTotal] = useState(0);
   const [detail, setDetail] = useState<Detail>(), [selected, setSelected] = useState<string | undefined>(params.get('task') || undefined);
   const [error, setError] = useState(''), [detailError, setDetailError] = useState(''), [busy, setBusy] = useState(false), [revision, refresh] = useState(0);
-  const [operation, setOperation] = useState<{ kind: 'payment' | 'invoice' | 'confirm'; receipt?: Receipt; key: string }>();
+  const [operation, setOperation] = useState<{ kind: 'payment' | 'invoice' | 'confirm' | 'cancel'; receipt?: Receipt; key: string }>();
   const [actionError, setActionError] = useState(''), [files, setFiles] = useState<File[]>([]);
   const [form] = Form.useForm();
   const can = useAuthStore(s => s.hasPermission);
@@ -38,7 +38,7 @@ export default function CaseFinanceTasks() {
     window.addEventListener('focus', reload);
     return () => { window.clearInterval(timer); window.removeEventListener('focus', reload); };
   }, [busy]);
-  function start(kind: 'payment' | 'invoice' | 'confirm', receipt?: Receipt) {
+  function start(kind: 'payment' | 'invoice' | 'confirm' | 'cancel', receipt?: Receipt) {
     form.resetFields(); form.setFieldsValue({ payerName: detail?.snapshot.payerName, paidAt: new Date().toISOString().slice(0, 10) });
     setFiles([]); setActionError(''); setOperation({ kind, receipt, key: crypto.randomUUID() });
   }
@@ -47,6 +47,7 @@ export default function CaseFinanceTasks() {
     try {
       const values = await form.validateFields(); setBusy(true); setActionError('');
       if (operation.kind === 'payment') await post(`/case-finance/${detail.id}/payments`, { ...values, amount: String(values.amount), idempotencyKey: operation.key });
+      else if (operation.kind === 'cancel') await post(`/payments/${operation.receipt!.id}/cancel`, { reason: values.reason.trim(), version: operation.receipt!.version });
       else if (operation.kind === 'confirm') await post(`/payments/${operation.receipt!.id}/confirm`, {});
       else {
         if (!files.length) { setActionError('请上传发票文件'); return; }
@@ -94,12 +95,12 @@ export default function CaseFinanceTasks() {
           <Table rowKey="id" dataSource={detail.receipts} scroll={{ x: 720 }} pagination={{ pageSize: 5 }} columns={[
             { title: '收款编号', dataIndex: 'paymentNo' }, { title: '金额（元）', dataIndex: 'amount' }, { title: '付款人', dataIndex: 'payerName' }, { title: '状态', render: (_, r) => <Tag>{status[r.status] || r.status}</Tag> },
             { title: '发票', render: (_, r) => <>{r.invoiceNo || '未登记'}{r.invoiceFiles.map(f => <Button key={f.id} type="link" onClick={() => void download(r, f)}>{f.name}</Button>)}</> },
-            { title: '操作', render: (_, r) => <Space wrap>{r.status === 'PENDING' && can('payment.confirm') && <Button onClick={() => start('confirm', r)}>确认到账</Button>}{r.status === 'CONFIRMED' && r.invoiceStatus === 'NOT_ISSUED' && can('invoice.complete') && <Button onClick={() => start('invoice', r)}>登记发票并上传</Button>}</Space> },
+            { title: '操作', render: (_, r) => <Space wrap>{r.status === 'PENDING' && can('payment.confirm') && <Button onClick={() => start('confirm', r)}>确认到账</Button>}{r.status === 'PENDING' && can('payment.confirm') && <Button danger onClick={() => start('cancel', r)}>取消待确认收款</Button>}<Link to={`/payments/${r.id}`}>收款详情</Link>{r.status === 'CONFIRMED' && r.invoiceStatus === 'NOT_ISSUED' && can('invoice.complete') && <Button onClick={() => start('invoice', r)}>登记发票并上传</Button>}</Space> },
           ]} />
         </>}
       </>}
     </Modal>
-    <Modal title={operation?.kind === 'payment' ? '登记案件收款' : operation?.kind === 'invoice' ? '登记已开具发票' : '确认到账'} open={!!operation} onCancel={() => !busy && setOperation(undefined)} onOk={() => void save()} confirmLoading={busy}>
+    <Modal title={operation?.kind === 'payment' ? '登记案件收款' : operation?.kind === 'invoice' ? '登记已开具发票' : operation?.kind === 'cancel' ? '取消待确认收款' : '确认到账'} open={!!operation} onCancel={() => !busy && setOperation(undefined)} onOk={() => void save()} confirmLoading={busy}>
       {actionError && <Alert type="error" title={actionError} />}
       <Form form={form} layout="vertical">
         {operation?.kind === 'payment' && <>
@@ -108,6 +109,7 @@ export default function CaseFinanceTasks() {
           <Form.Item name="paidAt" label="到账日期" rules={[{ required: true }]}><Input type="date" /></Form.Item>
           <Form.Item name="method" label="收款方式"><Input maxLength={100} /></Form.Item><Form.Item name="account" label="收款账户"><Input maxLength={100} /></Form.Item><Form.Item name="remark" label="备注"><Input.TextArea maxLength={500} /></Form.Item>
         </>}
+        {operation?.kind === 'cancel' && <><p>保留单据和原金额，不发生退款。</p><Form.Item name="reason" label="取消原因" rules={[{ required: true, whitespace: true }]}><Input.TextArea maxLength={500} /></Form.Item></>}
         {operation?.kind === 'confirm' && <p>确认已核实 {operation.receipt?.amount} 元到账？</p>}
         {operation?.kind === 'invoice' && <><Form.Item name="invoiceNo" label="发票号码" rules={[{ required: true }]}><Input maxLength={100} /></Form.Item><Upload multiple accept=".pdf,.png,.jpg,.jpeg" beforeUpload={file => { setFiles(old => [...old, file]); return false; }} fileList={files.map((f, i) => ({ uid: String(i), name: f.name }))} onRemove={file => setFiles(old => old.filter((_, i) => String(i) !== file.uid))}><Button>上传发票（合计不超过 10 MB）</Button></Upload></>}
       </Form>

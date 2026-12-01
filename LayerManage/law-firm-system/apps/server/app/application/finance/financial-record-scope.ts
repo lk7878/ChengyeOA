@@ -23,6 +23,7 @@ export async function buildFinancialRecordScopeWhere(
   actor: AuthorizationContext,
   permission: PermissionCode,
   resource: 'payment' | 'invoice' | 'refund',
+  includeInactiveCase = false,
 ): Promise<FinancialRecordScope> {
   authorization.requireAction(actor, permission);
   const resolved = await authorization.resolveScopeTargets(actor, resource, permission);
@@ -51,7 +52,7 @@ export async function buildFinancialRecordScopeWhere(
     if (creators.length) clauses.push({ contract: { branchId: null, createdBy: { in: creators } } });
   }
   if (resource === 'payment') {
-    clauses.push({ contractId: null, financeTask: await caseFinanceScope(db, actor, permission) });
+    clauses.push({ contractId: null, financeTask: await caseFinanceScope(db, actor, permission, includeInactiveCase || permission === 'payment.read') });
   }
   return clauses.length ? { OR: clauses } : { id: { in: [] } };
 }
