@@ -66,6 +66,11 @@ function financeUnavailableMessage(reason?: string) {
     : '该合同不存在或不在你的财务授权范围内，请联系管理员核对组织范围。';
 }
 
+function linkedCaseChoice(contract: FinanceChoice): FinanceChoice | undefined {
+  if (!contract.caseId || !contract.caseNo) return undefined;
+  return { id: contract.caseId, caseNo: contract.caseNo, contractId: contract.id, label: contract.caseNo };
+}
+
 export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
   const financial = kind === 'payment' || kind === 'invoice';
   const canCreate = useAuthStore((s) => s.hasPermission(`${kind}.create`));
@@ -198,7 +203,20 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
     if (!financial || !contractId || !canCreate) return;
     let active = true;
     void get<{ list: FinanceChoice[]; unavailableReason?: string }>('/finance-contracts?' + new URLSearchParams({ id: contractId, permission: `${kind}.create` }))
-      .then(data => { if (active) { setPaymentContract(data.list[0]); if (!data.list.length) { form.setFieldValue('contractId', undefined); setError(financeUnavailableMessage(data.unavailableReason)); } } })
+      .then(data => {
+        if (!active) return;
+        const choice = data.list.find(row => row.id === contractId);
+        setPaymentContract(choice);
+        if (!choice) {
+          form.setFieldValue('contractId', undefined);
+          setError(financeUnavailableMessage(data.unavailableReason));
+          return;
+        }
+        const linkedCase = linkedCaseChoice(choice);
+        form.setFieldValue('caseId', linkedCase?.id);
+        setSelectedFinanceCase(previous => previous?.id === linkedCase?.id &&
+          previous?.caseNo === linkedCase?.caseNo && previous?.contractId === choice.id ? previous : linkedCase);
+      })
       .catch(e => { if (active) { setPaymentContract(undefined); setError(requestErrorMessage(e)); } });
     return () => { active = false; };
   }, [kind, contractId, financial, canCreate, form, revision]);
@@ -305,14 +323,20 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
       if (kind !== 'cost') {
         if (!values.contractId || (!financial && !canReadContract)) throw new Error('请选择有权读取的关联合同。');
         const target = financial ? { id: values.contractId } : (await contractApi.detail(values.contractId)).data;
-        const available = await get<{ total: number; unavailableReason?: string }>(
+        const available = await get<{ total: number; unavailableReason?: string; list?: FinanceChoice[] }>(
           financial ? '/finance-contracts?' + new URLSearchParams({ id: target.id, permission: `${kind}.create` }) :
           '/collaboration/contract-choices?' + new URLSearchParams({ workspaceId: values.workspaceId, id: target.id }),
         );
         if (!available.total) throw new Error(financial ? financeUnavailableMessage(available.unavailableReason) : '合同当前不可登记：请核对合同状态与授权后重新选择。');
+        const currentFinanceContract = financial ? available.list?.find(row => row.id === target.id) : undefined;
+        if (financial && !currentFinanceContract) throw new Error('未能读取当前关联合同，请重新选择。');
+        if (financial && values.caseId && values.caseId !== currentFinanceContract?.caseId) {
+          setRevision(value => value + 1);
+          throw new Error('关联合同的案件已变化，请核对后重新提交。');
+        }
         const common = {
           contractId: target.id,
-          ...(financial ? { caseId: selectedFinanceCase?.id ?? paymentContract?.caseId } : {}),
+          ...(financial ? { caseId: currentFinanceContract?.caseId } : {}),
           amount: values.amount,
           ...(!financial && params.get('caseNo') ? { caseNo: params.get('caseNo')! } : {}),
         };
@@ -488,7 +512,7 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
           )}
           {financial && canCreate && paymentContract?.id === contractId && (
             <>
-            {paymentContract.amountMismatch && <Alert type="warning" showIcon title={`合同金额 ${paymentContract.amount} 元与案件登记收费 ${paymentContract.registeredAmount} 元不一致，请核对合同金额。待收及开票额度仍按合同金额计算。`} />}
+            {paymentContract.amountMismatch && <Alert type="warning" showIcon title={`合同金额 ${paymentContract.amount} 元与${paymentContract.registeredAmountSource === 'CONTRACT_SNAPSHOT' ? '合同留存登记收费' : '案件登记收费'} ${paymentContract.registeredAmount} 元不一致，请核对合同金额。待收及开票额度仍按合同金额计算。`} />}
             <Descriptions size="small" column={2} items={[
               { key: 'number', label: '合同编号', children: paymentContract.contractNo },
               { key: 'customer', label: '客户', children: paymentContract.customerName },
@@ -499,6 +523,11 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
               { key: 'outstanding', label: '合同待收（未扣待确认）', children: `${paymentContract.outstandingAmount} 元` },
               { key: 'terms', label: '付款约定', children: paymentContract.paymentTerms || '未设置' },
               { key: 'amount', label: '合同金额', children: `${paymentContract.amount} 元` },
+              ...(paymentContract.caseId || paymentContract.registeredAmount !== undefined ? [{
+                key: 'registeredFee',
+                label: paymentContract.registeredAmountSource === 'CONTRACT_SNAPSHOT' ? '合同留存登记收费' : '案件登记收费',
+                children: paymentContract.registeredAmount === undefined ? '未填写' : `${paymentContract.registeredAmount} 元`,
+              }] : []),
               { key: 'status', label: '合同状态', children: paymentContract.status === 'PENDING_SIGN' ? '待签署（案件登记已审批）' : paymentContract.status === 'SIGNED' ? '已签署' : paymentContract.status === 'EFFECTIVE' ? '已生效' : paymentContract.status },
               { key: 'org', label: '合同所属组织', children: paymentContract.organizationName },
             ]} />

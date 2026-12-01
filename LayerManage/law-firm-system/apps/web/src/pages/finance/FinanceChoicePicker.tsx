@@ -15,6 +15,7 @@ export interface FinanceChoice {
   lawyerName?: string;
   pendingAmount?: string;
   registeredAmount?: string;
+  registeredAmountSource?: 'CASE_INTAKE' | 'CONTRACT_SNAPSHOT';
   amountMismatch?: boolean;
   receivedAmount?: string;
   outstandingAmount?: string;
@@ -80,10 +81,11 @@ export default function FinanceChoicePicker({
     };
   }, [load, page, search, revision, disabled]);
   const currentChoice = valueChoice?.id === value ? valueChoice : selected;
-  const choices =
-    currentChoice && currentChoice.id === value && !result.list.some((row) => row.id === value)
-      ? [currentChoice, ...result.list]
-      : result.list;
+  const choices = currentChoice && currentChoice.id === value
+    ? result.list.some(row => row.id === value)
+      ? result.list.map(row => row.id === value ? currentChoice : row)
+      : [currentChoice, ...result.list]
+    : result.list;
   return (
     <>
       <Select

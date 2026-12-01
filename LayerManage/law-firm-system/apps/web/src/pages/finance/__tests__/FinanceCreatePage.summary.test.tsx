@@ -24,6 +24,7 @@ for (const kind of ['payment', 'invoice'] as const) test(`${kind} loads scoped s
   expect(screen.queryByText(/此操作需要关联合同读取权限/)).not.toBeInTheDocument();
   expect(screen.queryByLabelText('财务工作区')).not.toBeInTheDocument();
   expect(screen.getByRole('combobox', { name: '关联合同' })).not.toBeDisabled();
+  expect(screen.getByRole('combobox', { name: '关联案件' }).closest('.ant-select')).toHaveTextContent('CA-001');
   expect(mocks.detail).not.toHaveBeenCalled();
   expect(mocks.get.mock.calls.every(([url]) => (url.startsWith('/finance-contracts?') || url.startsWith('/finance-cases?')))).toBe(true);
   if (kind === 'invoice') {
@@ -89,5 +90,19 @@ test('pending receipt is separate from confirmed cash and a legacy amount mismat
   expect(screen.getByText('45000.00 元（未计入已确认到账）')).toBeInTheDocument();
   expect(screen.getByText('已确认到账')).toBeInTheDocument();
   expect(screen.getByText('合同待收（未扣待确认）')).toBeInTheDocument();
+  expect(screen.getByText('案件登记收费')).toBeInTheDocument();
   expect(mocks.create).not.toHaveBeenCalled();
+});
+
+test('asks the user to review a changed case link before posting a finance record', async () => {
+  render(<MemoryRouter initialEntries={['/?contract=contract-one']}><FinanceCreatePage kind="invoice" /></MemoryRouter>);
+  await screen.findByText('合成客户');
+  mocks.get.mockImplementation(async (url: string) => url.startsWith('/finance-contracts?')
+    ? { total: 1, list: [{ ...choice, caseId: 'case-two', caseNo: 'CA-002' }] }
+    : { total: 0, list: [] });
+  fireEvent.change(screen.getByRole('spinbutton', { name: '单据金额' }), { target: { value: '20' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存单据' }));
+  await screen.findByText('关联合同的案件已变化，请核对后重新提交。');
+  expect(mocks.create).not.toHaveBeenCalled();
+  await waitFor(() => expect(screen.getByRole('combobox', { name: '关联案件' }).closest('.ant-select')).toHaveTextContent('CA-002'));
 });

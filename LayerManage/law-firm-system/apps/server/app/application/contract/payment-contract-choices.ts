@@ -1,4 +1,4 @@
-import { registeredContractFee } from '../case/registration-fee';
+import { registeredAgencyFee, registeredContractFee } from '../case/registration-fee';
 import { caseNumberSearch } from '../case/case-numbering';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
@@ -39,9 +39,9 @@ export async function financeContractChoices(db: PrismaClient, actor: Authorizat
   const [rows, total] = await Promise.all([
     db.contract.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
       take: 20, skip: (input.page - 1) * 20,
-      // Terms are read only to extract the registered fee; no contract content, narrative or attachments enter the response.
+      // Only the fee extracted from intake or the historical snapshot enters the finance response.
       select: { id: true, contractNo: true, customer: { select: { name: true } }, amount: true, receivedAmount: true, sourceType: true, terms: true, paymentTerms: true, status: true, branchId: true,
-        case: { select: { id: true, caseNo: true, deletedAt: true, lawyer: { select: { name: true } } } } },
+        case: { select: { id: true, caseNo: true, deletedAt: true, intakeData: true, lawyer: { select: { name: true } } } } },
     }),
     db.contract.count({ where }),
   ]);
@@ -54,13 +54,17 @@ export async function financeContractChoices(db: PrismaClient, actor: Authorizat
     : undefined;
   const orgs = await db.organization.findMany({ where: { id: { in: rows.flatMap(r => r.branchId ? [r.branchId] : []) } }, select: { id: true, name: true } });
   return { total, unavailableReason, list: rows.map(row => {
-    const registeredAmount = row.sourceType === 'CASE' ? registeredContractFee(row.terms) : null;
-    const caseNo = row.case && !row.case.deletedAt ? row.case.caseNo : undefined;
+    const linkedCase = row.case && !row.case.deletedAt ? row.case : null;
+    const registeredAmount = linkedCase
+      ? registeredAgencyFee(linkedCase.intakeData)
+      : row.sourceType === 'CASE' ? registeredContractFee(row.terms) : null;
+    const caseNo = linkedCase?.caseNo;
     return { id: row.id, contractNo: row.contractNo, customerName: row.customer.name,
       label: [row.contractNo, row.customer.name, caseNo].filter(Boolean).join('｜'),
-      caseId: row.case && !row.case.deletedAt ? row.case.id : undefined, caseNo, lawyerName: row.case && !row.case.deletedAt ? row.case.lawyer?.name : undefined,
+      caseId: linkedCase?.id, caseNo, lawyerName: linkedCase?.lawyer?.name,
       amount: row.amount.toFixed(2), pendingAmount: (pending.find(p => p.contractId === row.id)?._sum.amount ?? new Prisma.Decimal(0)).toFixed(2),
-      registeredAmount: registeredAmount?.toFixed(2), amountMismatch: registeredAmount !== null && !registeredAmount.equals(row.amount), receivedAmount: row.receivedAmount.toFixed(2),
+      registeredAmount: registeredAmount?.toFixed(2), registeredAmountSource: registeredAmount !== null ? linkedCase ? 'CASE_INTAKE' as const : 'CONTRACT_SNAPSHOT' as const : undefined,
+      amountMismatch: registeredAmount !== null && !registeredAmount.equals(row.amount), receivedAmount: row.receivedAmount.toFixed(2),
       outstandingAmount: Prisma.Decimal.max(row.amount.minus(row.receivedAmount), 0).toFixed(2), paymentTerms: row.paymentTerms, status: row.status,
       organizationName: orgs.find(o => o.id === row.branchId)?.name ?? '未设置',
     };
