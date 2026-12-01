@@ -60,6 +60,26 @@ test('non-table functions add dependencies atomically and preserve unrelated leg
  assert.ok(role.dataScopeBindings.some(s=>s.resource==='case'&&s.dataScopeId===scope.id));
  await assert.rejects(()=>service.saveOtherFunctions(role.id,{version:role.version,groupId:'employee',permissionCodes:['role.permission.manage'],scopeIds:[]}),hasCode('AUTHORIZATION_INPUT_INVALID'));
 });
+test('designated invoice eligibility can be managed without general finance access', async () => {
+  let role = await service.create({ name: '合成开票审核角色', basicOffice: false });
+  role = await service.replacePermissions(role.id, { version: role.version, permissionCodes: ['approval.process'] });
+  const group = (await service.otherFunctions(role.id)).groups.find(item => item.id === 'invoice_review');
+  assert.deepEqual(group?.codes, ['invoice.review.assigned']);
+  assert.deepEqual(group.resources, []);
+
+  role = await service.saveOtherFunctions(role.id, {
+    version: role.version, groupId: 'invoice_review', permissionCodes: ['invoice.review.assigned'],
+  });
+  assert.deepEqual(role.permissionCodes.sort(), ['approval.process', 'invoice.review.assigned']);
+  assert.deepEqual(role.dataScopeBindings, []);
+  await assert.rejects(() => service.saveOtherFunctions(role.id, {
+    version: role.version, groupId: 'invoice_review', permissionCodes: ['invoice.read'],
+  }), hasCode('AUTHORIZATION_INPUT_INVALID'));
+  const removed = await service.saveOtherFunctions(role.id, {
+    version: role.version, groupId: 'invoice_review', permissionCodes: [],
+  });
+  assert.deepEqual(removed.permissionCodes, ['approval.process']);
+});
 test('knowledge review provisioning adds only review eligibility and remains idempotent, without smart access or AI administration',async()=>{
  await ensureKnowledgeReviewers(db,actor,[userId]);await ensureKnowledgeReviewers(db,actor,[userId]);
  const context=await new AuthorizationContextLoader(db).load(userId);
