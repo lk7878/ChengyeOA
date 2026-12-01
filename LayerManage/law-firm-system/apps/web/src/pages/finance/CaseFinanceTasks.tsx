@@ -28,9 +28,16 @@ export default function CaseFinanceTasks() {
   useEffect(() => {
     if (!selected) return;
     let active = true;
-    void get<Detail>(`/case-finance/${selected}`).then(r => { if (active) { setDetail(r); setDetailError(''); } }).catch(e => { if (active) { setDetail(undefined); setDetailError(errorMessage(e)); } });
+    void get<Detail>(`/case-finance/${selected}`).then(r => { if (active) { setDetail(r); setDetailError(''); } }).catch(e => { if (active) { setDetail(undefined); setOperation(undefined); setDetailError(errorMessage(e)); } });
     return () => { active = false; };
   }, [selected, revision]);
+  // Withdrawn approvals must disappear from an already-open finance task list.
+  useEffect(() => {
+    const reload = () => { if (!busy && document.visibilityState !== 'hidden') refresh(n => n + 1); };
+    const timer = window.setInterval(reload, 15000);
+    window.addEventListener('focus', reload);
+    return () => { window.clearInterval(timer); window.removeEventListener('focus', reload); };
+  }, [busy]);
   function start(kind: 'payment' | 'invoice' | 'confirm', receipt?: Receipt) {
     form.resetFields(); form.setFieldsValue({ payerName: detail?.snapshot.payerName, paidAt: new Date().toISOString().slice(0, 10) });
     setFiles([]); setActionError(''); setOperation({ kind, receipt, key: crypto.randomUUID() });

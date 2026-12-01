@@ -1,3 +1,4 @@
+import RegistrationRecallAction from '@/features/workspaces/RegistrationRecallAction';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { integrationApi, type PayrollBatch } from '@/api/business-integration';
@@ -661,6 +662,7 @@ export default function VisualApprovals() {
               {detail.snapshot.settings?.printEnabled !== false && (
                 <Button onClick={() => setPrinting(detail)}>打印审批单</Button>
               )}
+              <RegistrationRecallAction info={detail.registrationRecall} onChanged={async () => { await open(detail.id); setRefresh(n => n + 1); }} />
               {detail.canCorrect && apply && (
                 <Button
                   onClick={() => {

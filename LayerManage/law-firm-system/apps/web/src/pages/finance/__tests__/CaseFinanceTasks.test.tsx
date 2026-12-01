@@ -47,3 +47,13 @@ test('revoked access clears the previously visible financial details on refresh'
   await waitFor(() => expect(screen.queryByText('PAY-TEST')).not.toBeInTheDocument());
   expect(screen.queryByRole('button', { name: '测试发票.pdf' })).not.toBeInTheDocument();
 });
+test('returning to the finance screen refreshes tasks and clears a recalled approval', async () => {
+  await open();
+  mocks.get.mockImplementation(async (url: string) => {
+    if (url === '/case-finance/task') throw new Error('财务待办已撤销');
+    return { items: [], total: 0 };
+  });
+  fireEvent.focus(window);
+  await waitFor(() => expect(screen.queryByText('PAY-TEST')).not.toBeInTheDocument());
+  expect(screen.queryByRole('button', { name: '办理收款与发票' })).not.toBeInTheDocument();
+});

@@ -4,6 +4,7 @@ import { ContractError, CONTRACT_ERROR_CODES } from '../../domain/contract/contr
 /** Approval of a case authorizes finance work before signing/sealing, not arbitrary drafts. */
 export const financeContractEligible: Prisma.ContractWhereInput = {
   deletedAt: null,
+  NOT: { case: { registrations: { some: { status: 'REVOKED' }, none: { status: 'APPROVED' } } } },
   OR: [
     { status: { in: ['SIGNED', 'EFFECTIVE'] } },
     { status: 'PENDING_SIGN', case: {
@@ -17,6 +18,6 @@ export const financeContractEligible: Prisma.ContractWhereInput = {
 export async function assertFinanceContractEligible(tx: Prisma.TransactionClient, contractId: string) {
   if (!await tx.contract.findFirst({ where: { AND: [{ id: contractId }, financeContractEligible] }, select: { id: true } })) {
     throw new ContractError(CONTRACT_ERROR_CODES.CONTRACT_STATE_TRANSITION_INVALID, 409,
-      '合同业务状态不支持财务办理：需合同已签署或生效，或关联案件登记审批已通过；作废、终止及未审批草稿不可办理。');
+      '合同业务状态不支持财务办理：需合同已签署或生效，或关联案件登记审批已通过；登记审批已撤销、作废、终止及未审批草稿不可办理。');
   }
 }

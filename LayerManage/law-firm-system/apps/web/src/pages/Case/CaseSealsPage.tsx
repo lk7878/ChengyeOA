@@ -7,7 +7,7 @@ import Modal from '@/components/DraggableModal';
 import { get, post, errorMessage } from '@/features/workspaces/api';
 interface Item { id:string; status:string; case:{caseNo:string;title:string}; contract:{contractNo:string} }
 interface Detail {
-  id:string;caseId:string;version:number;status:string;contractNo:string;
+  id:string;caseId:string;version:number;status:string;contractNo:string;canCorrectNumber:boolean;
   snapshot:{caseNo:string;title:string;registration:{registration:string};files:{id:string;fileName:string}[]};
   stampedFiles:{id:string;fileName:string}[];
   changes:{action:string;oldValues:string|null;newValues:string|null;createdAt:string}[];
@@ -81,9 +81,10 @@ export default function CaseSealsPage() {
     <Modal width={800} open={!!detail&&detail.id===id} title="合同核对与盖章" onCancel={()=>!busy&&setParams({})} footer={<Space><Button disabled={busy} onClick={()=>setParams({})}>关闭</Button>{detail?.status==='PENDING'&&<Button type="primary" loading={busy} disabled={!files.length||correction} onClick={()=>void stamp()}>确认已盖章并保存合同</Button>}</Space>}>
       {error&&<Alert type="error" title={error}/>}
       {detail&&<>
+        {detail.status==='RECALLED'&&<Alert type="warning" title="登记审批已撤销，盖章办理已暂停。请等待修改后重新审批。"/>}
         <Typography.Title level={4}>{detail.snapshot.caseNo} · {detail.snapshot.title}</Typography.Title>
         <Typography.Paragraph strong>合同编号：{detail.contractNo}</Typography.Paragraph>
-        {detail.status==='PENDING'&&<Button disabled={busy} onClick={()=>{setCorrection(!correction);form.setFieldsValue({number:detail.contractNo,reason:''});}}>更正合同编号</Button>}
+        {detail.canCorrectNumber&&<Button disabled={busy} onClick={()=>{setCorrection(!correction);form.setFieldsValue({number:detail.contractNo,reason:''});}}>更正合同编号</Button>}
         {correction&&<Form form={form} layout="vertical" onFinish={()=>void correct()}>
           <Form.Item name="number" label="正确合同编号" rules={[{required:true}]}><Input/></Form.Item>
           <Form.Item name="reason" label="更正原因" rules={[{required:true,whitespace:true}]}><Input maxLength={500}/></Form.Item>
@@ -96,7 +97,7 @@ export default function CaseSealsPage() {
           <Typography.Paragraph>完成线下盖章后，上传盖章合同并确认。所有文件合计不超过 10 MB。</Typography.Paragraph>
           <Upload beforeUpload={()=>false} multiple fileList={files} onChange={({fileList})=>setFiles(fileList)} disabled={busy} accept=".pdf,.doc,.docx,.png,.jpg,.jpeg"><Button>上传盖章合同</Button></Upload>
         </>:<CaseContractAttachments caseId={detail.caseId} tableId="" value={[]} onSaved={()=>{void open(detail.id);}}/>}
-        {detail.changes.length>0&&<details><summary>办理记录</summary>{detail.changes.map((c,i)=><p key={i}>{new Date(c.createdAt).toLocaleString()} · {c.action==='CASE_CONTRACT_STAMPED'?'已确认盖章':c.action==='CASE_SEAL_ATTACHMENTS_CHANGED'?'附件变更':'编号更正'}<br/>{c.action==='CASE_SEAL_ATTACHMENTS_CHANGED'&&JSON.parse(c.newValues||'{}').reason}{c.action==='CASE_CONTRACT_NUMBER_CORRECT'&&`${JSON.parse(c.oldValues||'{}').number} → ${JSON.parse(c.newValues||'{}').number}；${JSON.parse(c.newValues||'{}').reason}`}</p>)}</details>}
+        {detail.changes.length>0&&<details><summary>办理记录</summary>{detail.changes.map((c,i)=><p key={i}>{new Date(c.createdAt).toLocaleString()} · {c.action==='CASE_CONTRACT_STAMPED'?'已确认盖章':c.action==='CASE_SEAL_ATTACHMENTS_CHANGED'?'附件变更':c.action==='CASE_REGISTRATION_RECALLED'?'登记审批撤销':c.action==='CASE_SEAL_REISSUED'?'重新审批后恢复盖章待办':'编号更正'}<br/>{c.action==='CASE_SEAL_ATTACHMENTS_CHANGED'&&JSON.parse(c.newValues||'{}').reason}{c.action==='CASE_CONTRACT_NUMBER_CORRECT'&&`${JSON.parse(c.oldValues||'{}').number} → ${JSON.parse(c.newValues||'{}').number}；${JSON.parse(c.newValues||'{}').reason}`}</p>)}</details>}
       </>}
     </Modal>
   </main>;

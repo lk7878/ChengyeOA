@@ -44,11 +44,18 @@ export async function createSealRequest(tx: Prisma.TransactionClient, request: C
   const workflow = await tx.workflowInstance.findUniqueOrThrow({ where: { id: request.workflowInstanceId! } });
   const snapshot = { registration: workflow.content, intake, caseNo: row.caseNo, title: row.title,
     files: row.files.map(f => ({ id: f.id, fileName: f.fileName, fileSize: f.fileSize, category: f.category })) };
-  const task = await tx.caseSealRequest.create({ data: { caseId: row.id, contractId: contract.id, registrationId: request.id,
-    assigneeId: request.sealReviewerId, submittedBy: request.submittedBy, snapshot: snapshot as Prisma.InputJsonValue } });
+  const existing = await tx.caseSealRequest.findUnique({ where: { caseId: row.id } });
+  check(!existing || existing.status === 'RECALLED', '该案件已有有效的盖章待办', 409);
+  const data = { registrationId: request.id, assigneeId: request.sealReviewerId, submittedBy: request.submittedBy,
+    snapshot: snapshot as Prisma.InputJsonValue, status: 'PENDING' };
+  const task = await tx.caseSealRequest.upsert({ where: { caseId: row.id },
+    create: { caseId: row.id, contractId: contract.id, ...data },
+    update: { ...data, version: { increment: 1 } } });
+  if (existing) await tx.operationLog.create({ data: { userId: actorId, action: 'CASE_SEAL_REISSUED', targetType: 'CASE_SEAL', targetId: task.id,
+    oldValues: JSON.stringify(existing), newValues: JSON.stringify({ registrationId: request.id, snapshot, status: 'PENDING' }) } });
   await tx.notification.create({ data: { userId: request.sealReviewerId, type: 'TASK', title: '案件合同待核对盖章',
     content: `${row.caseNo} · ${contract.contractNo}`, relatedId: task.id, relatedType: 'CASE_SEAL',
-    routeUrl: `/case-seals?request=${task.id}`, deduplicationKey: `case-seal:${task.id}` } });
+    routeUrl: `/case-seals?request=${task.id}`, deduplicationKey: `case-seal:${task.id}:${request.id}` } });
   await tx.operationLog.create({ data: { userId: actorId, action: 'CASE_CONTRACT_ISSUED', targetType: 'CASE', targetId: row.id,
     newValues: JSON.stringify({ contractId: contract.id, contractNo: contract.contractNo, sealRequestId: task.id }) } });
 }
@@ -72,7 +79,7 @@ export class CaseSealService {
     const page = Number(query.page ?? 1);
     check(Number.isSafeInteger(page) && page > 0, '页码无效');
     const keyword = String(query.keyword || '').slice(0, 100);
-    const where: Prisma.CaseSealRequestWhereInput = { case: { deletedAt: null }, contract: { deletedAt: null },
+    const where: Prisma.CaseSealRequestWhereInput = { status: { not: 'RECALLED' }, case: { deletedAt: null }, contract: { deletedAt: null },
       ...(actor.isSystemSuperAdmin ? {} : { assigneeId: actor.userId }),
       ...(keyword ? { OR: [{ case: { caseNo: { contains: keyword } } }, { case: { title: { contains: keyword } } }, { contract: { contractNo: { contains: keyword } } }] } : {}) };
     const [total, items] = await Promise.all([this.db.caseSealRequest.count({ where }), this.db.caseSealRequest.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], skip: (page - 1) * 20, take: 20,
@@ -82,7 +89,7 @@ export class CaseSealService {
   async detail(id: string) {
     const row = await this.access(id);
     const changes = await this.db.operationLog.findMany({ where: { targetId: id, targetType: 'CASE_SEAL' }, orderBy: { createdAt: 'asc' }, select: { action: true, oldValues: true, newValues: true, createdAt: true } });
-    return { id: row.id, caseId: row.caseId, version: row.version, status: row.status, canChangeAttachments: row.status === 'STAMPED' && ['ACCEPTED','PROCESSING'].includes(row.case.status), contractNo: row.contract.contractNo, snapshot: row.snapshot,
+    return { id: row.id, caseId: row.caseId, version: row.version, status: row.status, canCorrectNumber: row.status === 'PENDING' && row.contract.status === 'PENDING_SIGN', canChangeAttachments: row.status === 'STAMPED' && ['ACCEPTED','PROCESSING'].includes(row.case.status), contractNo: row.contract.contractNo, snapshot: row.snapshot,
       retiredFiles: await this.db.caseFile.findMany({ where: { caseId: row.caseId, retiredAt: { not: null } }, select: { id: true, fileName: true, fileType: true, retiredAt: true } }),
       stampedAt: row.stampedAt, stampedFiles: await this.db.caseFile.findMany({ where: { caseId: row.caseId, id: { in: row.stampedFileIds as string[] } }, select: { id: true, fileName: true, fileType: true } }), changes };
   }
@@ -108,6 +115,7 @@ export class CaseSealService {
       persistAttachments(files);
       return await this.db.$transaction(async tx => {
         const initial = await this.access(id, tx);
+        await tx.$queryRaw`SELECT id FROM contract WHERE id=${initial.contractId} FOR UPDATE`;
         await tx.$queryRaw`SELECT id FROM "case" WHERE id=${initial.caseId} FOR UPDATE`;
         const row = await this.access(id, tx);
         check(row.status === 'STAMPED' && row.version === input.version, '附件已变化，请刷新后操作', 409);
@@ -142,9 +150,11 @@ export class CaseSealService {
     check(Number.isInteger(input.version) && typeof input.reason === 'string' && input.reason.trim().length > 0 && input.reason.length <= 500, '请填写编号更正原因');
     return this.db.$transaction(async tx => {
       const initial = await this.access(id, tx);
+      await tx.$queryRaw`SELECT id FROM contract WHERE id=${initial.contractId} FOR UPDATE`;
       await tx.$queryRaw`SELECT id FROM "case" WHERE id=${initial.caseId} FOR UPDATE`;
       const row = await this.access(id, tx);
       check(row.status === 'PENDING' && row.version === input.version, '待办已变化或已盖章，请刷新后核对', 409);
+      check(row.contract.status === 'PENDING_SIGN', '已签署合同不能通过重新登记审批修改合同编号', 409);
       check(number !== row.contract.contractNo, '编号未发生变化');
       await lockContractNumbers(tx);
       const used = await tx.contract.findUnique({ where: { contractNo: number } });
@@ -171,6 +181,7 @@ export class CaseSealService {
       persistAttachments(files);
       return await this.db.$transaction(async tx => {
         const initial = await this.access(id, tx);
+        await tx.$queryRaw`SELECT id FROM contract WHERE id=${initial.contractId} FOR UPDATE`;
         await tx.$queryRaw`SELECT id FROM "case" WHERE id=${initial.caseId} FOR UPDATE`;
         const row = await this.access(id, tx);
         check(row.status === 'PENDING' && row.version === input.version, '待办已变化或已盖章，请刷新', 409);
@@ -181,11 +192,12 @@ export class CaseSealService {
             fileSize: file.buffer.length, filePath: file.filePath, category: '合同附件', uploadedBy: this.actor.userId } });
           ids.push(saved.id);
         }
+        await tx.caseFile.updateMany({ where: { caseId: row.caseId, id: { in: row.stampedFileIds as string[] } }, data: { retiredAt: new Date() } });
         await tx.caseSealRequest.update({ where: { id }, data: { status: 'STAMPED', stampedBy: this.actor.userId, stampedAt: new Date(), stampedFileIds: ids, version: { increment: 1 } } });
         if (row.contract.status === 'PENDING_SIGN') await tx.contract.update({ where: { id: row.contractId }, data: { status: 'SIGNED', version: { increment: 1 }, updatedBy: this.actor.userId } });
         await tx.case.update({ where: { id: row.caseId }, data: { version: { increment: 1 }, updatedBy: this.actor.userId } });
         await tx.operationLog.create({ data: { userId: this.actor.userId, action: 'CASE_CONTRACT_STAMPED', targetType: 'CASE_SEAL', targetId: id, newValues: JSON.stringify({ contractNo: row.contract.contractNo, fileIds: ids }) } });
-        await tx.notification.create({ data: { userId: row.submittedBy, type: 'TASK', title: '案件合同已盖章', content: row.contract.contractNo, relatedId: id, relatedType: 'CASE_SEAL', routeUrl: '/cases', deduplicationKey: `case-stamped:${id}` } });
+        await tx.notification.create({ data: { userId: row.submittedBy, type: 'TASK', title: '案件合同已盖章', content: row.contract.contractNo, relatedId: id, relatedType: 'CASE_SEAL', routeUrl: '/cases', deduplicationKey: `case-stamped:${id}:${row.registrationId}` } });
         await notifyDeliveryChange(tx, row.submittedBy, row.caseId);
         return { saved: true };
       });

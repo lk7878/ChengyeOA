@@ -1,3 +1,4 @@
+import { registrationRecallInfo } from '../case/registration-recall';
 import { OfficeService, finalizeOffice } from '../office/office-service';
 import { OfficeKind, isOffice, officeNames, decimal, validateOfficeContent } from '../office/office-schema';
 import { relationSnapshot, type RelationSnapshots, type RelationRecord } from '../../domain/workflow/relation-display';
@@ -1187,6 +1188,7 @@ export class WorkflowService {
     void _selections;
     return {
       ...view,
+      registrationRecall: i.businessType === 'CASE_REGISTRATION' ? await registrationRecallInfo(this.db, this.actor, i.id) : null,
       nextApproverIds: isOffice(i.businessType) ? (i.selections as Values).followup ?? [] : undefined,
       businessLink:
         isOffice(i.businessType) ? '/office-operations' :

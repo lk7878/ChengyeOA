@@ -1,3 +1,4 @@
+import { registrationRecallInfo } from './registration-recall';
 import { assertNoCaseBusinessReferences } from './case-business-references';
 import { sealReviewers } from './seal-service';
 import { numberingOptions, numberPrefix } from './registration-number';
@@ -55,6 +56,7 @@ export class CaseRegistrationService {
     const history = await this.db.caseRegistration.findMany({ where: { caseId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20 });
     const pending = history.some(r => r.status === 'PENDING');
     return { caseId, caseNo: row.caseNo, title: row.title, version: record.record.version,
+      recall: history[0]?.workflowInstanceId ? await registrationRecallInfo(this.db, this.actor, history[0].workflowInstanceId) : null,
       canSubmit: row.status === 'PENDING' && !pending && record.record.writable !== false && actor.permissionCodes.includes('case.update') && actor.permissionCodes.includes('approval.apply'),
       history: history.map(r => ({ id: r.id, status: r.status, createdAt: r.createdAt, workflowInstanceId: r.workflowInstanceId })),
       reviewers: await this.reviewers(actor.userId, tableId, caseId),

@@ -39,8 +39,14 @@ export async function registrationScope(db: DB, actor: AuthorizationContext): Pr
   ] };
 }
 export async function lockRegistration(tx: Prisma.TransactionClient, id: string) {
-  const request = await tx.caseRegistration.findUnique({ where: { workflowInstanceId: id } });
-  if (request) await tx.$queryRaw`SELECT id FROM "case" WHERE id=${request.caseId} FOR UPDATE`;
+  const request = await tx.caseRegistration.findUnique({ where: { workflowInstanceId: id },
+    include: { case: { select: { contractId: true, financeTask: { select: { id: true } } } } } });
+  if (request) {
+    // Re-approval and recall share finance -> case lock order with receipt writers.
+    if (request.case.contractId) await tx.$queryRaw`SELECT id FROM contract WHERE id=${request.case.contractId} FOR UPDATE`;
+    if (request.case.financeTask) await tx.$queryRaw`SELECT id FROM case_finance_task WHERE id=${request.case.financeTask.id} FOR UPDATE`;
+    await tx.$queryRaw`SELECT id FROM "case" WHERE id=${request.caseId} FOR UPDATE`;
+  }
 }
 export async function guardRegistration(db: DB, actor: AuthorizationContext, id: string, action: string) {
   const request = await db.caseRegistration.findUnique({ where: { workflowInstanceId: id }, include: { case: true } });

@@ -1,3 +1,4 @@
+import RegistrationRecallAction, { type RecallInfo } from './RegistrationRecallAction';
 import { useState } from 'react';
 import { Alert, Button, Checkbox, List, Select, Space, Spin, Tag, Typography } from 'antd';
 import { useNavigate } from 'react-router';
@@ -5,12 +6,13 @@ import Modal from '@/components/DraggableModal';
 import { get, post } from './api';
 import { requestErrorMessage as errorMessage } from '@/api/errors';
 interface Detail {
+  recall?: RecallInfo | null;
   caseNo: string; title: string; version: number; canSubmit: boolean;
   needsNumber: boolean; numberingOptions: {value:string;label:string}[]; sealReviewers: {id:string;label:string}[];
   reviewers: { id: string; label: string }[];
   history: { id: string; status: string; createdAt: string; workflowInstanceId: string | null }[];
 }
-const labels: Record<string, string> = { PENDING: '待审批', APPROVED: '已通过', REJECTED: '已退回', WITHDRAWN: '已撤回' };
+const labels: Record<string, string> = { PENDING: '待审批', APPROVED: '已通过', REJECTED: '已退回', WITHDRAWN: '已撤回', REVOKED: '已撤销通过' };
 export default function CaseRegistration({ tableId, caseId, disabled, onChanged }: {
   tableId: string; caseId: string; disabled?: boolean; onChanged(): void;
 }) {
@@ -61,6 +63,7 @@ export default function CaseRegistration({ tableId, caseId, disabled, onChanged 
             </>}
             {!detail.reviewers.length && <Alert type="warning" title="暂无可用案件管理员，请联系超级管理员配置。" />}
           </> : <Typography.Paragraph type="secondary">当前案件已提交审批、已受理，或你没有登记提交权限。可查看已有审批记录。</Typography.Paragraph>}
+          <RegistrationRecallAction info={detail.recall} onChanged={async () => { onChanged(); await load(); }} />
           <List dataSource={detail.history} locale={{ emptyText: '暂无登记审批记录' }} renderItem={item => <List.Item actions={item.workflowInstanceId ? [<Button key="open" type="link" onClick={() => navigate(`/approvals?instance=${item.workflowInstanceId}`)}>查看审批</Button>] : []}>
             <Space><Tag>{labels[item.status] || item.status}</Tag><span>{new Date(item.createdAt).toLocaleString()}</span></Space>
           </List.Item>} />

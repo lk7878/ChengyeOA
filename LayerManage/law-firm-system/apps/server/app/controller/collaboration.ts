@@ -1,3 +1,4 @@
+import { RegistrationRecallService } from '../application/case/registration-recall';
 import { FieldManagement } from '../application/collaboration/field-management';
 import { CaseRegistrationService } from '../application/case/registration-service';
 import { servePreview } from '../application/files/preview';
@@ -23,6 +24,7 @@ import { RowComments } from '../application/collaboration/row-comments';
 import { exact, fail, text } from '../application/collaboration/collaboration-policy';
 
 export default class CollaborationController extends Controller {
+  async recallCaseRegistration() { this.respond(await new RegistrationRecallService(this.ctx.prisma, this.ctx.state.authorization).recall(this.ctx.params.tableId, this.ctx.params.recordId, this.ctx.request.body)); }
   async caseRegistration() { this.respond(await new CaseRegistrationService(this.ctx.prisma, this.ctx.state.authorization).detail(this.ctx.params.tableId, this.ctx.params.recordId)); }
   async submitCaseRegistration() { this.respond(await new CaseRegistrationService(this.ctx.prisma, this.ctx.state.authorization).submit(this.ctx.params.tableId, this.ctx.params.recordId, this.ctx.request.body)); }
   async deleteOwnCaseDraft() { this.respond(await new CaseRegistrationService(this.ctx.prisma, this.ctx.state.authorization).deleteOwnDraft(this.ctx.params.tableId, this.ctx.params.recordId, this.ctx.request.body)); }

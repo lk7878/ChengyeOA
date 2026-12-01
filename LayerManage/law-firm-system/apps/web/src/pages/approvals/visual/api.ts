@@ -39,6 +39,7 @@ export interface Definition {
   enabled: boolean;
 }
 export interface Instance {
+  registrationRecall?: import('@/features/workspaces/RegistrationRecallAction').RecallInfo | null;
   nextApproverIds?: string[];
   relationSnapshots?: import('../../../../../server/app/domain/workflow/relation-display').RelationSnapshots;
   businessType?: string;
@@ -143,6 +144,8 @@ export const labels: Record<string, string> = {
   SKIPPED: '同人跳过',
   REJECTED: '已驳回',
   WITHDRAWN: '已撤回',
+  REVOKED: '已撤销通过',
+  REVOKE_APPROVAL: '撤销通过并退回修改',
   RETURNED: '已退回',
   FORWARDED: '已转办',
   CANCELLED: '已取消',

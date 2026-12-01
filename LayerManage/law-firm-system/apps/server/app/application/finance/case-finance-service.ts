@@ -23,21 +23,24 @@ export async function createFinanceHandoff(tx: Prisma.TransactionClient, caseId:
     paymentMethod: intake.feeCollectionMethod || '', paymentTerms: intake.paymentTerms || '',
     fixedAgencyFee: intake.fixedAgencyFee || '', baseAgencyFee: intake.baseAgencyFee || '' };
   const amount = row.contract?.amount.gt(0) ? row.contract.amount : row.fee.gt(0) ? row.fee : new Prisma.Decimal(intake.fixedAgencyFee || intake.baseAgencyFee || '0');
-  const task = await tx.caseFinanceTask.upsert({ where: { caseId }, update: {}, create: {
-    caseId, registrationId, caseNo: row.caseNo, customerName: row.customer.name, customerId: row.customerId,
+  const data = { registrationId, caseNo: row.caseNo, customerName: row.customer.name, customerId: row.customerId,
     branchId: row.branchId, professionalTeamId: row.contract?.professionalTeamId,
-    createdBy: submittedBy, amount, snapshot,
-  } });
+    createdBy: submittedBy, amount, snapshot };
+  const previous = await tx.caseFinanceTask.findUnique({ where: { caseId }, include: { registration: true } });
+  const reissued = previous?.registration.status === 'REVOKED';
+  const task = await tx.caseFinanceTask.upsert({ where: { caseId }, update: reissued ? data : {}, create: { caseId, ...data } });
+  if (reissued) await tx.operationLog.create({ data: { userId: submittedBy, action: 'CASE_FINANCE_REISSUED', targetType: 'CASE_FINANCE', targetId: task.id,
+    oldValues: JSON.stringify(previous), newValues: JSON.stringify(data) } });
   // Deliver only to currently authorized finance readers; no case narrative in notifications.
   const users = await tx.user.findMany({ where: { status: 'ENABLED' }, select: { id: true } });
   for (const user of users) {
     const actor = await new AuthorizationContextLoader(tx).load(user.id);
     if (!actor.permissionCodes.includes('payment.read')) continue;
     if (!await tx.caseFinanceTask.findFirst({ where: { AND: [{ id: task.id }, await caseFinanceScope(tx, actor, 'payment.read')] }, select: { id: true } })) continue;
-    await tx.notification.upsert({ where: { deduplicationKey: `case-finance:${task.id}:${user.id}` }, update: {}, create: {
+    await tx.notification.upsert({ where: { deduplicationKey: `case-finance:${task.id}:${registrationId}:${user.id}` }, update: {}, create: {
       userId: user.id, type: 'TASK', title: '案件登记已通过，请核实收款', content: row.caseNo,
       relatedId: task.id, relatedType: 'CASE_FINANCE', routeUrl: `/payments?caseFinance=1&task=${encodeURIComponent(task.id)}`,
-      deduplicationKey: `case-finance:${task.id}:${user.id}`,
+      deduplicationKey: `case-finance:${task.id}:${registrationId}:${user.id}`,
     } });
   }
   await notifyDeliveryChange(tx, submittedBy, caseId);
@@ -48,7 +51,7 @@ export class CaseFinanceService {
   private async access(id: string, permission: PermissionCode, tx: Prisma.TransactionClient = this.db) {
     const fresh = await new AuthorizationContextLoader(tx).load(this.actor.userId);
     const row = await tx.caseFinanceTask.findFirst({ where: { AND: [{ id }, await caseFinanceScope(tx, fresh, permission)] },
-      include: { case: { select: { contractId: true, contract: { select: { contractNo: true, status: true } } } } } });
+      include: { case: { select: { caseNo: true, contractId: true, contract: { select: { contractNo: true, status: true } } } } } });
     check(row, '财务待办不存在或无权访问', 404);
     return row;
   }
@@ -59,14 +62,14 @@ export class CaseFinanceService {
     const where: Prisma.CaseFinanceTaskWhereInput = { AND: [await caseFinanceScope(this.db, fresh, 'payment.read'),
       ...(keyword ? [{ OR: [{ case: { OR: caseNumberSearch(keyword) } }, { customerName: { contains: keyword } }, { case: { contract: { contractNo: { contains: keyword } } } }] }] : [])] };
     const [total, rows] = await Promise.all([this.db.caseFinanceTask.count({ where }), this.db.caseFinanceTask.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20, skip: (page - 1) * 20,
-      select: { id: true, caseId: true, caseNo: true, customerName: true, amount: true, createdAt: true, case: { select: { contract: { select: { contractNo: true } } } } } })]);
-    return { total, items: rows.map(r => ({ id: r.id, caseId: r.caseId, caseNo: r.caseNo, customerName: r.customerName, amount: r.amount.toFixed(2), contractNo: r.case.contract?.contractNo ?? null, createdAt: r.createdAt })) };
+      select: { id: true, caseId: true, caseNo: true, customerName: true, amount: true, createdAt: true, case: { select: { caseNo: true, contract: { select: { contractNo: true } } } } } })]);
+    return { total, items: rows.map(r => ({ id: r.id, caseId: r.caseId, caseNo: r.case.caseNo, customerName: r.customerName, amount: r.amount.toFixed(2), contractNo: r.case.contract?.contractNo ?? null, createdAt: r.createdAt })) };
   }
   async detail(id: string) {
     const row = await this.access(id, 'payment.read');
     const receipts = await this.db.payment.findMany({ where: { deletedAt: null, financeTaskId: id }, orderBy: { createdAt: 'desc' },
       select: { id: true, paymentNo: true, amount: true, payerName: true, method: true, account: true, paidAt: true, status: true, version: true, invoiceNo: true, invoiceStatus: true, invoiceFiles: true } });
-    return { id, caseId: row.caseId, caseNo: row.caseNo, amount: row.amount.toFixed(2), snapshot: row.snapshot, contractId: row.case.contractId,
+    return { id, caseId: row.caseId, caseNo: row.case.caseNo, amount: row.amount.toFixed(2), snapshot: row.snapshot, contractId: row.case.contractId,
       contractNo: row.case.contract?.contractNo ?? null, contractStatus: row.case.contract?.status ?? null,
       receipts: receipts.map(r => ({ ...r, amount: r.amount.toFixed(2), invoiceFiles: (r.invoiceFiles as { filePath: string; fileName: string }[]).map(f => ({ id: f.filePath, name: f.fileName })) })) };
   }
@@ -96,13 +99,17 @@ export class CaseFinanceService {
     const voidReason = action === 'void' ? normalizeRequiredText(reason, 1, 500) : null;
     return this.db.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM case_finance_task WHERE id=${taskId} FOR UPDATE`;
-      await this.access(taskId, action === 'confirm' ? 'payment.confirm' : 'payment.void', tx);
+      const task = await this.access(taskId, action === 'confirm' ? 'payment.confirm' : 'payment.void', tx);
       const row = await tx.payment.findUniqueOrThrow({ where: { id: paymentId } });
       check(!row.deletedAt, '收款记录已删除', 409);
       const status = action === 'confirm' ? 'CONFIRMED' : 'VOIDED';
       if (row.status === status) return row;
       check(row.status === (action === 'confirm' ? 'PENDING' : 'CONFIRMED'), '收款状态不允许此操作', 409);
       check(action !== 'void' || row.invoiceStatus !== 'ISSUED', '已登记发票的收款不可直接冲销，请先处理发票', 409);
+      if (action === 'confirm') {
+        const confirmed = await tx.payment.aggregate({ where: { financeTaskId: taskId, deletedAt: null, status: 'CONFIRMED' }, _sum: { amount: true } });
+        check((confirmed._sum.amount ?? new Prisma.Decimal(0)).plus(row.amount).lte(task.amount), '收款草稿超过当前审批的约定金额，请核对后再确认到账', 409);
+      }
       const saved = await tx.payment.update({ where: { id: paymentId }, data: { status, version: { increment: 1 }, updatedBy: this.actor.userId,
         ...(action === 'confirm' ? { confirmedBy: this.actor.userId, confirmedAt: new Date() } : { voidedBy: this.actor.userId, voidedAt: new Date(), voidReason }) } });
       await this.log(tx, paymentId, action === 'confirm' ? 'PAYMENT_CONFIRM' : 'PAYMENT_VOID', { financeTaskId: taskId, status });

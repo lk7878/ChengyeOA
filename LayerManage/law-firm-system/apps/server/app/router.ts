@@ -505,6 +505,7 @@ export default (app: Application) => {
   // 案件模块（SPEC-033：+requirePermission 门禁；移除 destroy——案件业务不可删，归档替代；路由 15→22）
   router.get('/api/v1/tables/:tableId/records/:recordId/case-registration', requirePermission('case.read'), controller.collaboration.caseRegistration);
   router.post('/api/v1/tables/:tableId/records/:recordId/case-registration', requirePermission('case.update'), controller.collaboration.submitCaseRegistration);
+  router.post('/api/v1/tables/:tableId/records/:recordId/case-registration/recall', requirePermission('approval.process'), controller.collaboration.recallCaseRegistration);
   router.post('/api/v1/tables/:tableId/records/:recordId/case-registration/delete-draft', requirePermission('case.update'), controller.collaboration.deleteOwnCaseDraft);
   router.get('/api/v1/case-sources', controller.case.sources);
   router.post('/api/v1/case-sources', controller.case.saveSource);
