@@ -1,6 +1,7 @@
 // 开票申请接口。财务范围、指定审核人和状态转换由服务层校验。
 import { Controller } from 'egg';
 
+import { servePreview } from '../application/files/preview';
 import { invoiceService } from '../application/finance/finance-factory';
 import {
   CompleteInvoiceInput,
@@ -44,7 +45,31 @@ export default class InvoiceController extends Controller {
 
   /** GET /api/v1/invoices/:id：详情，含指定审核人本单读取权限。 */
   async show() {
+    this.ctx.set('Cache-Control', 'private, no-store');
     this.respond(await invoiceService(this.ctx).getInvoice(this.ctx.params.id));
+  }
+
+  async reviewFile() {
+    const { id, fileId } = this.ctx.params;
+    const service = invoiceService(this.ctx);
+    this.ctx.set('Cache-Control', 'private, no-store');
+    const file = await service.readReviewFile(id, fileId);
+    if (this.ctx.query.preview === '1') {
+      await servePreview(this.ctx, file.fileName, file.bytes);
+      try {
+        await service.checkReviewFile(id, fileId);
+      } catch (error) {
+        this.ctx.remove('Content-Disposition');
+        this.ctx.remove('X-OA-Preview');
+        throw error;
+      }
+      return;
+    }
+    await service.checkReviewFile(id, fileId);
+    this.ctx.attachment(file.fileName);
+    this.ctx.set('X-Content-Type-Options', 'nosniff');
+    this.ctx.type = 'application/octet-stream';
+    this.ctx.body = file.bytes;
   }
 
   /** POST /api/v1/invoices/:id/approve：PENDING→APPROVED。 */

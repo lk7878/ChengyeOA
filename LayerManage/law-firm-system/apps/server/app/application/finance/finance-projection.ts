@@ -13,6 +13,7 @@ import {
   RefundRequestType,
 } from '../../domain/finance/finance-types';
 import { formatAmount } from '../contract/contract-projection';
+import type { InvoiceReviewMaterialsView } from './invoice-review-materials';
 
 /** InvoiceRequest 输出视图：全字段投影（无 deletedAt——模型本无该列），amount toFixed(2)。 */
 export interface InvoiceRequestView {
@@ -29,6 +30,7 @@ export interface InvoiceRequestView {
   contractNo?: string;
   caseNo?: string | null;
   reviewerLabel?: string;
+  reviewMaterials?: InvoiceReviewMaterialsView;
   canReview?: boolean;
   canAssignReviewer?: boolean;
   canComplete?: boolean;

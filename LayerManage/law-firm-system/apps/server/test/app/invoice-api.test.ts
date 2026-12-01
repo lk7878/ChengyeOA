@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { Prisma, PrismaClient } from '@prisma/client';
 import mm from 'egg-mock';
 import { clearTestApplicationData, createTestPrisma } from '../helpers/test-database';
@@ -468,4 +470,83 @@ test('eligible role options exclude system administrators and a legacy pending i
   const approved = await app.httpRequest().post(`/api/v1/invoices/${legacy.id}/approve`)
     .set(bearer(directorToken)).send({}).expect(200);
   assert.equal(approved.body.data.approvedBy, director.id);
+});
+
+
+test('assigned invoice materials remain fixed and attachment access follows assignment, role and status', async t => {
+  const finance = await createFinanceSession({ permissions: ['invoice.create', 'invoice.read'] });
+  const reviewer = await createInvoiceReviewerFixture(prisma);
+  const alternate = await createInvoiceReviewerFixture(prisma);
+  const role = await prisma.role.create({ data: {
+    name: '开票审核资料测试', code: 'INVOICE_MATERIAL_FIXTURE', type: 'BUSINESS',
+    permissions: { create: { permission: { connect: { code: 'invoice.review.materials' } } } },
+  } });
+  await prisma.userRole.createMany({ data: [reviewer.id, alternate.id].map(userId => ({ roleId: role.id, userId })) });
+  const firstToken = (await createApiSession(prisma, reviewer.id)).token;
+  const alternateToken = (await createApiSession(prisma, alternate.id)).token;
+  const customer = await createCustomerFixture(finance.userId);
+  const contract = await seedContract({ customerId: customer.id, createdBy: finance.userId });
+  const linked = await prisma.case.create({ data: {
+    caseNo: 'CA-REVIEW-MATERIAL', title: '合成开票案件', customerId: customer.id, contractId: contract.id,
+    caseType: '民事', createdBy: finance.userId,
+  } });
+  const storage = path.join(process.cwd(), 'var', 'storage', 'case-files');
+  await mkdir(storage, { recursive: true });
+  const filePath = randomUUID();
+  const bytes = Buffer.from('%PDF-1.4\nsynthetic material\n');
+  await writeFile(path.join(storage, filePath), bytes);
+  t.after(() => rm(path.join(storage, filePath), { force: true }));
+  const fileData = { caseId: linked.id, fileName: '盖章合同.pdf', filePath, fileType: 'application/pdf', fileSize: bytes.length, uploadedBy: finance.userId, category: '合同附件' };
+  const included = await prisma.caseFile.create({ data: fileData });
+  const other = await prisma.caseFile.create({ data: { ...fileData, fileName: '未送审旧合同.pdf' } });
+  await prisma.caseSealRequest.create({ data: {
+    caseId: linked.id, contractId: contract.id, registrationId: randomUUID(), assigneeId: reviewer.id,
+    submittedBy: finance.userId, status: 'STAMPED', stampedFileIds: [included.id], snapshot: {},
+  } });
+
+  const create = await app.httpRequest().post('/api/v1/invoices').set(bearer(finance.token))
+    .send({ contractId: contract.id, amount: '1000', reviewerId: reviewer.id }).expect(200);
+  const resource = `/api/v1/invoices/${create.body.data.id}`;
+  const fileUrl = `${resource}/review-files/${included.id}`;
+  const firstRead = await app.httpRequest().get(resource).set(bearer(firstToken)).expect(200);
+  assert.equal(firstRead.headers['cache-control'], 'private, no-store');
+  assert.equal(firstRead.body.data.reviewMaterials.source, 'SUBMITTED');
+  assert.equal(firstRead.body.data.reviewMaterials.caseNo, linked.caseNo);
+  assert.equal(firstRead.body.data.reviewMaterials.customerName, customer.name);
+  assert.equal(firstRead.body.data.reviewMaterials.contractAmount, '12000.00');
+  assert.deepEqual(firstRead.body.data.reviewMaterials.attachments, [{ id: included.id, fileName: included.fileName }]);
+
+  const original = await app.httpRequest().get(fileUrl).set(bearer(firstToken)).expect(200);
+  assert.equal(original.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(original.body, bytes);
+  const preview = await app.httpRequest().get(fileUrl + '?preview=1').set(bearer(firstToken)).expect(200);
+  assert.equal(preview.headers['x-oa-preview'], 'pdf');
+  await app.httpRequest().get(`${resource}/review-files/${other.id}`).set(bearer(firstToken)).expect(404);
+  await app.httpRequest().get(fileUrl).set(bearer(alternateToken)).expect(404);
+  await app.httpRequest().get(fileUrl).expect(401);
+  const financialView = await app.httpRequest().get(resource).set(bearer(finance.token)).expect(200);
+  assert.equal(financialView.body.data.reviewMaterials, undefined);
+  await app.httpRequest().get(fileUrl).set(bearer(finance.token)).expect(404);
+
+  await prisma.contract.update({ where: { id: contract.id }, data: { amount: '13000' } });
+  await app.httpRequest().post(`${resource}/assign-reviewer`).set(bearer(finance.token))
+    .send({ reviewerId: alternate.id, version: 1 }).expect(200);
+  await app.httpRequest().get(fileUrl).set(bearer(firstToken)).expect(404);
+  const nextRead = await app.httpRequest().get(resource).set(bearer(alternateToken)).expect(200);
+  assert.deepEqual(nextRead.body.data.reviewMaterials, firstRead.body.data.reviewMaterials);
+  await app.httpRequest().get(fileUrl).set(bearer(alternateToken)).expect(200);
+  await prisma.rolePermission.deleteMany({ where: { roleId: role.id } });
+  const revoked = await app.httpRequest().get(resource).set(bearer(alternateToken)).expect(200);
+  assert.equal(revoked.body.data.reviewMaterials, undefined);
+  await app.httpRequest().get(fileUrl).set(bearer(alternateToken)).expect(404);
+  await prisma.rolePermission.create({ data: { roleId: role.id, permissionId: 'permission:invoice.review.materials' } });
+  await prisma.caseFile.update({ where: { id: included.id }, data: { retiredAt: new Date() } });
+  await app.httpRequest().get(fileUrl).set(bearer(alternateToken)).expect(404);
+  await prisma.caseFile.update({ where: { id: included.id }, data: { retiredAt: null } });
+  await app.httpRequest().post(`${resource}/approve`).set(bearer(alternateToken)).send({}).expect(200);
+  const history = await app.httpRequest().get(resource).set(bearer(alternateToken)).expect(200);
+  assert.equal(history.body.data.reviewMaterials.attachmentsAvailable, false);
+  assert.deepEqual(history.body.data.reviewMaterials.attachments, []);
+  assert.equal(history.body.data.reviewMaterials.contractAmount, '12000.00');
+  await app.httpRequest().get(fileUrl).set(bearer(alternateToken)).expect(404);
 });

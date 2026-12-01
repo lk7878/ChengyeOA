@@ -158,6 +158,7 @@ export const PERMISSION_CODES = [
   'invoice.create',
   'invoice.approve',
   'invoice.review.assigned',
+  'invoice.review.materials',
   'invoice.complete',
   'refund.read',
   'refund.create',

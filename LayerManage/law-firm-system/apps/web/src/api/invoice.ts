@@ -6,6 +6,18 @@ import type { PagedResult } from './types';
 export const INVOICE_STATUSES = ['PENDING', 'APPROVED', 'REJECTED', 'COMPLETED'] as const;
 export type InvoiceStatus = (typeof INVOICE_STATUSES)[number];
 
+export interface InvoiceReviewMaterials {
+  source: 'SUBMITTED' | 'BACKFILLED';
+  capturedAt: string;
+  contractNo: string;
+  contractAmount: string;
+  customerName: string;
+  caseNo: string | null;
+  submitterName: string | null;
+  attachments: { id: string; fileName: string }[];
+  attachmentsAvailable: boolean;
+}
+
 /** 镜像 apps/server app/application/finance/finance-projection.ts InvoiceRequestView（日期传输层为 ISO 串）。 */
 export interface InvoiceView {
   caseId?: string | null;
@@ -21,6 +33,7 @@ export interface InvoiceView {
   contractNo?: string;
   caseNo?: string | null;
   reviewerLabel?: string;
+  reviewMaterials?: InvoiceReviewMaterials;
   canReview?: boolean;
   canAssignReviewer?: boolean;
   canComplete?: boolean;

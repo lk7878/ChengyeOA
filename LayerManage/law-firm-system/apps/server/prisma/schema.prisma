@@ -1107,6 +1107,7 @@ model InvoiceRequest {
   reason          String?
   status          String    @default("PENDING") // PENDING|APPROVED|REJECTED|COMPLETED
   reviewerId      String?
+  reviewMaterialSnapshot Json?
   reviewer        User? @relation("InvoiceReviewer", fields: [reviewerId], references: [id], onDelete: Restrict)
   approvedBy      String?
   approvedAt      DateTime?

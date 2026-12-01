@@ -64,13 +64,13 @@ test('designated invoice eligibility can be managed without general finance acce
   let role = await service.create({ name: '合成开票审核角色', basicOffice: false });
   role = await service.replacePermissions(role.id, { version: role.version, permissionCodes: ['approval.process'] });
   const group = (await service.otherFunctions(role.id)).groups.find(item => item.id === 'invoice_review');
-  assert.deepEqual(group?.codes, ['invoice.review.assigned']);
+  assert.deepEqual(group?.codes, ['invoice.review.assigned', 'invoice.review.materials']);
   assert.deepEqual(group.resources, []);
 
   role = await service.saveOtherFunctions(role.id, {
-    version: role.version, groupId: 'invoice_review', permissionCodes: ['invoice.review.assigned'],
+    version: role.version, groupId: 'invoice_review', permissionCodes: ['invoice.review.assigned', 'invoice.review.materials'],
   });
-  assert.deepEqual(role.permissionCodes.sort(), ['approval.process', 'invoice.review.assigned']);
+  assert.deepEqual(role.permissionCodes.sort(), ['approval.process', 'invoice.review.assigned', 'invoice.review.materials']);
   assert.deepEqual(role.dataScopeBindings, []);
   await assert.rejects(() => service.saveOtherFunctions(role.id, {
     version: role.version, groupId: 'invoice_review', permissionCodes: ['invoice.read'],

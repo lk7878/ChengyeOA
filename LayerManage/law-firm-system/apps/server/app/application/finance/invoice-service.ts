@@ -5,11 +5,14 @@ import { buildFinancialRecordScopeWhere, FinancialRecordScope } from './financia
 import { canonicalFinanceCase, assertFinancialCaseLink, financialCaseFilter, projectFinancialCases } from './financial-case-projection';
 // Lock the contract before any invoice write so capacity checks and reviewer changes serialize.
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 
 import { Contract, InvoiceRequest, Prisma, PrismaClient } from '@prisma/client';
 
 import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
 import { DataScopeService } from '../authorization/data-scope-service';
+import { effectiveUserRoleWhere } from '../authorization/effective-user-role';
 import { EventOutboxWriter, PrismaEventOutboxWriter } from '../events/event-outbox-writer';
 import { AuditActor } from '../master-data/master-data-types';
 import { PermissionCode } from '../../domain/authorization/authorization-types';
@@ -52,6 +55,14 @@ import {
 } from './finance-types';
 import { InvoiceRequestView, projectInvoiceRequest } from './finance-projection';
 import { activeEmployeeAccountWhere, eligibleInvoiceReviewerWhere, invoiceReviewerLabel, invoiceReviewerSelect } from './invoice-review-policy';
+
+import {
+  captureInvoiceReviewMaterials,
+  INVOICE_REVIEW_MATERIALS,
+  invoiceReviewFileScope,
+  parseInvoiceReviewMaterials,
+  type InvoiceReviewMaterialsView,
+} from './invoice-review-materials';
 
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 100;
@@ -140,15 +151,19 @@ export class InvoiceService {
 
     return this.prisma.$transaction(async tx => {
       const initial = await this.probeInvoice(tx, invoiceId, scopeWhere);
-      await this.lockContract(tx, initial.contractId);
+      const contract = await this.lockContract(tx, initial.contractId);
       const invoice = await this.probeInvoice(tx, invoiceId, scopeWhere);
       check(invoice.status === 'PENDING', '只有待审核的开票申请可指定审核人', 409);
       await this.requireEligibleReviewer(tx, reviewerId, invoice.createdBy);
       if (invoice.reviewerId === reviewerId) return projectInvoiceRequest(invoice);
       if (invoice.version !== version) throw new MasterDataError('VERSION_CONFLICT', 409);
+      check(invoice.customerId === contract.customerId, '开票申请与关联合同的客户不一致，请核对单据', 409);
+      const caseId = invoice.caseId ?? await canonicalFinanceCase(tx, contract.id);
+      const reviewMaterialSnapshot = invoice.reviewMaterialSnapshot ??
+        await captureInvoiceReviewMaterials(tx, contract, caseId, invoice.createdBy, 'BACKFILLED');
       const after = await tx.invoiceRequest.update({
         where: { id: invoice.id },
-        data: { reviewerId, updatedBy: this.actor.actorUserId, version: { increment: 1 } },
+        data: { reviewerId, reviewMaterialSnapshot, updatedBy: this.actor.actorUserId, version: { increment: 1 } },
       });
       await this.closeReviewNotification(tx, invoice);
       await this.notifyReviewer(tx, after);
@@ -420,16 +435,79 @@ export class InvoiceService {
       const scope = await this.completionScope();
       if (scope) canComplete = await this.matchesInvoiceScope(invoice.id, scope);
     }
+    const reviewMaterials = invoice.reviewerId === this.actor.actorUserId
+      ? await this.getReviewMaterials(invoice.id)
+      : undefined;
     const { contract, case: linkedCase, reviewer, ...request } = invoice;
     return {
       ...projectInvoiceRequest(request),
       contractNo: contract.contractNo,
       caseNo: linkedCase?.caseNo ?? contract.case?.caseNo ?? null,
       ...(reviewer ? { reviewerLabel: invoiceReviewerLabel(reviewer) } : {}),
+      ...(reviewMaterials ? { reviewMaterials } : {}),
       canReview,
       canAssignReviewer,
       canComplete,
     };
+  }
+
+  private async getReviewMaterials(id: string): Promise<InvoiceReviewMaterialsView | undefined> {
+    const invoice = await this.materialInvoice(id);
+    const snapshot = invoice && parseInvoiceReviewMaterials(invoice.reviewMaterialSnapshot);
+    if (!invoice || !snapshot) return undefined;
+    const attachmentsAvailable = invoice.status === 'PENDING';
+    const attachments = attachmentsAvailable && snapshot.fileIds.length
+      ? await this.prisma.caseFile.findMany({
+          where: invoiceReviewFileScope(snapshot, invoice.contractId),
+          select: { id: true, fileName: true },
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        })
+      : [];
+    const { source, capturedAt, contractNo, contractAmount, customerName, caseNo, submitterName } = snapshot;
+    return { source, capturedAt, contractNo, contractAmount, customerName, caseNo, submitterName, attachments, attachmentsAvailable };
+  }
+
+  private materialInvoice(id: string) {
+    return this.prisma.invoiceRequest.findFirst({
+      where: {
+        id,
+        AND: [
+          this.assignedReviewerScope(),
+          { contract: { deletedAt: null }, reviewer: { userRoles: { some: {
+            ...effectiveUserRoleWhere(),
+            role: { type: 'BUSINESS', status: 'ENABLED', permissions: { some: {
+              permission: { code: INVOICE_REVIEW_MATERIALS, status: 'ENABLED' },
+            } } },
+          } } } },
+        ],
+      },
+      select: { contractId: true, status: true, reviewMaterialSnapshot: true },
+    });
+  }
+
+  private async requireReviewFile(invoiceId: string, fileId: string) {
+    const invoice = await this.materialInvoice(invoiceId);
+    const snapshot = invoice && parseInvoiceReviewMaterials(invoice.reviewMaterialSnapshot);
+    check(invoice?.status === 'PENDING' && snapshot?.fileIds.includes(fileId), '审批附件不存在或不可访问', 404);
+    const file = await this.prisma.caseFile.findFirst({
+      where: { AND: [{ id: fileId }, invoiceReviewFileScope(snapshot, invoice.contractId)] },
+      select: { fileName: true, filePath: true },
+    });
+    check(file && /^[\w-]+$/.test(file.filePath), '审批附件不存在或不可访问', 404);
+    return file;
+  }
+
+  async readReviewFile(id: string, inputFileId: string): Promise<{ fileName: string; bytes: Buffer }> {
+    const invoiceId = normalizeRequiredText(id, 1, 100);
+    const fileId = normalizeRequiredText(inputFileId, 1, 100);
+    const file = await this.requireReviewFile(invoiceId, fileId);
+    const bytes = await readFile(path.join(process.cwd(), 'var', 'storage', 'case-files', file.filePath)).catch((): null => null);
+    check(bytes, '审批附件不存在或不可访问', 404);
+    return { fileName: file.fileName, bytes };
+  }
+
+  async checkReviewFile(id: string, fileId: string) {
+    await this.requireReviewFile(id, fileId);
   }
 
   private assignedReviewerScope(): Prisma.InvoiceRequestWhereInput {
@@ -625,8 +703,10 @@ export class InvoiceService {
             );
           }
           await this.requireEligibleReviewer(tx, data.reviewerId, data.createdBy);
+          const caseId = await canonicalFinanceCase(tx, data.contractId, requestedCaseId);
+          const reviewMaterialSnapshot = await captureInvoiceReviewMaterials(tx, contract, caseId, data.createdBy, 'SUBMITTED');
           const invoice = await tx.invoiceRequest.create({
-            data: { ...data, caseId: await canonicalFinanceCase(tx, data.contractId, requestedCaseId), requestNo: nextInvoiceNo() },
+            data: { ...data, caseId, reviewMaterialSnapshot, requestNo: nextInvoiceNo() },
           });
           await this.notifyReviewer(tx, invoice);
           const payload: InvoiceRequestedV1 = {

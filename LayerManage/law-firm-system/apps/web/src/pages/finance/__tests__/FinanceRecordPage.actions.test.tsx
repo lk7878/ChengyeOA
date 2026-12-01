@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { beforeEach, expect, test, vi } from 'vitest';
+import type { InvoiceView } from '@/api/invoice';
 import FinanceRecordPage, { type FinanceKind } from '../FinanceRecordPage';
 import { useAuthStore } from '@/stores/authStore';
 import type { PermissionCode } from '@/features/authorization/types';
@@ -62,7 +63,7 @@ function permissions(codes: PermissionCode[]) {
     },
   });
 }
-function open(kind: FinanceKind, status = 'PENDING', invoiceFlags: { reviewerId?: string; canReview?: boolean; canComplete?: boolean } = {}) {
+function open(kind: FinanceKind, status = 'PENDING', invoiceFlags: Partial<InvoiceView> = {}) {
   mocks.detail.mockResolvedValue({ data: { ...record, status, ...invoiceFlags } });
   return render(
     <MemoryRouter initialEntries={['/record/original-id']}>
@@ -171,4 +172,27 @@ test('pending receipt cancellation requires reason and preserves the original id
   await waitFor(()=>expect(mocks.cancel).toHaveBeenCalledWith('original-id',{reason:'重复',version:7}));
   expect(mocks.confirm).not.toHaveBeenCalled();expect(mocks.void).not.toHaveBeenCalled();
   expect(await screen.findByText('已取消')).toBeInTheDocument();
+});
+
+
+test('assigned reviewer sees the materials inside the invoice and retains the summary after processing', async () => {
+  permissions(['case.read', 'contract.read']);
+  const materials: NonNullable<InvoiceView['reviewMaterials']> = {
+    source: 'BACKFILLED', capturedAt: '2026-12-01T00:00:00Z', customerName: '合成客户',
+    contractNo: 'CX-100', contractAmount: '45000.00', caseNo: 'CA-100', submitterName: '合成财务',
+    attachmentsAvailable: true, attachments: [{ id: 'pdf', fileName: '签章.pdf' }],
+  };
+  open('invoice', 'PENDING', { reviewerId: 'chosen', canReview: true, caseId: 'case-id', contractId: 'contract-id', reviewMaterials: materials });
+  expect(await screen.findByText('合成客户')).toBeInTheDocument();
+  expect(screen.getByText('资料补录时间')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '签章.pdf' })).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: /关联合同|关联案件|CX-100|CA-100/ })).not.toBeInTheDocument();
+
+  mocks.detail.mockResolvedValue({ data: {
+    ...record, status: 'APPROVED', version: record.version + 1,
+    reviewMaterials: { ...materials, attachmentsAvailable: false, attachments: [] },
+  } });
+  fireEvent.click(screen.getByRole('button', { name: /刷\s*新/ }));
+  expect(await screen.findByText('审批资料摘要')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '签章.pdf' })).not.toBeInTheDocument();
 });

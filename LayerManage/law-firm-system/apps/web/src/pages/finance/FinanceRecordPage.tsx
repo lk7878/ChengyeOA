@@ -27,6 +27,7 @@ import { BusinessTableLinks } from '@/features/crm/BusinessWorkspacePage';
 import type { PermissionCode } from '@/features/authorization/types';
 import FinanceCreatePage from './FinanceCreatePage';
 import InvoiceReviewerField from './InvoiceReviewerField';
+import InvoiceReviewMaterials from './InvoiceReviewMaterials';
 
 export type FinanceKind = 'payment' | 'invoice' | 'refund' | 'cost';
 type RecordView = PaymentView | InvoiceView | RefundView | CostView;
@@ -146,6 +147,7 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
   const permission = (name: ActionName) =>
     (kind + '.' + (name === 'cancel' ? 'confirm' : name === 'reject' ? 'approve' : name === 'edit' ? 'update' : name)) as PermissionCode;
   const invoice = kind === 'invoice' ? record as InvoiceView | undefined : undefined;
+  const useReviewMaterials = Boolean(invoice?.canReview || invoice?.reviewMaterials);
   const canAct = (name: ActionName) => {
     if (invoice) {
       if (name === 'assignReviewer') return invoice.canAssignReviewer === true;
@@ -301,7 +303,7 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
                           ? record.requestNo
                           : record.id,
                   },
-                  { key: 'amount', label: '金额（元）', children: formatMoney(record.amount) },
+                  { key: 'amount', label: invoice ? '申请开票金额（元）' : '金额（元）', children: formatMoney(record.amount) },
                   ...('sourceRecordId' in record && record.sourceRecordId ? [
                     {key:'actualAmount',label:'实际退费金额',children:formatMoney(record.actualAmount)},
                     {key:'refundPaidAt',label:'退费时间',children:record.paidAt?formatBusinessDate(record.paidAt):'—'},
@@ -327,12 +329,12 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
                         },
                       ]
                     : []),
-                  ...('contractId' in record
+                  ...('contractId' in record && !invoice?.reviewMaterials
                     ? [
                         {
                           key: 'contract',
                           label: '关联合同',
-                          children: !record.contractId ? '无需合同' : hasPermission('contract.read') ? (
+                          children: !record.contractId ? '无需合同' : !useReviewMaterials && hasPermission('contract.read') ? (
                             <Link to={'/contracts/' + record.contractId}>{invoice?.contractNo || '打开关联合同'}</Link>
                           ) : (
                             invoice?.contractNo || '按单据权限查看'
@@ -341,7 +343,7 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
                       ]
                     : []),
                   ...('financeTaskId' in record && record.financeTaskId ? [{ key: 'financeTask', label: '案件财务待办', children: <Link to="/payments?caseFinance=1">查看案件财务待办</Link> }] : []),
-                  ...('linkedCase' in record && record.linkedCase
+                  ...('linkedCase' in record && record.linkedCase && !useReviewMaterials
                     ? [
                         {
                           key: 'case',
@@ -354,7 +356,7 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
                         },
                       ]
                     : []),
-                  ...('caseId' in record && record.caseId && hasPermission('case.read')
+                  ...('caseId' in record && record.caseId && !useReviewMaterials && hasPermission('case.read')
                     ? [
                         {
                           key: 'case',
@@ -363,7 +365,7 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
                         },
                       ]
                     : []),
-                  ...(invoice?.caseNo && (!invoice.caseId || !hasPermission('case.read'))
+                  ...(invoice?.caseNo && !invoice.reviewMaterials && (useReviewMaterials || !invoice.caseId || !hasPermission('case.read'))
                     ? [{ key: 'caseNo', label: '案件编号', children: invoice.caseNo }]
                     : []),
                   ...('method' in record
@@ -441,6 +443,7 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
                 ]}
               />
             </Card>
+            {invoice?.reviewMaterials && <InvoiceReviewMaterials invoiceId={invoice.id} materials={invoice.reviewMaterials} />}
           </>
         )
       )}
