@@ -1,3 +1,4 @@
+import { notifyApprovedCaseRefunds } from '../../app/application/workflow/case-refund-finance-notice';
 import { WorkflowService } from '../../app/application/workflow/workflow-service';
 import { createInvoiceReviewerFixture, issuedInvoiceFixture } from '../helpers/invoice-reviewer';
 import { seedCaseNumbering } from '../helpers/case-numbering';
@@ -124,6 +125,16 @@ test('case refund creates one financial application; approved execution writes b
 test('case refund approval requires a complete current record and releases the same finance request', async () => {
   const { a, r, row, contract, vals, create } = await setup();
   const applicant = new WorkflowService(db, ctx);
+  const systemRole = await db.role.create({ data: {
+    name: '合成系统权限', code: 'SYSTEM_SUPER_ADMIN', type: 'SYSTEM',
+  } });
+  const financeEmployee = await db.employee.create({ data: {
+    employeeNo: key(), name: '合成财务人员', phone: '13900000000',
+    type: 'FINANCE', entryDate: new Date('2025-01-01'), status: 'FORMAL',
+  } });
+  const financeUser = await db.user.create({ data: { username: key(), password: 'unused', employeeId: financeEmployee.id } });
+  await db.userRole.createMany({ data: [user, financeUser.id].map(userId =>
+    ({ userId, roleId: systemRole.id, validFrom: new Date('2000-01-01') })) });
   const reviewUser = await db.user.create({ data: { username: key(), password: 'unused' } });
   const reviewRole = await db.role.create({ data: { name: '合成退费审核人', code: key(), type: 'BUSINESS',
     permissions: { create: ['approval.read', 'approval.process'].map(code => ({ permission: { connect: { code } } })) },
@@ -185,8 +196,36 @@ test('case refund approval requires a complete current record and releases the s
   const approved = await reviewer.act(resubmitted.id, { action: 'APPROVE', version: resubmitted.version }, key());
   assert.equal(approved.status, 'APPROVED');
   assert.equal(approved.relationSnapshots.refund.version, amended.version);
+  const locked = (await svc.record(r.table.id, todo.recordId)).record;
+  assert.equal(locked.writable, false);
+  assert.equal(locked.refundApproved, true);
+  assert.equal(locked.values[Object.keys(vals(r, { refundStatus: '' }))[0]], '案件审批已通过 · 待财务核准');
+  await assert.rejects(edit(amended.version, { amount: '10', recipientAccount: '000042' }), /CASE_REFUND_APPROVED_LOCKED/);
+  await assert.rejects(svc.reverseRecordOperation(r.table.id, amended.operationId, { direction: 'undo' }, key()), /CASE_REFUND_APPROVED_LOCKED/);
+  await notifyApprovedCaseRefunds(db);
+  await notifyApprovedCaseRefunds(db);
+  const notices = await db.notification.findMany({ where: { relatedType: 'CASE_REFUND_FINANCE', relatedId: request.id } });
+  assert.deepEqual(notices.map(n => [n.userId, n.routeUrl]), [[financeUser.id, '/refunds/' + request.id]]);
+  assert.equal(notices[0].content, request.requestNo);
+
+  const correction = await applicant.start({
+    definitionId: definition.id, title: '合成退费更正', content: { refund: todo.recordId },
+    correctionOf: approved.id, caseRefundVersion: amended.version,
+    caseRefundChanges: vals(r, { amount: '70', recipientAccount: '000042' }),
+  }, key());
+  assert.equal((await db.refundRequest.findUniqueOrThrow({ where: { id: request.id } })).amount.toFixed(2), '80.00');
+  await assert.rejects(finance.approveRefundRequest(request.id, {}), /财务办理已暂停/);
+  const corrected = await reviewer.act(correction.id, { action: 'APPROVE', version: correction.version }, key());
+  assert.equal(corrected.relationSnapshots.refund.version, amended.version + 1);
+  assert.equal((await applicant.detail(approved.id)).relationSnapshots.refund.version, amended.version);
+  assert.equal((await svc.record(r.table.id, todo.recordId)).record.writable, false);
+  const financialRecord = await db.refundRequest.findUniqueOrThrow({ where: { id: request.id } });
+  assert.equal(financialRecord.amount.toFixed(2), '70.00');
+  assert.equal(financialRecord.recipientAccount, '000042');
+  await notifyApprovedCaseRefunds(db);
+  assert.equal(await db.notification.count({ where: { relatedType: 'CASE_REFUND_FINANCE', relatedId: request.id } }), 2);
   const financiallyApproved = await finance.approveRefundRequest(request.id, {});
-  assert.equal(financiallyApproved.amount, '80.00');
+  assert.equal(financiallyApproved.amount, '70.00');
   assert.equal(financiallyApproved.status, 'APPROVED');
   await assert.rejects(finance.executeRefundRequest(request.id, {}), /REFUND_EXECUTION_DETAILS_REQUIRED/);
   const table = await svc.createTable(base, { name: '审批后退费业务', source: 'REFUNDS' }, key());
@@ -197,7 +236,7 @@ test('case refund approval requires a complete current record and releases the s
   } });
   await svc.saveRecord(table.id, request.id, {
     schemaVersion: detail.table.schemaVersion, version: financiallyApproved.version,
-    values: { [financeField('actualAmount')]: '80', [financeField('paidAt')]: '2026-10-21T03:00:00.000Z', [financeField('voucherFiles')]: [file.id] },
+    values: { [financeField('actualAmount')]: '70', [financeField('paidAt')]: '2026-10-21T03:00:00.000Z', [financeField('voucherFiles')]: [file.id] },
   }, key());
   assert.equal((await finance.executeRefundRequest(request.id, {})).status, 'EXECUTED');
   assert.equal(await db.refundRequest.count({ where: { sourceRecordId: todo.recordId } }), 1);

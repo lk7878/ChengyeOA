@@ -51,6 +51,8 @@ export interface Instance {
   definitionId: string;
   correctionOf?: string;
   canCorrect?: boolean;
+  caseRefundReview?: boolean;
+  caseRefundChanges?: Values;
   title: string;
   applicantId: string;
   status: string;

@@ -46,7 +46,8 @@ export default function GridCell({
       ),
   );
   const financeReadonly = ['receiptDetails','receiptTotal','refundTotal','netReceiptTotal','receiptFiles'].includes(field.options.businessKey || '') || ['actualRefundAmount','refundPaidAt','refundStatus','refundReceiptLookup'].includes(field.options.lifecycleKey || '');
-  const readonlyReason = financeReadonly ? '财务数据仅限财务部录入，此处为自动同步' : row.readonlyFields?.includes(field.id)
+  const readonlyReason = financeReadonly ? '财务数据仅限财务部录入，此处为自动同步' : row.refundApproved
+    ? '退费审批已通过。请从原审批单提交更正申请。' : row.readonlyFields?.includes(field.id)
     ? '此字段从关联合同或客户档案同步，请在来源记录中维护。'
     : !field.writable
     ? field.options.lifecycleKey ? fieldHint(field) : field.options.businessKey

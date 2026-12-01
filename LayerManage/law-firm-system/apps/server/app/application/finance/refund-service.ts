@@ -270,6 +270,7 @@ export class RefundService {
       const contract = await this.lockContract(tx, refund.contractId);
 
       this.assertTransitionOrReplay(refund, 'reject', 'REJECTED');
+      if (refund.status === 'PENDING') await requireCaseRefundReview(tx, refund.sourceRecordId);
       const flipped = await tx.refundRequest.updateMany({
         where: { id: refund.id, version: refund.version, status: 'PENDING' },
         data: {

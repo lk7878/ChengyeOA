@@ -4,21 +4,25 @@ import FieldInput from '@/features/workspaces/FieldInput';
 import { errorMessage, post } from '@/features/workspaces/api';
 import { changedValues } from '@/features/workspaces/editing';
 import type { RecordRow, TableDetail } from '@/features/workspaces/types';
-import { caseRefundSupplementFields } from '../../../../../server/app/domain/workflow/case-refund-fields';
+import { caseRefundRequiredFields, caseRefundSupplementFields } from '../../../../../server/app/domain/workflow/case-refund-fields';
 
-export default function RefundRelationEditor({ schema, row, onClose, onSaved }: {
+export default function RefundRelationEditor({ schema, row, onClose, onSaved, amendment }: {
   schema: TableDetail;
   row: RecordRow;
   onClose: () => void;
   onSaved: () => void;
+  amendment?: { values: Record<string, unknown>; onChange: (changes: Record<string, unknown>) => void };
 }) {
-  const [values, setValues] = useState(row.values);
+  const [values, setValues] = useState({ ...row.values, ...amendment?.values });
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const title = amendment ? '填写拟更正资料' : '补录退费资料';
+  const allowed = amendment ? Object.keys(caseRefundRequiredFields) : caseRefundSupplementFields;
   const fields = schema.fields.filter(field => field.writable && !field.options.worksheetMasked &&
-    !row.readonlyFields?.includes(field.id) && caseRefundSupplementFields.includes(field.options.lifecycleKey ?? ''));
+    !row.readonlyFields?.includes(field.id) && allowed.includes(field.options.lifecycleKey ?? ''));
   async function save() {
     const changes = changedValues(row.values, Object.fromEntries(fields.map(field => [field.id, values[field.id]])));
+    if (amendment) { amendment.onChange(changes); onClose(); return; }
     if (!Object.keys(changes).length) { onClose(); return; }
     setSaving(true);
     setError('');
@@ -34,9 +38,9 @@ export default function RefundRelationEditor({ schema, row, onClose, onSaved }: 
     }
   }
   return (
-    <Drawer open aria-label="补录退费资料" title="补录退费资料" size="large" onClose={saving ? undefined : onClose} mask={{ closable: false }}
+    <Drawer open aria-label={title} title={title} size="large" onClose={saving ? undefined : onClose} mask={{ closable: false }}
       extra={<Space><Button disabled={saving} onClick={onClose}>取消</Button>
-        <Button type="primary" loading={saving} onClick={() => void save()}>保存退费资料</Button></Space>}>
+        <Button type="primary" loading={saving} onClick={() => void save()}>{amendment ? '确认拟更正资料' : '保存退费资料'}</Button></Space>}>
       {error && <Alert type="error" title={error} />}
       <Form layout="vertical" disabled={saving}>
         {fields.map(field => (

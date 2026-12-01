@@ -2,6 +2,7 @@ import { message } from 'antd';
 
 const reported = new WeakSet<object>();
 const messages: Record<string, string> = {
+  CASE_REFUND_APPROVED_LOCKED: '案件退费审批已通过。请从原审批单提交更正申请。',
   FINANCE_RECEIPT_HAS_REFUND: '此收款已有退款申请或执行记录，不能修改、删除或冲销，请先核对关联退费。',
   LIFECYCLE_REFUND_TARGET_UNAVAILABLE: '请先在当前应用配置唯一的退费管理表及必要字段，再保存需退款状态。',
   LIFECYCLE_FINANCE_LOCKED: '关联退费已进入财务审批或执行流程，不能修改申请、删除来源记录或撤回需退款状态。',

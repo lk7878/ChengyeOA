@@ -20,10 +20,11 @@ export interface RefundReference {
   missing: string[];
 }
 
-export default function RelationPicker({ tableId, value, onChange, disabled = false, field, saved, onRefundReady }: {
+export default function RelationPicker({ tableId, value, onChange, disabled = false, field, saved, onRefundReady, refundAmendment }: {
   tableId: string; value?: string; onChange: (id: string | undefined) => void; disabled?: boolean;
   field?: FormField; saved?: RelationSnapshot;
   onRefundReady?: (reference: RefundReference | undefined) => void;
+  refundAmendment?: { values: Record<string, unknown>; onChange: (changes: Record<string, unknown>) => void };
 }) {
   const [rows, setRows] = useState<RelationRecord[]>([]);
   const [schema, setSchema] = useState<TableDetail>();
@@ -78,12 +79,14 @@ export default function RelationPicker({ tableId, value, onChange, disabled = fa
   const refundRecord = refundEnabled && selected?.id === value ? selected : undefined;
   const missing = schema && refundRecord ? caseRefundMissingFields(schema.fields, refundRecord.values) : [];
   const config = field ?? { key: 'record', label: '业务记录', type: 'relation', tableId };
-  const snapshot = frozen ?? (selected && selected.id === value && schema ? relationSnapshot(config, schema.fields, selected) : undefined);
+  const projected = selected && refundEnabled && refundAmendment
+    ? { ...selected, values: { ...selected.values, ...refundAmendment.values } } : selected;
+  const snapshot = frozen ?? (projected && projected.id === value && schema ? relationSnapshot(config, schema.fields, projected) : undefined);
   const options = schema ? rows.map(r => ({ value: r.id, label: relationSnapshot(config, schema.fields, r).label })) : [];
   if (value && !options.some(o => o.value === value)) options.push({ value, label: snapshot?.label ?? (detailLoading ? '正在加载关联记录…' : '关联记录不可读取') });
   return <div>
     <Space.Compact style={{ width: '100%' }}>
-      <Select aria-label={field?.label ?? '关联业务记录'} style={{ width: '100%' }} disabled={disabled || !!saved && refundEnabled}
+      <Select aria-label={field?.label ?? '关联业务记录'} style={{ width: '100%' }} disabled={disabled || refundEnabled && (!!saved || !!refundAmendment)}
         loading={loading} showSearch allowClear optionFilterProp="label" value={value || undefined}
         onChange={onChange} placeholder="选择有权访问的业务记录" options={options} />
       {!disabled && rows.length < total && <Button loading={loading} onClick={() => setPage(p => p + 1)}>加载更多</Button>}
@@ -96,7 +99,8 @@ export default function RelationPicker({ tableId, value, onChange, disabled = fa
       <Space orientation="vertical" style={{ marginTop: 8 }}>
         {missing.length > 0 && <Alert type="warning" title={`待补齐：${missing.join('、')}`} />}
         <Space wrap>
-          {refundRecord.writable && <Button onClick={() => setEditing(refundRecord)}>补录退费资料</Button>}
+          {(refundAmendment ? refundRecord.refundCorrectionWritable : refundRecord.writable) &&
+            <Button onClick={() => setEditing(refundRecord)}>{refundAmendment ? '填写拟更正资料' : '补录退费资料'}</Button>}
           <Button href={'/cases?' + new URLSearchParams({ base: schema.table.baseId ?? '', table: tableId, record: refundRecord.id })}
             target="_blank" rel="noopener noreferrer">在退费管理表中打开</Button>
           <Button onClick={() => setRetry(current => current + 1)}>刷新退费资料</Button>
@@ -104,7 +108,7 @@ export default function RelationPicker({ tableId, value, onChange, disabled = fa
       </Space>
     )}
     {editing && schema?.table && (
-      <RefundRelationEditor schema={schema} row={editing} onClose={() => setEditing(undefined)}
+      <RefundRelationEditor schema={schema} row={editing} amendment={refundAmendment} onClose={() => setEditing(undefined)}
         onSaved={() => { setEditing(undefined); setRetry(current => current + 1); }} />
     )}
   </div>;

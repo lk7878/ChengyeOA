@@ -110,6 +110,8 @@ export interface TableDetail {
   employeeId: string | null;
 }
 export interface RecordRow {
+  refundApproved?: boolean;
+  refundCorrectionWritable?: boolean;
   canDeleteOwnDraft?: boolean;
   cancelPaymentVersion?: number;
   archiveCancelledPaymentVersion?: number;
