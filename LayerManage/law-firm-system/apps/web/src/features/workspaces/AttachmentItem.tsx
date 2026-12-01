@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { Button, message } from 'antd';
 import { authenticatedFetch, get } from './api';
 
-export default function AttachmentItem({ tableId, id }: { tableId: string; id: string }) {
+export default function AttachmentItem({ tableId, id, downloadUrl }: { tableId: string; id: string; downloadUrl?: string }) {
   const [loaded, setLoaded] = useState<{ tableId: string; id: string; name: string; mimeType: string }>();
   let metadata = loaded?.tableId === tableId && loaded.id === id ? loaded : undefined;
   if (id.startsWith('case-file:')) {
@@ -31,8 +31,8 @@ export default function AttachmentItem({ tableId, id }: { tableId: string; id: s
   }, [tableId, id]);
   if (!metadata) return <Button type="link" disabled>附件不可访问</Button>;
   const caseFile = id.startsWith('case-file:') ? JSON.parse(id.slice(10)) : undefined;
-  const url = caseFile ? '/api/v1/files/' + encodeURIComponent(caseFile.id) + '/download'
-    : '/api/v1/tables/' + encodeURIComponent(tableId) + '/files/' + encodeURIComponent(id);
+  const url = downloadUrl ?? (caseFile ? '/api/v1/files/' + encodeURIComponent(caseFile.id) + '/download'
+    : '/api/v1/tables/' + encodeURIComponent(tableId) + '/files/' + encodeURIComponent(id));
   const name = metadata.name;
   async function download() {
     try {

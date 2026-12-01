@@ -243,3 +243,43 @@ test('carries case file validation and not-found error codes', async () => {
   assert.equal(missingFile.body.message, 'CASE_FILE_NOT_FOUND');
   await administratorDelete(randomUUID(), 404);
 });
+
+test('assigned seal reviewer removes current attachment through API, retains download/preview history, and can upload again', async () => {
+  const session = await createFileSession([...FULL_FILE_PERMISSIONS, 'case.seal.manage']);
+  const outsider = await createFileSession(['case.seal.manage']);
+  const customerId = await seedCustomer();
+  const contract = await prisma.contract.create({ data: { contractNo: randomUUID(), contractType: 'FORMAL', title: '合成盖章合同', customerId, amount: 100, status: 'SIGNED', createdBy: session.userId } });
+  const parent = await prisma.case.create({ data: { caseNo: randomUUID(), title: '合成附件案件', caseType: '民事', customerId, contractId: contract.id, status: 'ACCEPTED', createdBy: session.userId, branchId: numberingOrganizationId } });
+  const seal = await prisma.caseSealRequest.create({ data: { caseId: parent.id, contractId: contract.id, registrationId: randomUUID(), assigneeId: session.userId, submittedBy: session.userId, status: 'STAMPED', snapshot: {} } });
+  const path = `/api/v1/case-seals/${seal.id}/attachments`;
+  try {
+    await app.httpRequest().get(`/api/v1/case-seals/for-case/${parent.id}`).expect(401);
+    await app.httpRequest().post(path).send({}).expect(401);
+    const payload = { version: 1, removeIds: [], reason: '补传文件', attachments: [{ fileName: '合同.txt', fileType: 'text/plain', category: '合同附件', base64: SAMPLE_BASE64 }] };
+    await app.httpRequest().post(path).set(bearer(outsider.token)).send(payload).expect(404);
+    await app.httpRequest().post(path).set(bearer(session.token)).send(payload).expect(200);
+    const detail = (await app.httpRequest().get(`/api/v1/case-seals/for-case/${parent.id}`).set(bearer(session.token)).expect(200)).body.data;
+    assert.equal(detail.canChangeAttachments, true);
+    const fileId = detail.stampedFiles[0].id;
+    const removal = { version: detail.version, removeIds: [fileId], attachments: [], reason: '误传移除' };
+    await app.httpRequest().post(path).set(bearer(session.token)).send(removal).expect(200);
+    await app.httpRequest().post(path).set(bearer(session.token)).send(removal).expect(409);
+    const history = (await app.httpRequest().get(`/api/v1/case-seals/${seal.id}`).set(bearer(session.token)).expect(200)).body.data;
+    assert.equal(history.stampedFiles.length, 0);
+    assert.equal(history.retiredFiles[0].id, fileId);
+    const filePath = `/api/v1/case-seals/${seal.id}/files/${fileId}`;
+    await app.httpRequest().get(filePath).set(bearer(outsider.token)).expect(404);
+    assert.equal((await app.httpRequest().get(filePath).set(bearer(session.token)).expect(200)).body.data.base64, SAMPLE_BASE64);
+    const preview = await app.httpRequest().get(filePath + '?preview=1').set(bearer(session.token)).expect(200);
+    assert.equal(preview.headers['x-oa-preview'], 'text');
+    assert.equal(preview.text ?? Buffer.from(preview.body).toString(), Buffer.from(SAMPLE_BASE64, 'base64').toString());
+    const list = (await app.httpRequest().get(`/api/v1/cases/${parent.id}/files`).set(bearer(session.token)).expect(200)).body.data;
+    assert.equal(list.total, 0);
+    await app.httpRequest().post(path).set(bearer(session.token)).send({ ...payload, version: history.version }).expect(200);
+    assert.equal((await prisma.contract.findUniqueOrThrow({ where: { id: contract.id } })).status, 'SIGNED');
+  } finally {
+    const fs = await import('node:fs/promises');
+    const path = await import('node:path');
+    for (const file of await prisma.caseFile.findMany({ where: { caseId: parent.id } })) await fs.rm(path.join(process.cwd(), 'var/storage/case-files', file.filePath), { force: true });
+  }
+});

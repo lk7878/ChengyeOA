@@ -552,7 +552,7 @@ export class QualityService {
     const row = await this.issue(id);
     await requireCaseAccess(this.db, this.ctx, row.caseId!, 'case.file.read');
     return this.db.caseFile.findMany({
-      where: { caseId: row.caseId },
+      where: { caseId: row.caseId, retiredAt: null },
       select: { id: true, fileName: true },
       take: 100,
       orderBy: { createdAt: 'desc' },
@@ -682,7 +682,7 @@ export class QualityService {
           if ((raw.fileIds as string[]).length)
             await requireCaseAccess(this.db, ctx, row.caseId, 'case.file.read', tx);
           for (const fileId of raw.fileIds as string[]) {
-            const file = await tx.caseFile.findFirst({ where: { id: fileId, caseId: row.caseId } });
+            const file = await tx.caseFile.findFirst({ where: { id: fileId, caseId: row.caseId, retiredAt: null } });
             if (!file) sopFail('QUALITY_NOT_FOUND', 404);
             const bytes = await materialBytes(file!);
             await tx.issueAttachment.create({

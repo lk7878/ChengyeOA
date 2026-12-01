@@ -1,3 +1,4 @@
+import { assertNoSealFileDeletion } from '../../app/application/case/seal-file-protection';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -20,7 +21,7 @@ test('lawyer registration freezes submitted content; designated manager rejects,
       const employee = await db.employee.create({ data: { employeeNo: name, name, phone: '0', type: 'LAWYER', entryDate: new Date() } });
       const user = await db.user.create({ data: { username: name, password: 'unused', employeeId: employee.id } });
       const role = await db.role.create({ data: { name, code: roleCode, type: roleCode === 'SYSTEM_SUPER_ADMIN' ? 'SYSTEM' : 'BUSINESS', permissions: { create: PERMISSION_CATALOG.filter(p => permissions.includes(p.code)).map(p => ({ permissionId: p.id })) } } });
-      const scope = await db.dataScope.create({ data: { name: name + '本人', scopeType: roleCode === 'MANAGER' ? 'ALL' : 'SELF' } });
+      const scope = await db.dataScope.create({ data: { name: name + '本人', scopeType: ['MANAGER','SEAL_ADMIN','SEAL_OTHER'].includes(roleCode) ? 'ALL' : 'SELF' } });
       await db.roleDataScope.create({ data: { roleId: role.id, resource: 'case', dataScopeId: scope.id } });
       await db.userRole.create({ data: { userId: user.id, roleId: role.id, validFrom: new Date(0) } });
       return await new AuthorizationContextLoader(db).load(user.id);
@@ -30,8 +31,8 @@ test('lawyer registration freezes submitted content; designated manager rejects,
     const lawyer = await person('chengyelj', 'LAWYER', permissions);
     const other = await person('chengyelzh', 'OTHER_LAWYER', permissions);
     const manager = await person('chengyelmj', 'MANAGER', permissions);
-    const sealer = await person('seal_test', 'SEAL_ADMIN', ['case.seal.manage']);
-    const otherSealer = await person('seal_other', 'SEAL_OTHER', ['case.seal.manage']);
+    const sealer = await person('seal_test', 'SEAL_ADMIN', ['case.seal.manage', 'case.read']);
+    const otherSealer = await person('seal_other', 'SEAL_OTHER', ['case.seal.manage', 'case.read']);
     const sealInput = { numberCode: 'MS', sealReviewerId: sealer.userId };
     await db.caseSource.create({ data: { name: '门市' } });
     const orgId = key();
@@ -41,7 +42,7 @@ test('lawyer registration freezes submitted content; designated manager rejects,
     const base = await owner.createBase(workspace.id, { name: '案件' }, key());
     const table = await owner.createTable(base.id, { name: '案件登记', source: 'CASES' }, key());
     const extraField = await db.collabField.create({ data: { tableId: table.id, name: '测试补充信息', type: 'TEXT' } });
-    for (const actor of [lawyer, other, manager]) await db.collabMember.create({ data: { workspaceId: workspace.id, principalId: actor.userId, role: 'EDITOR', rowScope: actor.userId === manager.userId ? 'ALL' : 'SELF' } });
+    for (const actor of [lawyer, other, manager, sealer, otherSealer]) await db.collabMember.create({ data: { workspaceId: workspace.id, principalId: actor.userId, role: 'EDITOR', rowScope: [manager.userId,sealer.userId,otherSealer.userId].includes(actor.userId) ? 'ALL' : 'SELF' } });
     const customer = await db.customer.create({ data: { customerNo: key(), name: '合成客户', phone: '0', phoneHash: key(), createdBy: lawyer.userId } });
     const row = await db.case.create({ data: { caseNo: key(), title: '合成登记案件', caseType: '合同纠纷', branchId: orgId, customerId: customer.id, createdBy: lawyer.userId, registrationRequired: true, intakeData:{fixedAgencyFee:'45000.00',region:'已审核地区',signedDate:'2026-11-01',caseSource:'门市'} } });
     const service = new CaseRegistrationService(db, lawyer);
@@ -125,6 +126,23 @@ test('lawyer registration freezes submitted content; designated manager rejects,
     await assert.rejects(new CaseSealService(db,lawyer).detail(task.id));
     await assert.rejects(new CaseSealService(db,otherSealer).detail(task.id));
     assert.equal((await new CaseSealService(db,otherSealer).list({})).total,0);
+    // Case scope and seal-review permission permit the name, not customer-directory data.
+    const nameId = schema.fields.find(f => f.options.businessKey === 'customerName')!.id;
+    const phoneId = schema.fields.find(f => f.options.businessKey === 'intake.customerPhone')!.id;
+    const sealGrid = new CollaborationService(db, sealer);
+    assert.equal(sealer.permissionCodes.includes('customer.read'), false);
+    assert.equal((await sealGrid.record(table.id, row.id)).record.values[nameId], '合成客户');
+    assert.equal((await sealGrid.query(table.id, {})).records.find(r => r.id === row.id)!.values[nameId], '合成客户');
+    assert.equal((await sealGrid.record(table.id, row.id)).record.values[phoneId] ?? null, null);
+    assert.equal((await new CollaborationService(db, otherSealer).record(table.id, row.id)).record.values[nameId], '合成客户');
+    const noSeal = { ...sealer, permissionCodes: sealer.permissionCodes.filter(p => p !== 'case.seal.manage'), grants: sealer.grants.filter(g => g.permissionCode !== 'case.seal.manage') };
+    assert.equal((await new CollaborationService(db, noSeal).record(table.id, row.id)).record.values[nameId], null);
+    const outsideId = key();
+    await db.organization.create({ data: { id: outsideId, code: outsideId, name: '范围外测试律所', type: 'FIRM', path: '/' + outsideId } });
+    const outsideCase = await db.case.create({ data: { caseNo: key(), title: '范围外案件', caseType: '合同纠纷', branchId: outsideId, customerId: customer.id, createdBy: lawyer.userId } });
+    assert.equal((await sealGrid.query(table.id, {})).records.some(r => r.id === outsideCase.id), false);
+    await assert.rejects(sealGrid.record(table.id, outsideCase.id));
+    await assert.rejects(seal.changeAttachments(task.id, { version: task.version, removeIds: [], attachments: [], reason: '测试' }));
     await assert.rejects(seal.stamp(task.id,{version:task.version,attachments:[]}),/上传盖章合同/);
     await assert.rejects(seal.correctNumber(task.id,{version:task.version,number:'invalid',reason:'测试'}));
     const corrected = `渝承民字（${year}）MS${year.slice(-2)}0002`;
@@ -144,6 +162,40 @@ test('lawyer registration freezes submitted content; designated manager rejects,
     assert.equal(Buffer.from((await seal.file(task.id,stamped.stampedFiles[0].id)).base64,'base64').toString(),'合成盖章合同');
     assert.equal((await db.contract.findUniqueOrThrow({where:{id:contract.id}})).status,'SIGNED');
     await assert.rejects(seal.correctNumber(task.id,{version:stamped.version,number:contract.contractNo,reason:'不能盖章后改号'}));
+    const originalId = stamped.stampedFiles[0].id;
+    const remove = { version: stamped.version, removeIds: [originalId], attachments: [], reason: '误传附件' };
+    await assert.rejects(new CaseSealService(db, otherSealer).changeAttachments(task.id, remove));
+    await assert.rejects(new CaseSealService(db, lawyer).changeAttachments(task.id, remove));
+    await assert.rejects(seal.changeAttachments(task.id, { ...remove, removeIds: [key()] }));
+    await assert.rejects(seal.changeAttachments(task.id, { ...remove, reason: ' ' }));
+    await assert.rejects(db.$transaction(tx => assertNoSealFileDeletion(tx, row.id, [originalId])), /保留历史/);
+    const beforeContract = await db.contract.findUniqueOrThrow({ where: { id: contract.id } });
+    await seal.changeAttachments(task.id, remove);
+    await assert.rejects(seal.changeAttachments(task.id, remove), /已变化/);
+    const removedDetail = await seal.forCase(row.id);
+    assert.equal(removedDetail.stampedFiles.length, 0);
+    assert.equal(removedDetail.retiredFiles[0].id, originalId);
+    assert.ok((await db.caseFile.findUniqueOrThrow({ where: { id: originalId } })).retiredAt);
+    assert.equal(Buffer.from((await seal.file(task.id, originalId)).base64, 'base64').toString(), '合成盖章合同');
+    await assert.rejects(db.$transaction(tx => assertNoSealFileDeletion(tx, row.id, [originalId])), /保留历史/);
+    const fileField = schema.fields.find(f => f.options.businessKey === 'files.合同附件')!.id;
+    assert.equal((await owner.record(table.id, row.id)).record.values[fileField], null);
+    assert.equal((await db.contract.findUniqueOrThrow({ where: { id: contract.id } })).version, beforeContract.version);
+    assert.equal(await db.payment.count(), 0);
+    assert.equal(await db.operationLog.count({ where: { targetId: task.id, action: 'CASE_SEAL_ATTACHMENTS_CHANGED' } }), 1);
+    const upload = { version: removedDetail.version, removeIds: [], attachments: [{ fileName: '正确合同.pdf', fileType: 'application/pdf', category: '合同附件', base64: Buffer.from('synthetic replacement').toString('base64') }], reason: '补传正确文件' };
+    await db.userRole.updateMany({where:{userId:sealer.userId},data:{revokedAt:new Date(),revokedByUserId:admin.userId,revokeReason:'隔离测试撤销印章管理员权限'}});
+    await assert.rejects(seal.changeAttachments(task.id, upload));
+    await db.userRole.updateMany({where:{userId:sealer.userId},data:{revokedAt:null,revokedByUserId:null,revokeReason:null}});
+    await seal.changeAttachments(task.id, upload);
+    const replaced = await seal.detail(task.id);
+    assert.equal(replaced.stampedFiles.length, 1);
+    assert.equal(replaced.retiredFiles.length, 1);
+    assert.match(JSON.stringify((await owner.record(table.id, row.id)).record.values[fileField]), /正确合同.pdf/);
+    assert.doesNotMatch(JSON.stringify((await owner.record(table.id, row.id)).record.values[fileField]), new RegExp(originalId));
+    await db.case.update({ where: { id: row.id }, data: { status: 'CLOSED' } });
+    assert.equal((await seal.detail(task.id)).canChangeAttachments, false);
+    await assert.rejects(seal.changeAttachments(task.id, { ...remove, version: replaced.version, removeIds: [replaced.stampedFiles[0].id] }), /状态/);
     for(const f of await db.caseFile.findMany({where:{caseId:row.id}})) await fs.rm(path.join(process.cwd(),'var/storage/case-files',f.filePath),{force:true});
 
   } finally {

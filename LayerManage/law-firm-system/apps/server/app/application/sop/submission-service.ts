@@ -209,7 +209,7 @@ export class SopSubmissionService {
         const frozen = [];
         for (const material of materials) {
           const file = task.caseId
-            ? await tx.caseFile.findFirst({ where: { id: material.fileId, caseId: task.caseId } })
+            ? await tx.caseFile.findFirst({ where: { id: material.fileId, caseId: task.caseId, retiredAt: null } })
             : await tx.sopSourceFile.findFirst({
                 where: { id: material.fileId, instanceId: task.sopInstanceId! },
               });
@@ -529,7 +529,7 @@ export class SopSubmissionService {
     const task = await requireSopTask(this.db, this.ctx, taskId, 'sop.report.read');
     if (!task.caseId) return new SopSourceFileService(this.db, this.actor, this.ctx).list(taskId, { page });
     await requireCaseAccess(this.db, this.ctx, task.caseId, 'case.file.read');
-    const where = { caseId: task.caseId };
+    const where: Prisma.CaseFileWhereInput = { caseId: task.caseId, retiredAt: null };
     const [total, list] = await this.db.$transaction([
       this.db.caseFile.count({ where }),
       this.db.caseFile.findMany({

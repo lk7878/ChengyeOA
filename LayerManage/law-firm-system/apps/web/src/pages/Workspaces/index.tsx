@@ -1,3 +1,4 @@
+import CaseContractAttachments from '@/features/workspaces/CaseContractAttachments';
 import { CASE_RELATION_TARGET, relationTargets } from '@/features/workspaces/relation-targets';
 import { FieldManagement } from '@/features/workspaces/FieldManagement';
 import CaseRegistration from '@/features/workspaces/CaseRegistration';
@@ -1830,7 +1831,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
             <Form layout="vertical">
               {(editing.field ? [editing.field] : fields).map((f) => (
                 <Form.Item key={f.id} label={fieldLabel(f)} required={f.required && f.writable && editing.row?.writable !== false} extra={fieldHint(f)}>
-                  <FieldInput
+                  {detail?.table.source === 'CASES' && editing.row && !f.writable && !f.options.worksheetMasked && !(editing.detail?.record ?? editing.row).readonlyFields?.includes(f.id) && f.options.businessKey === 'files.合同附件' ? <CaseContractAttachments key={editing.row.id} caseId={editing.row.id} tableId={tableId} value={(editing.detail?.record ?? editing.row).values[f.id]} onSaved={refresh} /> : <FieldInput
                     onPreview={values=>setEditing(old=>old?(f.options.medicalRelation?{...old,values:{...old.values,...values}}:{...old,preview:values}):old)}
                     displayText={editing.preview && f.options.lifecycleKey ? undefined : (editing.detail?.record ?? editing.row)?.displayValues?.[f.id]}
                     field={f}
@@ -1851,7 +1852,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                     onChange={(value) =>
                       setEditing((old) => (old ? { ...old, values: { ...old.values,...(f.options.medicalRelation&&!value?Object.fromEntries(fields.filter(f=>f.options.medicalAutofill).map(f=>[f.id,null])):{}), [f.id]: value } } : old))
                     }
-                  />
+                  />}
                 </Form.Item>
               ))}
             </Form>

@@ -98,7 +98,7 @@ export async function withAuthorizedCaseFiles(
   });
   const allowed = new Set(cases.map((row) => row.id));
   const files = await db.caseFile.findMany({
-    where: { caseId: { in: [...allowed] } },
+    where: { caseId: { in: [...allowed] }, retiredAt: null },
     orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
   });
   return rows.map((row) => ({

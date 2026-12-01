@@ -21,7 +21,7 @@ export async function sealReviewers(db: DB) {
 }
 
 export async function createSealRequest(tx: Prisma.TransactionClient, request: CaseRegistration, actorId: string) {
-  const row = await tx.case.findUniqueOrThrow({ where: { id: request.caseId }, include: { files: true, contract: true } });
+  const row = await tx.case.findUniqueOrThrow({ where: { id: request.caseId }, include: { files: { where: { retiredAt: null } }, contract: true } });
   // Historical pending approvals created before this workflow retain their previous behavior.
   if (!request.sealReviewerId) return;
   check((await sealReviewers(tx)).some(u => u.id === request.sealReviewerId), '印章管理员已停用或权限已撤销，请退回后重新选择', 409);
@@ -82,8 +82,59 @@ export class CaseSealService {
   async detail(id: string) {
     const row = await this.access(id);
     const changes = await this.db.operationLog.findMany({ where: { targetId: id, targetType: 'CASE_SEAL' }, orderBy: { createdAt: 'asc' }, select: { action: true, oldValues: true, newValues: true, createdAt: true } });
-    return { id: row.id, version: row.version, status: row.status, contractNo: row.contract.contractNo, snapshot: row.snapshot,
-      stampedAt: row.stampedAt, stampedFiles: await this.db.caseFile.findMany({ where: { caseId: row.caseId, id: { in: row.stampedFileIds as string[] } }, select: { id: true, fileName: true } }), changes };
+    return { id: row.id, caseId: row.caseId, version: row.version, status: row.status, canChangeAttachments: row.status === 'STAMPED' && ['ACCEPTED','PROCESSING'].includes(row.case.status), contractNo: row.contract.contractNo, snapshot: row.snapshot,
+      retiredFiles: await this.db.caseFile.findMany({ where: { caseId: row.caseId, retiredAt: { not: null } }, select: { id: true, fileName: true, fileType: true, retiredAt: true } }),
+      stampedAt: row.stampedAt, stampedFiles: await this.db.caseFile.findMany({ where: { caseId: row.caseId, id: { in: row.stampedFileIds as string[] } }, select: { id: true, fileName: true, fileType: true } }), changes };
+  }
+  async forCase(caseId: string) {
+    const actor = await this.auth();
+    const row = await this.db.caseSealRequest.findFirst({ where: { caseId,
+      ...(actor.isSystemSuperAdmin ? {} : { assigneeId: actor.userId }) }, select: { id: true } });
+    check(row, '盖章待办不存在或无权访问', 404);
+    return this.detail(row.id);
+  }
+
+  /** Remove current attachments without destroying the original seal evidence. */
+  async changeAttachments(id: string, input: { version: number; removeIds: string[]; attachments: unknown; reason: string }) {
+    assertExactKeys(input, ['version', 'removeIds', 'attachments', 'reason']);
+    await this.access(id);
+    check(Number.isInteger(input.version) && Array.isArray(input.removeIds) && input.removeIds.length <= 100 &&
+      input.removeIds.every(v => typeof v === 'string' && v.length > 0) && new Set(input.removeIds).size === input.removeIds.length,
+      '附件或版本无效');
+    check(typeof input.reason === 'string' && input.reason.trim().length > 0 && input.reason.length <= 500, '请填写附件变更原因');
+    const files = prepareAttachments(input.attachments);
+    check(files.every(f => f.category === '合同附件') && (files.length > 0 || input.removeIds.length > 0), '请选择需要移除或上传的合同附件');
+    try {
+      persistAttachments(files);
+      return await this.db.$transaction(async tx => {
+        const initial = await this.access(id, tx);
+        await tx.$queryRaw`SELECT id FROM "case" WHERE id=${initial.caseId} FOR UPDATE`;
+        const row = await this.access(id, tx);
+        check(row.status === 'STAMPED' && row.version === input.version, '附件已变化，请刷新后操作', 409);
+        check(['ACCEPTED','PROCESSING'].includes(row.case.status), '当前案件状态不允许修改附件', 409);
+        const current = row.stampedFileIds as string[];
+        check(input.removeIds.every(fileId => current.includes(fileId)), '文件不属于当前盖章附件', 409);
+        const removed = await tx.caseFile.findMany({ where: { caseId: row.caseId, id: { in: input.removeIds }, retiredAt: null } });
+        check(removed.length === input.removeIds.length, '附件已变化，请刷新后操作', 409);
+        // Referenced SOP evidence stays active until its business references are handled.
+        check(!await tx.satisfactionAssessment.count({where:{evidenceFileId:{in:input.removeIds}}}) &&
+          !await tx.issueAttachment.count({where:{fileId:{in:input.removeIds}}}) &&
+          !await tx.submissionAttachment.count({where:{fileId:{in:input.removeIds}}}), '附件已被业务材料引用，不能移除', 409);
+        await tx.caseFile.updateMany({ where: { id: { in: input.removeIds }, caseId: row.caseId }, data: { retiredAt: new Date() } });
+        const ids = current.filter(fileId => !input.removeIds.includes(fileId));
+        for (const file of files) {
+          const saved = await tx.caseFile.create({ data: { caseId: row.caseId, fileName: file.fileName, fileType: file.fileType,
+            fileSize: file.buffer.length, filePath: file.filePath, category: '合同附件', uploadedBy: this.actor.userId } });
+          ids.push(saved.id);
+        }
+        await tx.caseSealRequest.update({ where: { id }, data: { stampedFileIds: ids, version: { increment: 1 } } });
+        await tx.case.update({ where: { id: row.caseId }, data: { version: { increment: 1 }, updatedBy: this.actor.userId } });
+        await tx.operationLog.create({ data: { userId: this.actor.userId, action: 'CASE_SEAL_ATTACHMENTS_CHANGED', targetType: 'CASE_SEAL', targetId: id,
+          oldValues: JSON.stringify({ fileIds: current }), newValues: JSON.stringify({ fileIds: ids, removedIds: input.removeIds, reason: input.reason.trim() }) } });
+        await notifyDeliveryChange(tx, row.submittedBy, row.caseId);
+        return { saved: true };
+      });
+    } catch (error) { cleanAttachments(files); throw error; }
   }
   async correctNumber(id: string, input: { version: number; number: string; reason: string }) {
     assertExactKeys(input, ['version', 'number', 'reason']);
@@ -143,8 +194,8 @@ export class CaseSealService {
   async file(id: string, fileId: string) {
     const row = await this.access(id);
     const snapshot = row.snapshot as { files?: { id: string }[] };
-    check([...(snapshot.files || []).map(f => f.id), ...row.stampedFileIds as string[]].includes(fileId), '文件不属于此盖章待办', 404);
     const file = await this.db.caseFile.findFirst({ where: { id: fileId, caseId: row.caseId } });
+    check([...(snapshot.files || []).map(f => f.id), ...row.stampedFileIds as string[]].includes(fileId) || !!file?.retiredAt, '文件不属于此盖章待办', 404);
     check(file && path.basename(file.filePath) === file.filePath, '文件不存在', 404);
     const buffer = await fs.readFile(path.join(process.cwd(), 'var/storage/case-files', file.filePath));
     return { fileName: file.fileName, fileType: file.fileType, base64: buffer.toString('base64') };

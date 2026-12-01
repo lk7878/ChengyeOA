@@ -1,3 +1,4 @@
+import { assertNoSealFileDeletion } from './seal-file-protection';
 import { assertRegistrationEditable } from './registration-policy';
 import { requireCaseAccess } from './case-scope';
 // SPEC-042 Task 2: case-file-service —— 案件文件/证据台账（upload/list/download/remove）。
@@ -10,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 
 import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
 import { DataScopeService } from '../authorization/data-scope-service';
@@ -102,7 +103,7 @@ export class CaseFileService {
     const existing = await requireCaseAccess(this.prisma, this.authorizationContext, id, 'case.file.read');
     if (!existing) throw new CaseError(CASE_ERROR_CODES.CASE_NOT_FOUND, 404, 'case not found');
 
-    const where = { caseId: id };
+    const where: Prisma.CaseFileWhereInput = { caseId: id, retiredAt: null };
     const [total, rows] = await this.prisma.$transaction([
       this.prisma.caseFile.count({ where }),
       this.prisma.caseFile.findMany({
@@ -147,6 +148,7 @@ export class CaseFileService {
       const current = await tx.caseFile.findUnique({ where: { id } });
       if (!current) throw new CaseError(CASE_ERROR_CODES.CASE_FILE_NOT_FOUND, 404, 'case file not found');
       if (await tx.satisfactionAssessment.count({where:{evidenceFileId:id}}) || await tx.issueAttachment.count({where:{fileId:id}}) || await tx.submissionAttachment.count({where:{fileId:id}})) throw new MasterDataError('SOP_MATERIAL_REFERENCED',409);
+      await assertNoSealFileDeletion(tx, current.caseId, [id]);
       await tx.caseFile.delete({ where: { id } });
       await tx.case.update({ where: { id: parent.id }, data: { version: { increment: 1 }, updatedBy: this.actor.actorUserId } });
       await tx.operationLog.create({ data: {

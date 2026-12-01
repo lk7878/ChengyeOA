@@ -1,3 +1,4 @@
+import CaseContractAttachments from '@/features/workspaces/CaseContractAttachments';
 import { useEffect, useState } from 'react';
 import { Alert, Button, Form, Input, List, Space, Table, Tag, Typography, Upload, message } from 'antd';
 import type { UploadFile } from 'antd';
@@ -6,7 +7,7 @@ import Modal from '@/components/DraggableModal';
 import { get, post, errorMessage } from '@/features/workspaces/api';
 interface Item { id:string; status:string; case:{caseNo:string;title:string}; contract:{contractNo:string} }
 interface Detail {
-  id:string;version:number;status:string;contractNo:string;
+  id:string;caseId:string;version:number;status:string;contractNo:string;
   snapshot:{caseNo:string;title:string;registration:{registration:string};files:{id:string;fileName:string}[]};
   stampedFiles:{id:string;fileName:string}[];
   changes:{action:string;oldValues:string|null;newValues:string|null;createdAt:string}[];
@@ -94,8 +95,8 @@ export default function CaseSealsPage() {
         {detail.status==='PENDING'?<>
           <Typography.Paragraph>完成线下盖章后，上传盖章合同并确认。所有文件合计不超过 10 MB。</Typography.Paragraph>
           <Upload beforeUpload={()=>false} multiple fileList={files} onChange={({fileList})=>setFiles(fileList)} disabled={busy} accept=".pdf,.doc,.docx,.png,.jpg,.jpeg"><Button>上传盖章合同</Button></Upload>
-        </>:<List header="已盖章合同" dataSource={detail.stampedFiles} renderItem={f=><List.Item><Button type="link" onClick={()=>void download(f)}>{f.fileName}</Button></List.Item>}/>}
-        {detail.changes.length>0&&<details><summary>办理记录</summary>{detail.changes.map((c,i)=><p key={i}>{new Date(c.createdAt).toLocaleString()} · {c.action==='CASE_CONTRACT_STAMPED'?'已确认盖章':'编号更正'}<br/>{c.action==='CASE_CONTRACT_NUMBER_CORRECT'&&`${JSON.parse(c.oldValues||'{}').number} → ${JSON.parse(c.newValues||'{}').number}；${JSON.parse(c.newValues||'{}').reason}`}</p>)}</details>}
+        </>:<CaseContractAttachments caseId={detail.caseId} tableId="" value={[]} onSaved={()=>{void open(detail.id);}}/>}
+        {detail.changes.length>0&&<details><summary>办理记录</summary>{detail.changes.map((c,i)=><p key={i}>{new Date(c.createdAt).toLocaleString()} · {c.action==='CASE_CONTRACT_STAMPED'?'已确认盖章':c.action==='CASE_SEAL_ATTACHMENTS_CHANGED'?'附件变更':'编号更正'}<br/>{c.action==='CASE_SEAL_ATTACHMENTS_CHANGED'&&JSON.parse(c.newValues||'{}').reason}{c.action==='CASE_CONTRACT_NUMBER_CORRECT'&&`${JSON.parse(c.oldValues||'{}').number} → ${JSON.parse(c.newValues||'{}').number}；${JSON.parse(c.newValues||'{}').reason}`}</p>)}</details>}
       </>}
     </Modal>
   </main>;

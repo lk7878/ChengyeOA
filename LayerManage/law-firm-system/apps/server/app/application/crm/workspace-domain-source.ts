@@ -597,6 +597,12 @@ export class WorkspaceDomainSource {
         linked.customerName = Prisma.sql`(SELECT u.name FROM (SELECT b.id,b.name FROM customer b LEFT JOIN lead l ON l.id=b."sourceLeadId" WHERE ${await this.scope('CUSTOMERS', access)}) u WHERE u.id=b."customerId")`;
       else linked.customerName = Prisma.sql`NULL::text`;
     }
+    // Seal reviewers may read the customer's name on case rows they can already access.
+    // Case row/organization scope and worksheet field masking still apply; this grants
+    // neither customer-directory access nor phone/address fields.
+    if (table.source === 'CASES' && this.actor.permissionCodes.includes('case.seal.manage')) {
+      linked.customerName = Prisma.sql`(SELECT c.name FROM customer c WHERE c.id=b."customerId" AND c."deletedAt" IS NULL)`;
+    }
     if (table.source === 'PAYMENTS' || table.source === 'INVOICES') {
       linked.caseId = Prisma.sql`COALESCE(b."caseId", (SELECT fc.id FROM "case" fc WHERE fc."contractId"=b."contractId"), ${table.source === 'PAYMENTS' ? Prisma.sql`ft."caseId"` : Prisma.sql`NULL::text`})`;
     }
@@ -624,7 +630,7 @@ export class WorkspaceDomainSource {
           SELECT jsonb_agg('case-file:' || jsonb_build_object(
             'id', f.id, 'name', f."fileName", 'mimeType', f."fileType"
           )::text ORDER BY f."createdAt", f.id)
-          FROM case_file f WHERE f."caseId" = b.id AND f.category = ${category}
+          FROM case_file f WHERE f."caseId" = b.id AND f.category = ${category} AND f."retiredAt" IS NULL
           AND f."caseId" IN (SELECT b.id FROM "case" b WHERE ${fileScope})
         )`;
       }

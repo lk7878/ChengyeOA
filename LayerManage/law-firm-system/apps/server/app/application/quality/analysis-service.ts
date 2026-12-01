@@ -127,7 +127,7 @@ export class AnalysisService {
         let evidenceHash: string | null = null;
         if (evidenceFileId) {
           await requireCaseAccess(this.db, ctx, caseId, 'case.file.read', tx);
-          const file = await tx.caseFile.findFirst({ where: { id: evidenceFileId, caseId } });
+          const file = await tx.caseFile.findFirst({ where: { id: evidenceFileId, caseId, retiredAt: null } });
           if (!file) sopFail('QUALITY_NOT_FOUND', 404);
           evidenceHash = materialBytes(file!);
         }

@@ -1,3 +1,4 @@
+import { assertNoSealFileDeletion } from './seal-file-protection';
 import { assertNoCaseBusinessReferences } from './case-business-references';
 import { attachFinanceCase } from '../finance/financial-case-projection';
 import { createOnce } from '../finance/domain-mutation';
@@ -613,6 +614,7 @@ export class CaseService {
           }
           throw new CaseError(CASE_ERROR_CODES.CASE_VERSION_CONFLICT, 409, 'case version conflict');
         }
+        await assertNoSealFileDeletion(tx, id, removeIds);
         removedFiles = await tx.caseFile.findMany({
           where: { caseId: id, id: { in: removeIds } },
           select: { filePath: true },
