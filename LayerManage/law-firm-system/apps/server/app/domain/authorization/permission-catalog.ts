@@ -18,6 +18,7 @@ export function businessRoleResourceAssignable(resource: string): boolean {
 
 export function businessRolePermissionAssignable(permission: PermissionCatalogEntry): boolean {
   return permission.status === 'ENABLED' && permission.code !== SMART_CASE_PERMISSION &&
+    permission.code !== 'payment.cancelled.purge' &&
     (permission.code === 'permission.trace.self' || businessRoleResourceAssignable(permission.resource));
 }
 
@@ -251,6 +252,7 @@ export const PERMISSION_CATALOG = Object.freeze([
   permission('refund.create', '创建退款减免申请', 'ACTION', 'refund', 'create', 'MEDIUM'),
   permission('refund.execute', '执行退款减免', 'ACTION', 'refund', 'execute', 'HIGH'),
   permission('payment.void', '冲销收款', 'ACTION', 'payment', 'void', 'HIGH'),
+  permission('payment.cancelled.purge', '彻底删除本人已取消收款', 'SPECIAL', 'payment', 'purge', 'CRITICAL'),
   permission('cost.read', '查看成本', 'ACTION', 'cost', 'read', 'LOW'),
   permission('cost.create', '记录成本', 'ACTION', 'cost', 'create', 'MEDIUM'),
   permission('cost.update', '修改成本', 'ACTION', 'cost', 'update', 'MEDIUM'),

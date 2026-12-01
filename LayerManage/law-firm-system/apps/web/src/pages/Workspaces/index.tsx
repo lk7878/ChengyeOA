@@ -6,6 +6,7 @@ import MoveTable from '@/features/workspaces/MoveTable';
 import BulkTransfer from '@/features/workspaces/BulkTransfer';
 import AfterSalesStatusAction from '@/features/workspaces/AfterSalesStatusAction';
 import PendingPaymentCancelAction from '@/features/workspaces/PendingPaymentCancelAction';
+import { CancelledPaymentTrashAction } from '@/features/workspaces/CancelledPaymentTrash';
 import RowComments from '@/features/workspaces/RowComments';
 import { appearanceRowHeight, useAppearance, useAppearanceStore } from '@/features/appearance/store';
 import { createRefreshScheduler } from '@/features/workspaces/refresh-scheduler';
@@ -1243,7 +1244,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                       创建个人视图
                     </Button>
                   )}
-                  {detail.access.level >= 2 && <RecordOperations key={tableId} tableId={tableId} schemaVersion={detail.table.schemaVersion} selected={records.filter(r => selectedRecords.includes(r.id))} canDelete={Boolean(detail.canDeleteRecords)} disabled={inlineDirty || busy} revision={revision} onChanged={refresh} />}
+                  {detail.access.level >= 2 && <RecordOperations key={tableId} tableId={tableId} schemaVersion={detail.table.schemaVersion} selected={records.filter(r => selectedRecords.includes(r.id))} canDelete={Boolean(detail.canDeleteRecords)} paymentTrash={detail.table.source === 'PAYMENTS'} disabled={inlineDirty || busy} revision={revision} onChanged={refresh} />}
                   {canStartWorkflow && detail.access.automate !== false && <Button disabled={inlineDirty || busy} onClick={() => navigate('/approvals?table=' + tableId + (selectedRecords.length === 1 ? '&record=' + selectedRecords[0] : ''))}>发起审批</Button>}
                   <details className="workspace-management-menu">
                     <summary>表格管理</summary>
@@ -1454,45 +1455,51 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                             width: detail.table.lifecycleKind === 'AFTER_SALES' ? 570 : detail.table.source === 'CASES' ? 440 : detail.table.source === 'PAYMENTS' ? 400 : 350,
                             fixed: 'right' as const,
                             onCell: (row) => (row.group ? { colSpan: 0 } : {}),
-                            render: (_: unknown, row: GridRow) => row.group ? null : <Space>
-                              <Button size="small" disabled={inlineDirty} onClick={() => void openRecord(row)}>{row.writable !== false && fields.some(f => f.writable) ? '编辑' : '详情'}</Button>
-                              {detail.table.source === 'CASES' && <CaseRegistration tableId={tableId} caseId={row.id} disabled={inlineDirty} onChanged={refresh} />}
-                              <Button size="small" onClick={() => setCommentRow(row.id)}>评论</Button>
-                              <Button size="small" disabled={inlineDirty} onClick={() => navigate('/calendar?' + new URLSearchParams({table:tableId,record:row.id}))}>安排日程</Button>
-                              {detail.table.lifecycleKind === 'AFTER_SALES' && <AfterSalesStatusAction fields={fields} row={row} disabled={inlineDirty} onEdit={field => void openRecord(row, field)} />}
-                              {row.lifecycle && <Button size="small" onClick={()=>navigate('/cases/'+row.lifecycle!.caseId)}>关联案件</Button>}
-                              {canRequestRefund && detail.table.lifecycleKind === 'CASE_REFUNDS' && row.lifecycle?.contractId && <Button size="small" onClick={()=>navigate('/refunds?'+new URLSearchParams({contract:row.lifecycle!.contractId!,case:row.lifecycle!.caseId,caseNo:row.lifecycle!.caseNo,workspace:detail.access.workspaceId}))}>查看财务退款</Button>}
-                              {isBusinessSource(detail.table.source) && detail.table.source !== 'FOLLOWS' && <Button size="small" disabled={inlineDirty} onClick={() => { if (isBusinessSource(detail.table.source)) navigate(businessSources[detail.table.source].path + '/' + row.id); }}>办理</Button>}
-                              {!detail.canDeleteRecords && row.canDeleteOwnDraft && <Button size="small" danger disabled={inlineDirty} onClick={() => {
-                                Modal.confirm({
-                                  title: '删除本人登记草稿？',
-                                  content: '删除后此案件不再显示，原始材料和历史记录保留。仅限本人未提交、已撤回或已退回，且尚未受理、未关联其他业务的登记草稿。',
-                                  okText: '删除草稿', cancelText: '取消', okButtonProps: { danger: true },
-                                  onOk: async () => {
-                                    try {
-                                      await post(`/tables/${tableId}/records/${row.id}/case-registration/delete-draft`, { version: row.version });
-                                      refresh();
-                                    } catch (e) { message.error(errorMessage(e)); throw e; }
-                                  },
-                                });
-                              }}>删除草稿</Button>}
-                              {row.cancelPaymentVersion !== undefined && <PendingPaymentCancelAction id={row.id} version={row.cancelPaymentVersion} disabled={inlineDirty} onCancelled={refresh} />}
-                              {row.cancelPaymentVersion === undefined && !detail.canDeleteRecords && !row.canDeleteOwnDraft && <span className="workspace-muted" title="当前角色没有删除权限，或此业务流水须通过作废、冲销等业务操作处理">删除受限</span>}
-                              {row.cancelPaymentVersion === undefined && detail.canDeleteRecords && <Button size="small" danger disabled={inlineDirty || detail.access.level < 2} onClick={() => {
-                                const key = crypto.randomUUID();
-                                Modal.confirm({
-                                  title: '删除这条记录？',
-                                  content: '删除后移入记录回收站，可恢复或撤销。有关联业务或处于不允许删除状态的记录会被拒绝；关联材料和历史审计保留。',
-                                  okText: '删除', cancelText: '取消', okButtonProps: { danger: true },
-                                  onOk: async () => {
-                                    try {
-                                      await patch('/tables/' + tableId + '/records/' + row.id, { archived: true, version: row.version, schemaVersion: detail.table.schemaVersion }, key);
-                                      refresh();
-                                    } catch (e) { message.error(errorMessage(e)); throw e; }
-                                  },
-                                });
-                              }}>删除</Button>}
-                            </Space>,
+                            render: (_: unknown, row: GridRow) => {
+                              if (row.group) return null;
+                              const deleteBlocked = row.paymentDeleteBlocked;
+                              const hasPaymentAction = row.cancelPaymentVersion !== undefined || row.archiveCancelledPaymentVersion !== undefined;
+                              return <Space>
+                                <Button size="small" disabled={inlineDirty} onClick={() => void openRecord(row)}>{row.writable !== false && fields.some(f => f.writable) ? '编辑' : '详情'}</Button>
+                                {detail.table.source === 'CASES' && <CaseRegistration tableId={tableId} caseId={row.id} disabled={inlineDirty} onChanged={refresh} />}
+                                <Button size="small" onClick={() => setCommentRow(row.id)}>评论</Button>
+                                <Button size="small" disabled={inlineDirty} onClick={() => navigate('/calendar?' + new URLSearchParams({table:tableId,record:row.id}))}>安排日程</Button>
+                                {detail.table.lifecycleKind === 'AFTER_SALES' && <AfterSalesStatusAction fields={fields} row={row} disabled={inlineDirty} onEdit={field => void openRecord(row, field)} />}
+                                {row.lifecycle && <Button size="small" onClick={()=>navigate('/cases/'+row.lifecycle!.caseId)}>关联案件</Button>}
+                                {canRequestRefund && detail.table.lifecycleKind === 'CASE_REFUNDS' && row.lifecycle?.contractId && <Button size="small" onClick={()=>navigate('/refunds?'+new URLSearchParams({contract:row.lifecycle!.contractId!,case:row.lifecycle!.caseId,caseNo:row.lifecycle!.caseNo,workspace:detail.access.workspaceId}))}>查看财务退款</Button>}
+                                {isBusinessSource(detail.table.source) && detail.table.source !== 'FOLLOWS' && <Button size="small" disabled={inlineDirty} onClick={() => { if (isBusinessSource(detail.table.source)) navigate(businessSources[detail.table.source].path + '/' + row.id); }}>办理</Button>}
+                                {!detail.canDeleteRecords && row.canDeleteOwnDraft && <Button size="small" danger disabled={inlineDirty} onClick={() => {
+                                  Modal.confirm({
+                                    title: '删除本人登记草稿？',
+                                    content: '删除后此案件不再显示，原始材料和历史记录保留。仅限本人未提交、已撤回或已退回，且尚未受理、未关联其他业务的登记草稿。',
+                                    okText: '删除草稿', cancelText: '取消', okButtonProps: { danger: true },
+                                    onOk: async () => {
+                                      try {
+                                        await post(`/tables/${tableId}/records/${row.id}/case-registration/delete-draft`, { version: row.version });
+                                        refresh();
+                                      } catch (e) { message.error(errorMessage(e)); throw e; }
+                                    },
+                                  });
+                                }}>删除草稿</Button>}
+                                {row.cancelPaymentVersion !== undefined && <PendingPaymentCancelAction id={row.id} version={row.cancelPaymentVersion} disabled={inlineDirty} onCancelled={refresh} />}
+                                {row.archiveCancelledPaymentVersion !== undefined && <CancelledPaymentTrashAction id={row.id} version={row.archiveCancelledPaymentVersion} action="archive" disabled={inlineDirty} onChanged={refresh} />}
+                                {!hasPaymentAction && (!detail.canDeleteRecords || deleteBlocked) && !row.canDeleteOwnDraft && <span className="workspace-muted" title={deleteBlocked ? '此收款状态不支持通用删除' : '当前角色没有删除权限，或此业务流水须通过作废、冲销等业务操作处理'}>删除受限</span>}
+                                {!hasPaymentAction && !deleteBlocked && detail.canDeleteRecords && <Button size="small" danger disabled={inlineDirty || detail.access.level < 2} onClick={() => {
+                                  const key = crypto.randomUUID();
+                                  Modal.confirm({
+                                    title: '删除这条记录？',
+                                    content: '删除后移入记录回收站，可恢复或撤销。有关联业务或处于不允许删除状态的记录会被拒绝；关联材料和历史审计保留。',
+                                    okText: '删除', cancelText: '取消', okButtonProps: { danger: true },
+                                    onOk: async () => {
+                                      try {
+                                        await patch('/tables/' + tableId + '/records/' + row.id, { archived: true, version: row.version, schemaVersion: detail.table.schemaVersion }, key);
+                                        refresh();
+                                      } catch (e) { message.error(errorMessage(e)); throw e; }
+                                    },
+                                  });
+                                }}>删除</Button>}
+                              </Space>;
+                            },
                           },
                           {
                             key: 'add-field',

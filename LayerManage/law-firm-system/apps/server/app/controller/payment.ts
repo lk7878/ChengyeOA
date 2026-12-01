@@ -5,6 +5,7 @@
 
 import { Controller } from 'egg';
 import { PaymentCancellationService } from '../application/finance/payment-cancellation-service';
+import { CancelledPaymentTrash } from '../application/finance/cancelled-payment-trash';
 
 import { receivableService } from '../application/contract/contract-factory';
 import {
@@ -64,6 +65,26 @@ export default class PaymentController extends Controller {
 
   async cancel() {
     this.respond(await new PaymentCancellationService(this.ctx.prisma, this.ctx.state.authorization).cancel(this.ctx.params.id, this.ctx.request.body));
+  }
+
+  private cancelledTrash() {
+    return new CancelledPaymentTrash(this.ctx.prisma, this.ctx.state.authorization);
+  }
+
+  async listCancelledTrash() {
+    this.respond(await this.cancelledTrash().list(this.ctx.query.page));
+  }
+
+  async archiveCancelled() {
+    this.respond(await this.cancelledTrash().change(this.ctx.params.id, 'archive', this.ctx.request.body));
+  }
+
+  async restoreCancelled() {
+    this.respond(await this.cancelledTrash().change(this.ctx.params.id, 'restore', this.ctx.request.body));
+  }
+
+  async purgeCancelled() {
+    this.respond(await this.cancelledTrash().change(this.ctx.params.id, 'purge', this.ctx.request.body));
   }
 
   private respond(data: unknown): void {

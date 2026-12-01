@@ -112,6 +112,8 @@ export interface TableDetail {
 export interface RecordRow {
   canDeleteOwnDraft?: boolean;
   cancelPaymentVersion?: number;
+  archiveCancelledPaymentVersion?: number;
+  paymentDeleteBlocked?: boolean;
   readonlyFields?: string[];
   lifecycle?: {caseId: string; caseNo: string; contractId: string | null};
   displayValues?: Record<string, string>;

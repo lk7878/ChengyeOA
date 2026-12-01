@@ -474,8 +474,12 @@ export default (app: Application) => {
   router.get('/api/v1/contracts/:id/plans', requirePermission('payment.read'), controller.contract.plans);
   router.post('/api/v1/payments', requirePermission('payment.create'), controller.payment.create);
   router.get('/api/v1/payments', requirePermission('payment.read'), controller.payment.index);
+  router.get('/api/v1/payments/cancelled-trash', requirePermission('payment.read'), controller.payment.listCancelledTrash);
   router.get('/api/v1/payments/:id', requirePermission('payment.read'), controller.payment.show);
   router.post('/api/v1/payments/:id/cancel', requireAnyPermission(['payment.confirm', 'payment.create']), controller.payment.cancel);
+  router.post('/api/v1/payments/:id/cancelled-trash/archive', requirePermission('payment.create'), controller.payment.archiveCancelled);
+  router.post('/api/v1/payments/:id/cancelled-trash/restore', requirePermission('payment.create'), controller.payment.restoreCancelled);
+  router.post('/api/v1/payments/:id/cancelled-trash/purge', requirePermission('payment.cancelled.purge'), controller.payment.purgeCancelled);
   router.post('/api/v1/payments/:id/confirm', requirePermission('payment.confirm'), controller.payment.confirm);
 
   // 财务运营模块（SPEC-011 Task 10：全部经 requirePermission，仿 SPEC-010 T10 先例。

@@ -24,10 +24,10 @@ async function cancellationScope(db: PrismaClient | Prisma.TransactionClient, ac
   const authorization = new AuthorizationService(new DataScopeService(db));
   const scopes: Prisma.PaymentWhereInput[] = [];
   if (actor.permissionCodes.includes('payment.confirm')) {
-    scopes.push(await buildFinancialRecordScopeWhere(db as PrismaClient, authorization, actor, 'payment.confirm', 'payment', true));
+    scopes.push(await buildFinancialRecordScopeWhere(db, authorization, actor, 'payment.confirm', 'payment', true));
   }
   if (actor.permissionCodes.includes('payment.create') && actor.permissionCodes.includes('payment.read')) {
-    const read = await buildFinancialRecordScopeWhere(db as PrismaClient, authorization, actor, 'payment.read', 'payment');
+    const read = await buildFinancialRecordScopeWhere(db, authorization, actor, 'payment.read', 'payment');
     scopes.push({ createdBy: actor.userId, AND: [read] });
   }
   return scopes.length ? { deletedAt: null, AND: [paymentSourceActive, { OR: scopes }] } : null;

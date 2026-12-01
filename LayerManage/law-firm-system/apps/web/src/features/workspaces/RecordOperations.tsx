@@ -3,6 +3,7 @@ import { Alert, Button, List, Pagination, Space, message } from 'antd';
 import Modal from '@/components/DraggableModal';
 import { errorMessage, get, post } from './api';
 import type { RecordRow } from './types';
+import { CancelledPaymentTrashPanel } from './CancelledPaymentTrash';
 
 interface Operation {
   id: string;
@@ -16,6 +17,7 @@ export default function RecordOperations({
   schemaVersion,
   selected,
   canDelete,
+  paymentTrash,
   disabled,
   revision,
   onChanged,
@@ -24,6 +26,7 @@ export default function RecordOperations({
   schemaVersion: number;
   selected: RecordRow[];
   canDelete: boolean;
+  paymentTrash?: boolean;
   disabled: boolean;
   revision: number;
   onChanged(): void;
@@ -96,7 +99,7 @@ export default function RecordOperations({
       {canDelete && (
         <Button
           danger
-          disabled={disabled || busy || !selected.length}
+          disabled={disabled || busy || !selected.length || selected.some(row => row.paymentDeleteBlocked)}
           onClick={() => {
             const key = crypto.randomUUID();
             Modal.confirm({
@@ -134,6 +137,7 @@ export default function RecordOperations({
         记录回收站
       </Button>
       <Modal title="记录回收站" open={trash} footer={null} onCancel={() => setTrash(false)}>
+        {trash && paymentTrash && <CancelledPaymentTrashPanel revision={revision} onChanged={onChanged} />}
         <Alert
           type="info"
           showIcon

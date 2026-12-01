@@ -83,8 +83,12 @@ test('worksheet exposes cancellation for a registrar’s own pending receipt wit
   await assert.rejects(f.cancel.cancel(other.id, input), /无权操作/);
   await assert.rejects(f.cancel.cancel(confirmed.id, input), /仅可取消尚未确认/);
   assert.equal((await f.cancel.cancel(f.payment.id, input)).status, 'CANCELLED');
-  const history = (await worksheet.record(table.id, f.payment.id)).record as { cancelPaymentVersion?: number };
+  const history = (await worksheet.record(table.id, f.payment.id)).record as {
+    cancelPaymentVersion?: number; archiveCancelledPaymentVersion?: number; paymentDeleteBlocked?: boolean;
+  };
   assert.equal(history.cancelPaymentVersion, undefined);
+  assert.equal(history.archiveCancelledPaymentVersion, 2);
+  assert.equal(history.paymentDeleteBlocked, true);
 });
 for(const noContract of [false,true])test(`confirmation/cancellation race has exactly one winner (no contract=${noContract})`,async()=>{
  const f=await setup(noContract);

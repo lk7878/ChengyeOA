@@ -50,7 +50,7 @@ export function tableBusinessCapabilities(table: Pick<CollabTable,'source'|'inve
   return {resource,basic,permissionNames:Object.fromEntries(PERMISSION_CATALOG.filter(p=>[...basic,...edit,...special.map(p=>p.code)].includes(p.code)).map(p=>[p.code,p.name])),scopeTypes:source==='COSTS'?['SELF','OWN_ORG','ORG','BRANCH','CUSTOM']:['SELF','OWN_ORG','ORG','BRANCH','TEAM','CUSTOM'],
     selfMeaning:({LEADS:'本人负责的线索',FOLLOWS:'本人负责线索的跟进',CUSTOMERS:'本人负责及业务规则允许查看的客户',CASES:'本人负责及参与的案件',PERFORMANCES:'本人员工绩效',COSTS:'本人录入的费用',PAYMENTS:'本人登记的收款',INVOICES:'本人登记的发票',REFUNDS:'本人登记的退款申请'} as Record<string,string>)[source] || '按本业务的本人数据范围',
     edit:edit.filter(code=>PERMISSION_CATALOG.some(p=>p.code===code)),
-    special:special.filter(p=>!['role','user_role','config','permission'].includes(p.resource)).map(p=>({code:p.code,name:p.name})),
+    special:special.filter(p=>p.code!=='payment.cancelled.purge'&&!['role','user_role','config','permission'].includes(p.resource)).map(p=>({code:p.code,name:p.name})),
     scoped:!!resource && !hr && source!=='CUSTOM'};
 }
 

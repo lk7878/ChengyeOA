@@ -6,6 +6,8 @@ import mm from 'egg-mock';
 import { clearTestApplicationData, createTestPrisma } from '../helpers/test-database';
 import { createApiSession } from '../helpers/auth-session';
 import { hashPhone } from '../../app/domain/crm/lead-policy';
+import { AuthorizationContextLoader } from '../../app/application/authorization/authorization-context-loader';
+import { UserGrantService } from '../../app/application/authorization/user-grant-service';
 
 // SPEC-010 Task 10: payment HTTP API 端到端测试（登记-确认/冲抵/幂等/范围/404 锁）。
 // 串行运行：npx tsx --test --test-concurrency=1 --test-force-exit test/app/payment-api.test.ts
@@ -718,4 +720,77 @@ test('receipt registrar can cancel their own pending payment without confirmatio
   const saved = await app.httpRequest().post(url).set(bearer(registrar.token)).send(input).expect(200);
   assert.equal(saved.body.data.status, 'CANCELLED');
   assert.equal(saved.body.data.cancelledBy, registrar.userId);
+});
+
+test('registrar recycles and restores cancelled receipts and can permanently delete only after a personal grant', async () => {
+  const purgePermission = 'payment.cancelled.purge';
+  const permissions = FULL_PAYMENT_PERMISSIONS.filter(p => p !== 'payment.confirm' && p !== 'payment.void');
+  const registrar = await createContractSession({ permissions });
+  const other = await createContractSession({ permissions: [...permissions, purgePermission] });
+  const customer = await createCustomerFixture(registrar.userId);
+  const contractId = await createEffectiveContract(registrar.token, customer.id, { amount: '12000' });
+  const create = async (session: typeof registrar) => (await app.httpRequest().post('/api/v1/payments')
+    .set(bearer(session.token)).send({ contractId, amount: '100', paidAt: '2026-12-01T00:00:00Z' }).expect(200)).body.data;
+  const row = await create(registrar);
+  const cancel = async (id: string, version: number, session: typeof registrar) => app.httpRequest()
+    .post('/api/v1/payments/' + id + '/cancel').set(bearer(session.token)).send({ version, reason: '合成误录' }).expect(200);
+  const change = (id: string, action: 'archive' | 'restore' | 'purge', session: typeof registrar, data: object) => app.httpRequest()
+    .post('/api/v1/payments/' + id + '/cancelled-trash/' + action).set(bearer(session.token)).send(data);
+  const trash = async (session: typeof registrar) => (await app.httpRequest().get('/api/v1/payments/cancelled-trash')
+    .set(bearer(session.token)).expect(200)).body.data;
+  await change(row.id, 'archive', registrar, { version: row.version }).expect(409);
+  await cancel(row.id, row.version, registrar);
+  await change(row.id, 'archive', other, { version: 2 }).expect(404);
+  await change(row.id, 'archive', registrar, { version: 1 }).expect(409);
+  await change(row.id, 'archive', registrar, { version: 2 }).expect(200);
+  assert.equal((await trash(other)).total, 0);
+  assert.equal((await trash(registrar)).items[0].canPurge, false);
+  await app.httpRequest().get('/api/v1/payments/' + row.id).set(bearer(registrar.token)).expect(404);
+  const purge = { version: 3, paymentNo: row.paymentNo, reason: '清理测试误录' };
+  await change(row.id, 'purge', registrar, purge).expect(403);
+  await change(row.id, 'purge', other, purge).expect(403);
+  await change(row.id, 'restore', registrar, { version: 3 }).expect(200);
+  assert.equal((await prisma.payment.findUniqueOrThrow({ where: { id: row.id } })).status, 'CANCELLED');
+  assert.equal((await trash(registrar)).total, 0);
+  await change(row.id, 'archive', registrar, { version: 4 }).expect(200);
+
+  const grantScope = await prisma.dataScope.create({ data: { name: '合成删除授权范围', scopeType: 'ALL' } });
+  const grantAdmin = await createContractSession({ permissions: ['user_role.membership.manage'] });
+  const grantService = new UserGrantService(prisma, await new AuthorizationContextLoader(prisma).load(grantAdmin.userId));
+  const grantInput = {
+    permissionCode: purgePermission, dataScopeId: grantScope.id,
+    validFrom: new Date(Date.now() - 60_000).toISOString(), validUntil: new Date(Date.now() + 600_000).toISOString(),
+    reason: '隔离测试本人误录收款清理权限',
+  };
+  const grant = await grantService.grantSpecial(registrar.userId, grantInput);
+  await grantService.grantSpecial(other.userId, grantInput);
+  const current = { ...purge, version: 5 };
+  assert.equal((await trash(registrar)).items[0].canPurge, true);
+  await change(row.id, 'purge', other, current).expect(404);
+  await change(row.id, 'purge', registrar, { ...current, paymentNo: 'WRONG' }).expect(422);
+  await change(row.id, 'purge', registrar, { ...current, version: 3 }).expect(409);
+  await prisma.payment.update({ where: { id: row.id }, data: { voucherFiles: ['synthetic-voucher'] } });
+  assert.equal((await trash(registrar)).items[0].canPurge, false);
+  await change(row.id, 'purge', registrar, current).expect(409);
+  await prisma.payment.update({ where: { id: row.id }, data: { voucherFiles: [] } });
+  const refund = await prisma.refundRequest.create({ data: {
+    requestNo: randomUUID(), type: 'REFUND', contractId, customerId: customer.id,
+    paymentId: row.id, amount: 10, status: 'REJECTED', reason: '合成历史关联', createdBy: registrar.userId,
+  } });
+  assert.equal((await trash(registrar)).items[0].canPurge, false);
+  await change(row.id, 'purge', registrar, current).expect(409);
+  await prisma.refundRequest.delete({ where: { id: refund.id } });
+  await grantService.revokeSpecial(registrar.userId, grant.id, { version: grant.version, reason: '隔离测试撤销专项删除授权' });
+  await change(row.id, 'purge', registrar, current).expect(403);
+  await grantService.grantSpecial(registrar.userId, grantInput);
+  const responses = await Promise.all([change(row.id, 'purge', registrar, current), change(row.id, 'purge', registrar, current)]);
+  assert.deepEqual(responses.map(r => r.status).sort(), [200, 404]);
+  assert.equal((await trash(registrar)).total, 0);
+  assert.equal(await prisma.payment.count({ where: { id: row.id } }), 0);
+  assert.equal((await prisma.contract.findUniqueOrThrow({ where: { id: contractId } })).receivedAmount.toFixed(2), '0.00');
+  const logs = await prisma.operationLog.findMany({ where: { targetId: row.id, action: 'PAYMENT_CANCELLED_PURGE' } });
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].userId, registrar.userId);
+  assert.ok(logs[0].createdAt instanceof Date);
+  assert.deepEqual(JSON.parse(logs[0].newValues!), { paymentNo: row.paymentNo, reason: current.reason });
 });

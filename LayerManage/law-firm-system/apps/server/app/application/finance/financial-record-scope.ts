@@ -18,7 +18,7 @@ export interface FinancialRecordScope {
   };
 }
 export async function buildFinancialRecordScopeWhere(
-  db: PrismaClient,
+  db: PrismaClient | Prisma.TransactionClient,
   authorization: AuthorizationService,
   actor: AuthorizationContext,
   permission: PermissionCode,

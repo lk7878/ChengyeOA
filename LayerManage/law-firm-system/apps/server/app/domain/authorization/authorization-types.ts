@@ -242,6 +242,7 @@ export const PERMISSION_CODES = [
   'refund.create',
   'refund.execute',
   'payment.void',
+  'payment.cancelled.purge',
   'cost.read',
   'cost.create',
   'cost.update',
