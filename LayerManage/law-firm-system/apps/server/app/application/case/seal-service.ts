@@ -4,6 +4,7 @@ import path from 'node:path';
 import { Prisma, PrismaClient, CaseRegistration } from '@prisma/client';
 import { AuthorizationContext } from '../authorization/authorization-service';
 import { AuthorizationContextLoader } from '../authorization/authorization-context-loader';
+import { effectiveUserRoleWhere } from '../authorization/effective-user-role';
 import { check } from '../../domain/workflow/schema';
 import { assertExactKeys } from '../../domain/master-data/master-data-validation';
 import { allocateRegistrationNumber, lockContractNumbers, validateRegistrationNumber } from './registration-number';
@@ -11,12 +12,20 @@ import { prepareAttachments, persistAttachments, cleanAttachments } from './case
 import { notifyDeliveryChange } from '../collaboration/delivery-change';
 
 type DB = PrismaClient | Prisma.TransactionClient;
+const sealPermissionRole: Prisma.RoleWhereInput = {
+  permissions: { some: { permission: { code: 'case.seal.manage', status: 'ENABLED' } } },
+};
+
 export async function sealReviewers(db: DB) {
-  const now = new Date();
-  const users = await db.user.findMany({ where: { status: 'ENABLED', userRoles: { some: {
-    revokedAt: null, validFrom: { lte: now }, OR: [{ validUntil: null }, { validUntil: { gt: now } }],
-    role: { status: 'ENABLED', OR: [{code:'SYSTEM_SUPER_ADMIN'}, {permissions: { some: { permission: { code: 'case.seal.manage', status: 'ENABLED' } } }}] },
-  } } }, select: { id: true, username: true, employee: { select: { name: true } } }, orderBy: { username: 'asc' } });
+  const active = effectiveUserRoleWhere();
+  const users = await db.user.findMany({
+    where: { status: 'ENABLED', userRoles: {
+      some: { ...active, role: { status: 'ENABLED', ...sealPermissionRole } },
+      none: { ...active, role: { status: 'ENABLED', code: { in: ['SYSTEM_ADMIN', 'SYSTEM_SUPER_ADMIN'] } } },
+    } },
+    select: { id: true, username: true, employee: { select: { name: true } } },
+    orderBy: { username: 'asc' },
+  });
   return users.map(u => ({ id: u.id, label: `${u.employee?.name || u.username}（${u.username}）` }));
 }
 
@@ -24,7 +33,15 @@ export async function createSealRequest(tx: Prisma.TransactionClient, request: C
   const row = await tx.case.findUniqueOrThrow({ where: { id: request.caseId }, include: { files: { where: { retiredAt: null } }, contract: true } });
   // Historical pending approvals created before this workflow retain their previous behavior.
   if (!request.sealReviewerId) return;
-  check((await sealReviewers(tx)).some(u => u.id === request.sealReviewerId), '印章管理员已停用或权限已撤销，请退回后重新选择', 409);
+  // Check an existing assignment against its original authorization rules. New submissions use sealReviewers.
+  const assignee = await tx.user.findFirst({
+    where: { id: request.sealReviewerId, status: 'ENABLED', userRoles: { some: {
+      ...effectiveUserRoleWhere(),
+      role: { status: 'ENABLED', OR: [{ code: 'SYSTEM_SUPER_ADMIN' }, sealPermissionRole] },
+    } } },
+    select: { id: true },
+  });
+  check(assignee, '印章管理员已停用或权限已撤销，请退回后重新选择', 409);
   const intake = (row.intakeData ?? {}) as Record<string, string>;
   let contract = row.contract;
   if (!contract) {

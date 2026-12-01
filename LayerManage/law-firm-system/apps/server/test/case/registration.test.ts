@@ -24,7 +24,7 @@ test('lawyer registration freezes submitted content; designated manager rejects,
     async function person(name: string, roleCode: string, permissions: string[]) {
       const employee = await db.employee.create({ data: { employeeNo: name, name, phone: '0', type: 'LAWYER', entryDate: new Date() } });
       const user = await db.user.create({ data: { username: name, password: 'unused', employeeId: employee.id } });
-      const role = await db.role.create({ data: { name, code: roleCode, type: roleCode === 'SYSTEM_SUPER_ADMIN' ? 'SYSTEM' : 'BUSINESS', permissions: { create: PERMISSION_CATALOG.filter(p => permissions.includes(p.code)).map(p => ({ permissionId: p.id })) } } });
+      const role = await db.role.create({ data: { name, code: roleCode, type: ['SYSTEM_ADMIN', 'SYSTEM_SUPER_ADMIN'].includes(roleCode) ? 'SYSTEM' : 'BUSINESS', permissions: { create: PERMISSION_CATALOG.filter(p => permissions.includes(p.code)).map(p => ({ permissionId: p.id })) } } });
       const scope = await db.dataScope.create({ data: { name: name + '本人', scopeType: ['MANAGER','SEAL_ADMIN','SEAL_OTHER'].includes(roleCode) ? 'ALL' : 'SELF' } });
       await db.roleDataScope.create({ data: { roleId: role.id, resource: 'case', dataScopeId: scope.id } });
       await db.userRole.create({ data: { userId: user.id, roleId: role.id, validFrom: new Date(0) } });
@@ -32,6 +32,7 @@ test('lawyer registration freezes submitted content; designated manager rejects,
     }
     const permissions = ['case.read', 'case.create', 'case.update', 'case.delete', 'case.close', 'customer.read', 'approval.read', 'approval.apply', 'approval.process'];
     const admin = await person('admin', 'SYSTEM_SUPER_ADMIN', permissions);
+    const systemAdmin = await person('system_admin', 'SYSTEM_ADMIN', ['case.seal.manage']);
     const lawyer = await person('chengyelj', 'LAWYER', permissions);
     const other = await person('chengyelzh', 'OTHER_LAWYER', permissions);
     const manager = await person('chengyelmj', 'MANAGER', permissions);
@@ -56,6 +57,12 @@ test('lawyer registration freezes submitted content; designated manager rejects,
     const info = await service.detail(table.id, row.id);
     assert.equal(info.canSubmit, true);
     assert.deepEqual(info.reviewers.map(u => u.id), [manager.userId]);
+    assert.deepEqual(info.sealReviewers.map(u => u.id), [otherSealer.userId, sealer.userId]);
+    for (const account of [admin, systemAdmin]) {
+      await assert.rejects(service.submit(table.id, row.id, {
+        ...sealInput, sealReviewerId: account.userId, version: info.version, reviewerId: manager.userId,
+      }), /请选择有效的印章管理员/);
+    }
     await assert.rejects(new CaseRegistrationService(db, other).submit(table.id, row.id, { ...sealInput, version: info.version, reviewerId: manager.userId }));
     await assert.rejects(service.submit(table.id, row.id, { ...sealInput, version: info.version, reviewerId: lawyer.userId }));
     await assert.rejects(business.transitionCase(row.id, { version: row.version, status: 'ACCEPTED' }), /登记/);
