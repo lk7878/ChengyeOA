@@ -160,7 +160,7 @@ export const CASE_FIELD_ORDER = [
   'intake.caseCategory', 'caseType', 'intake.agencyProcedure', 'intake.feeCollectionMethod',
   'intake.fixedAgencyFee', 'intake.baseAgencyFee', 'intake.riskAgencyAmount', 'intake.riskAgencyRatio',
   'intake.paymentTerms', 'intake.businessDepartment', 'lawyerId', 'intake.handlingLawyer', 'files.合同附件',
-  'receiptDetails', 'receiptTotal', 'receiptFiles', 'createdAt', 'updatedAt', 'intake.remark',
+  'contractAmount', 'receiptTotal', 'refundTotal', 'netReceiptTotal', 'receiptDetails', 'receiptFiles', 'createdAt', 'updatedAt', 'intake.remark',
 ];
 
 export const FORMULA_KEYS = INTAKE_FIELDS.filter((field) => field[2].startsWith('formula')).map(

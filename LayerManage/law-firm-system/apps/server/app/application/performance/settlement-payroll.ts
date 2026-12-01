@@ -1,3 +1,4 @@
+import { requireCurrentSettlementReceipts } from './settlement-receipt-basis';
 import { createHash } from 'node:crypto';
 import { validateApprovalFile } from '../../domain/approval/approval-file-validation';
 import ExcelJS from 'exceljs';
@@ -30,6 +31,7 @@ export async function bindEarnings(service: SettlementService, batchId: string, 
         include: { lines: true },
       });
       check(rows.length === ids.length, '无权限或所属月份不同', 403);
+      await requireCurrentSettlementReceipts(tx, rows);
       if (rows.every((row) => row.payrollId === batchId)) return batch.id;
       check(batch.version === b.version, '工资表已更新，请刷新', 409);
       check(
@@ -145,6 +147,7 @@ export async function markPaid(service: SettlementService, id: string) {
     const row = await tx.caseSettlement.findFirst({ where: { id, policyId: { in: r.finance } } });
     check(row && row.payrollId, '未找到可登记的记录', 404);
     if (row.status === 'PAID') return;
+    await requireCurrentSettlementReceipts(tx, [row]);
     const batch = await tx.payrollBatch.findUnique({
       where: { id: row.payrollId },
       include: { workflow: true, instance: true },

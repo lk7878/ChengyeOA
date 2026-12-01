@@ -106,6 +106,15 @@ test('case refund creates one financial application; approved execution writes b
   assert.deepEqual(result.values[rf('refundReceiptLookup').id],[file.id]);
   assert.equal((await svc.attachment(r.table.id,file.id)).id,file.id);
   assert.equal((await db.contract.findUniqueOrThrow({where:{id:contract.id}})).receivedAmount.toFixed(2),'220.00');
+  const caseTable = await svc.createTable(base, { name: '退费后净到账核对', source: 'CASES' }, key());
+  const caseFields = (await svc.describe(caseTable.id)).fields;
+  const field = (businessKey: string) => caseFields.find(item => (item.options as Record<string, unknown>).businessKey === businessKey)!.id;
+  const amounts = (await svc.record(caseTable.id, row.id)).record.values;
+  assert.deepEqual([amounts[field('receiptTotal')], amounts[field('refundTotal')], amounts[field('netReceiptTotal')]],
+    ['300.00', '80.00', '220.00']);
+  const receipts = amounts[field('receiptDetails')] as { amount: string; refunds: { number: string; amount: string }[] }[];
+  assert.equal(receipts[0].amount, '300.00');
+  assert.deepEqual(receipts[0].refunds.map(refund => [refund.number, refund.amount]), [[request.requestNo, '80.00']]);
   assert.equal(await db.refundAllocation.count({where:{refundId:request.id}}),1);
   await assert.rejects(svc.saveRecord(r.table.id,source.id,{schemaVersion:1,version:source.version,values:vals(r,{actualRefundAmount:'1'})},key()),/COLLAB_READONLY_FIELD/);
   await assert.rejects(svc.saveRecord(r.table.id,source.id,{schemaVersion:1,version:source.version,archived:true},key()),/LIFECYCLE_FINANCE_LOCKED/);

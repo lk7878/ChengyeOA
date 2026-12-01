@@ -1,3 +1,4 @@
+import { caseReceiptFilter, caseReceiptRollup, paymentRefunds } from '../finance/case-net-receipts';
 import { handlingLawyers } from '../case/handling-lawyer';
 import { ownRegistrationDraftWhere } from '../case/own-registration-draft';
 import { contractInvoiceProjection } from '../finance/invoice-worksheet-projection';
@@ -234,7 +235,9 @@ export const domainSources = {
       ['caseNo', '案件编号', 'TEXT'],
       ['contractDisplayId', '历史序号', 'TEXT'],
       ['receiptDetails', '收款明细', 'LONG_TEXT'],
-      ['receiptTotal', '累计收款总额', 'CURRENCY'],
+      ['receiptTotal', '累计确认到账', 'CURRENCY'],
+      ['refundTotal', '累计已退费', 'CURRENCY'],
+      ['netReceiptTotal', '累计净到账', 'CURRENCY'],
       ['receiptFiles', '收款凭证（同步）', 'FILE'],
       ...ATTACHMENT_CATEGORIES.map(category => ['files.' + category, category, 'FILE'] as const),
       ['isClosed', '是否结案', 'BOOLEAN'],
@@ -617,9 +620,21 @@ export class WorkspaceDomainSource {
     if (table.source === 'CASES') {
       const invoice = contractInvoiceProjection(Prisma.sql`p."contractId"`);
       // Authorized case rows expose read-only receipts for their contract, never finance write access.
-      linked.receiptTotal = Prisma.sql`(SELECT COALESCE(sum(p.amount),0) FROM payment p WHERE (p."contractId"=b."contractId" OR p."financeTaskId" IN (SELECT id FROM case_finance_task WHERE "caseId"=b.id)) AND p."deletedAt" IS NULL AND p.status IN ('CONFIRMED','REFUNDED'))`;
-      linked.receiptDetails = Prisma.sql`(SELECT COALESCE(jsonb_agg(jsonb_build_object('id',p.id,'number',p."paymentNo",'amount',p.amount::text,'paidAt',p."paidAt",'invoiceNo',CASE WHEN p."contractId" IS NULL THEN p."invoiceNo" ELSE ${invoice.numbers} END,'invoiceStatus',CASE WHEN p."contractId" IS NULL THEN p."invoiceStatus" ELSE ${invoice.status} END,'files',${fields.some(f=>object(f.options).businessKey==='receiptFiles')?Prisma.sql`p."voucherFiles"`:Prisma.sql`'[]'::jsonb`}) ORDER BY p."paidAt" NULLS LAST,p."createdAt",p.id),'[]'::jsonb) FROM payment p WHERE (p."contractId"=b."contractId" OR p."financeTaskId" IN (SELECT id FROM case_finance_task WHERE "caseId"=b.id)) AND p."deletedAt" IS NULL AND p.status IN ('CONFIRMED','REFUNDED'))`;
-      linked.receiptFiles = Prisma.sql`(SELECT COALESCE(jsonb_agg(f.value),'[]'::jsonb) FROM payment p CROSS JOIN LATERAL jsonb_array_elements(p."voucherFiles") f WHERE (p."contractId"=b."contractId" OR p."financeTaskId" IN (SELECT id FROM case_finance_task WHERE "caseId"=b.id)) AND p."deletedAt" IS NULL AND p.status IN ('CONFIRMED','REFUNDED'))`;
+      const filter = caseReceiptFilter(Prisma.sql`b.id`, Prisma.sql`b."contractId"`);
+      const rollup = caseReceiptRollup(Prisma.sql`b.id`, Prisma.sql`b."contractId"`);
+      linked.receiptTotal = Prisma.sql`(SELECT t.gross FROM (${rollup}) t)`;
+      linked.refundTotal = Prisma.sql`(SELECT t.refunded FROM (${rollup}) t)`;
+      linked.netReceiptTotal = Prisma.sql`(SELECT t.net FROM (${rollup}) t)`;
+      linked.receiptDetails = Prisma.sql`(SELECT COALESCE(jsonb_agg(jsonb_build_object(
+        'id',p.id,'number',p."paymentNo",'amount',p.amount::text,'paidAt',p."paidAt",
+        'refunds',(SELECT COALESCE(jsonb_agg(jsonb_build_object('number',x."requestNo",'amount',x.amount::text,'paidAt',x."refundedAt")
+          ORDER BY x."refundedAt",x."requestNo"),'[]'::jsonb) FROM (${paymentRefunds}) x),
+        'invoiceNo',CASE WHEN p."contractId" IS NULL THEN p."invoiceNo" ELSE ${invoice.numbers} END,
+        'invoiceStatus',CASE WHEN p."contractId" IS NULL THEN p."invoiceStatus" ELSE ${invoice.status} END,
+        'files',${fields.some(f=>object(f.options).businessKey==='receiptFiles')?Prisma.sql`p."voucherFiles"`:Prisma.sql`'[]'::jsonb`}
+      ) ORDER BY p."paidAt" NULLS LAST,p."createdAt",p.id),'[]'::jsonb) FROM payment p WHERE ${filter})`;
+      linked.receiptFiles = Prisma.sql`(SELECT COALESCE(jsonb_agg(f.value),'[]'::jsonb) FROM payment p
+        CROSS JOIN LATERAL jsonb_array_elements(p."voucherFiles") f WHERE ${filter})`;
       // Linked cases read the authorized customer; unlinked cases keep their manual contact value.
       linked['intake.customerPhone'] = this.actor.permissionCodes.includes('customer.read')
         ? Prisma.sql`CASE WHEN b."contractId" IS NULL OR EXISTS(SELECT 1 FROM case_seal_request csr WHERE csr."caseId"=b.id) THEN b."intakeData"->>'customerPhone' ELSE (SELECT u.phone FROM (SELECT b.id,b.phone FROM customer b LEFT JOIN lead l ON l.id=b."sourceLeadId" WHERE ${await this.scope('CUSTOMERS', access)}) u WHERE u.id=b."customerId") END`

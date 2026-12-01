@@ -76,3 +76,14 @@ test('无团队时可独立配置个人办案规则与财务授权', async () =>
   await waitFor(() => expect(screen.getByText('个人办案默认规则')).toBeVisible());
   expect(screen.getByText('保存结算规则')).toBeVisible();
 });
+
+test('choosing a case defaults the settlement basis to its net receipts', async () => {
+  api.get.mockResolvedValue([{ id: 'case-net', caseNo: '合成案件', title: '退费后结算', amount: '45000.00',
+    received: '25000.00', grossReceived: '45000.00', refunded: '20000.00' }]);
+  render(<SettlementEditor view={view} period="2026-11" saved={vi.fn()} close={vi.fn()}
+    refresh={vi.fn()} openExisting={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: /查\s*找/ }));
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: '选择案件' }));
+  fireEvent.click(await screen.findByText('合成案件 · 退费后结算'));
+  expect(screen.getByRole('textbox', { name: '本期基数' })).toHaveValue('25000.00');
+});

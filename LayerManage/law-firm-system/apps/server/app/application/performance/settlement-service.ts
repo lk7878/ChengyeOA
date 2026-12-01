@@ -1,3 +1,5 @@
+import { lockCaseReceiptLedger, readCaseReceiptTotals } from '../finance/case-net-receipts';
+import { requireCurrentSettlementReceipts, settlementReceiptIsCurrent } from './settlement-receipt-basis';
 import { handlingLawyers } from '../case/handling-lawyer';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
@@ -178,8 +180,11 @@ export class SettlementService {
         workflow: { select: { status: true } },
       },
     });
+    const receipts = await readCaseReceiptTotals(this.db, rows.map(row => row.caseId));
     return {
       rows: rows.map(({ case: matter, ...row }) => ({
+        currentNetReceived: receipts.get(row.caseId)?.net.toFixed(2) ?? '0.00',
+        needsReceiptRecheck: !settlementReceiptIsCurrent(row, receipts.get(row.caseId)),
         ...row,
         mode: row.teamId ? 'team' : 'personal',
         canSettle:
@@ -344,7 +349,6 @@ export class SettlementService {
             professionalTeamId: true,
             contractNo: true,
             amount: true,
-            receivedAmount: true,
           },
         },
       },
@@ -368,6 +372,7 @@ export class SettlementService {
         return false;
       }
     };
+    const receipts = await readCaseReceiptTotals(tx, rows.map(row => row.id));
     const available = rows.filter(teamMatches)
       .map((c) => {
         const intake = (c.intakeData ?? {}) as Record<string, unknown>;
@@ -392,7 +397,9 @@ export class SettlementService {
           contractId: c.contract?.id ?? null,
           contractNo: c.contract?.contractNo ?? String(intake.contractNumber ?? ''),
           amount: String(c.contract?.amount ?? c.fee),
-          received: String(c.contract?.receivedAmount ?? intake.totalReceivedAmount ?? 0),
+          received: receipts.get(c.id)?.net.toFixed(2) ?? '0.00',
+          grossReceived: receipts.get(c.id)?.gross.toFixed(2) ?? '0.00',
+          refunded: receipts.get(c.id)?.refunded.toFixed(2) ?? '0.00',
         };
       });
     const blockedRows = includeBlocked && available.length < 50 ? await tx.case.findMany({
@@ -415,7 +422,7 @@ export class SettlementService {
       fields = policyFields(b.fields),
       formula = text(b.formula, 250);
     const basis = text(b.basis);
-    check(basis === 'received' || basis === 'amount', '请选择结算依据');
+    check(basis === 'received', '案件绩效统一按累计净到账结算');
     calculate(formula, Object.fromEntries(['基数', ...fields].map((f) => [f, new D(1)])), true);
     check(Array.isArray(b.financeIds) && b.financeIds.length <= 100, '财务授权无效');
     const financeIds = [...new Set(b.financeIds.map((id) => text(id)))];
@@ -522,10 +529,11 @@ export class SettlementService {
         '请先配置适用规则，或刷新读取新规则',
         409,
       );
+      await lockCaseReceiptLedger(tx, [caseId]);
       const source = (await this.sources('', caseId, tx, teamId, r))[0];
       check(source, '案件或关联合同不可访问', 404);
-      const limit = decimal(policy.basis === 'amount' ? source.amount : source.received, '关联金额');
-      check(basis.lte(limit), '本期基数超过来源金额');
+      const limit = decimal(source.received, '累计净到账');
+      check(basis.lte(limit), '本期基数不能超过累计净到账');
       const memberRules = policy.memberRules as MemberRule[];
       const selectedIds = new Set(items.map((item) => item.employeeId));
       const fields = referencedFields(policyFields(policy.fields), [
@@ -619,7 +627,7 @@ export class SettlementService {
           customMemberIds: memberRules
             .filter((rule) => seen.has(rule.employeeId))
             .map((rule) => rule.employeeId),
-          basis: policy.basis,
+          basis: 'received',
           inputs: Object.fromEntries(fields.map((f) => [f, values[f].toString()])),
         },
       };
@@ -694,6 +702,7 @@ export class SettlementService {
       } else if (action === 'submit') {
         check(editor && status === 'DRAFT', '当前记录无法提交', 403);
         check(row.teamId || row.ownerEmployeeId === r.employeeId, '仅发起律师可提交个人结算', 403);
+        await requireCurrentSettlementReceipts(tx, [row]);
         const source = (await this.sources('', row.caseId, tx, row.teamId, r))[0];
         const snap = object(row.snapshot),
           policy = row.teamId
@@ -731,6 +740,7 @@ export class SettlementService {
         status = 'SUBMITTED';
       } else if (action === 'confirm') {
         check(finance && status === 'SUBMITTED', '仅授权财务可确认已提交记录', 403);
+        await requireCurrentSettlementReceipts(tx, [row]);
         status = 'CONFIRMED';
       } else if (action === 'return') {
         check(
