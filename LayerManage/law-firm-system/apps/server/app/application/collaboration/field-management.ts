@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { CollabField, Prisma } from '@prisma/client';
 import { CollaborationService } from './collaboration-service';
 import { exact, fail, integer, json, object, text } from './collaboration-policy';
-import { fieldDependencies } from './field-dependencies';
+import { fieldDependencies, hasFieldAttachmentReferences } from './field-dependencies';
 import { fieldProtection, fieldStopped, presentedField, retiredCaseSerial } from './field-management-policy';
 
 type Tx = Prisma.TransactionClient;
@@ -36,31 +36,30 @@ export class FieldManagement extends CollaborationService {
     return { activeRecords: Number(records[0].active), recycledRecords: Number(records[0].trash), extensionRecords: Number(extensions[0].n),
       revisions: revisions + extensionRevisions, undoEntries: Number(operations[0].n), stamp: records[0].stamp + extensions[0].stamp + operations[0].stamp };
   }
-  private async inspect(tx: Tx, tableId: string, fieldId: string) {
+  private async inspect(tx: Tx, tableId: string, fieldId: string, action: 'stop' | 'delete') {
     const { table } = await this.management(tableId, tx);
     const field = table.fields.find(f => f.id === fieldId);
     if (!field || retiredCaseSerial(field, table.source)) fail('COLLAB_NOT_FOUND', 404);
     const protection = fieldProtection(field);
+    if (action === 'stop' && protection.system && !this.actor.isSystemSuperAdmin) fail('COLLAB_FORBIDDEN', 403);
     const blockers = await fieldDependencies(tx, tableId, field);
-    if (protection.system || protection.core) blockers.unshift('系统业务字段或核心字段不能彻底删除。');
-    if (!field.archived) blockers.unshift('请先停用字段，再检查删除范围。');
+    if (action === 'stop') {
+      if (protection.core) blockers.unshift(protection.reason);
+    } else {
+      if (protection.system || protection.core) blockers.unshift('系统业务字段或核心字段不能彻底删除。');
+      else if (await hasFieldAttachmentReferences(tx, tableId, field)) {
+        blockers.push('此字段的当前记录、回收站、默认值或历史仍引用附件，请先处理此字段的文件引用。');
+      }
+      if (!fieldStopped(field)) blockers.unshift('请先停用字段，再检查删除范围。');
+    }
     const { stamp, ...impact } = await this.impact(tx, tableId, field);
-    const token = createHash('sha256').update(JSON.stringify([this.actor.userId, tableId, field, table.schemaVersion, blockers, impact, stamp])).digest('hex');
+    const token = createHash('sha256').update(JSON.stringify([this.actor.userId, tableId, field, action, table.schemaVersion, blockers, impact, stamp])).digest('hex');
     return { field, version: table.schemaVersion, blockers, impact, token };
   }
   async previewRemoval(tableId: string, fieldId: string, action = 'delete') {
-    if (!['stop', 'delete'].includes(action)) fail('COLLAB_INVALID_VALUE');
+    if (action !== 'stop' && action !== 'delete') fail('COLLAB_INVALID_VALUE');
     if (action === 'delete' && !this.actor.isSystemSuperAdmin) fail('COLLAB_FORBIDDEN', 403);
-    return this.db.$transaction(async tx => {
-      const report = await this.inspect(tx, tableId, fieldId);
-      if (action === 'stop') {
-        const protection = fieldProtection(report.field);
-        if (protection.system && !this.actor.isSystemSuperAdmin) fail('COLLAB_FORBIDDEN', 403);
-        report.blockers = await fieldDependencies(tx, tableId, report.field);
-        if (protection.core) report.blockers.unshift(protection.reason);
-      }
-      return report;
-    }, { isolationLevel: 'RepeatableRead' });
+    return this.db.$transaction(tx => this.inspect(tx, tableId, fieldId, action), { isolationLevel: 'RepeatableRead' });
   }
   async changeField(tableId: string, fieldId: string, raw: unknown, key: unknown) {
     const input = exact(raw, ['action', 'version', 'name', 'helpText', 'token', 'confirmName']);
@@ -77,7 +76,7 @@ export class FieldManagement extends CollaborationService {
       const protection = fieldProtection(field);
       if (protection.system && !this.actor.isSystemSuperAdmin) fail('COLLAB_FORBIDDEN', 403);
       if (action === 'delete') {
-        const report = await this.inspect(tx, tableId, fieldId);
+        const report = await this.inspect(tx, tableId, fieldId, 'delete');
         if (report.blockers.length) fail('COLLAB_FIELD_DEPENDENCIES', 409);
         if (input.token !== report.token || input.confirmName !== field.name) fail('COLLAB_FIELD_DELETE_CHANGED', 409);
         await tx.$executeRaw(Prisma.sql`UPDATE collab_record SET values=values - ${fieldId}, version=version+1, "updatedAt"=now() WHERE "tableId"=${tableId} AND values ? ${fieldId}`);

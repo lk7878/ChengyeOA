@@ -143,3 +143,94 @@ test('case worksheets use only caseNo and retired serial cannot reappear through
   await assert.rejects(admin.changeField(cases.id, serial.id, { action: 'restore', version: initial.table.schemaVersion }, randomUUID()), /COLLAB_NOT_FOUND/);
   assert.ok(await db.collabField.findUnique({ where: { id: serial.id } }));
 });
+
+test('stopping receipt vouchers preserves payment files, undo history and case sync', async () => {
+  for (const permission of ['payment.read', 'case.read'] as const) {
+    admin.actor.permissionCodes.push(permission);
+    admin.actor.grants.push({
+      sourceType: 'SYSTEM_SUPER_ADMIN', sourceId: 'fixture', permissionCode: permission,
+      resource: permission.split('.')[0], scopeIds: ['ALL'], validUntil: null,
+    });
+  }
+  const payments = await admin.createTable(baseId, { name: '财务收款明细表', source: 'PAYMENTS' }, randomUUID());
+  const cases = await admin.createTable(baseId, { name: '案件表', source: 'CASES' }, randomUUID());
+  const voucher = (await admin.describe(payments.id)).fields.find(f => f.options.businessKey === 'voucherFiles')!;
+  const receipt = (await admin.describe(cases.id)).fields.find(f => f.options.businessKey === 'receiptFiles')!;
+  const userId = admin.actor.userId;
+  const file = await db.collabAttachment.create({ data: {
+    tableId: payments.id, ownerId: userId, name: '合成凭证.pdf', mimeType: 'application/pdf', size: 1, storageKey: randomUUID(),
+  } });
+  const customer = await db.customer.create({ data: {
+    name: '合成客户', customerNo: 'FIELD-CU', phone: '0', phoneHash: 'fixture', status: 'INTENT', createdBy: userId,
+  } });
+  const contract = await db.contract.create({ data: {
+    contractNo: 'FIELD-CT', title: '合成合同', contractType: 'FIRST_SIGN', sourceType: 'CUSTOMER',
+    customerId: customer.id, status: 'SIGNED', amount: '100', createdBy: userId,
+  } });
+  const row = await db.case.create({ data: {
+    caseNo: 'FIELD-CASE', title: '合成案件', caseType: '民事', contractId: contract.id, customerId: customer.id, createdBy: userId,
+  } });
+  const payment = await db.payment.create({ data: {
+    paymentNo: 'FIELD-PAY', caseId: row.id, contractId: contract.id, customerId: customer.id,
+    amount: '100', status: 'CONFIRMED', voucherFiles: [file.id], createdBy: userId,
+  } });
+  const versionBeforeStop = (await admin.listFields(payments.id)).version;
+  const history = await db.collabRecordOperation.create({ data: {
+    tableId: payments.id, recordId: payment.id, actorId: userId, kind: 'UPDATE',
+    before: { [voucher.id]: [file.id] }, after: { values: { [voucher.id]: [] } },
+    expectedVersion: payment.version, schemaVersion: versionBeforeStop,
+  } });
+  const stop = await admin.previewRemoval(payments.id, voucher.id, 'stop');
+  assert.deepEqual(stop.blockers, []);
+  await admin.changeField(payments.id, voucher.id, { action: 'stop', version: stop.version }, randomUUID());
+  assert.equal((await admin.describe(payments.id)).fields.some(f => f.id === voucher.id), false);
+  const stopped = await db.collabField.findUniqueOrThrow({ where: { id: voucher.id } });
+  assert.equal(stopped.archived, false);
+  assert.equal(stopped.options['presentationDisabled'], true);
+  assert.deepEqual(await db.payment.findUniqueOrThrow({ where: { id: payment.id } }), payment);
+  assert.deepEqual(await db.collabAttachment.findUniqueOrThrow({ where: { id: file.id } }), file);
+  assert.deepEqual(await db.collabRecordOperation.findUniqueOrThrow({ where: { id: history.id } }), history);
+  assert.deepEqual((await admin.record(cases.id, row.id)).record.values[receipt.id], [file.id]);
+  assert.match((await admin.previewRemoval(payments.id, voucher.id)).blockers.join(), /系统业务字段/);
+  const current = await admin.listFields(payments.id);
+  await admin.changeField(payments.id, voucher.id, { action: 'restore', version: current.version }, randomUUID());
+  assert.deepEqual((await admin.record(payments.id, payment.id)).record.values[voucher.id], [file.id]);
+});
+
+test('permanent file-field deletion checks only its own values and rechecks actual undo references', async () => {
+  const file = await db.collabAttachment.create({ data: {
+    tableId, ownerId: admin.actor.userId, name: '合成附件.pdf', mimeType: 'application/pdf', size: 1, storageKey: randomUUID(),
+  } });
+  const addFile = async (name: string) =>
+    admin.saveField(tableId, undefined, { name, type: 'FILE', version: await version() }, randomUUID());
+  const other = await addFile('保留附件');
+  const target = await addFile('待删附件');
+  const saved = await admin.saveRecord(tableId, undefined, {
+    schemaVersion: await version(), values: { [titleId]: '合成记录', [other.id]: [file.id], [target.id]: [] },
+  }, randomUUID());
+  assert.deepEqual((await admin.previewRemoval(tableId, target.id, 'stop')).blockers, []);
+  await change(target.id, 'stop');
+  const clearReport = await admin.previewRemoval(tableId, target.id);
+  assert.deepEqual(clearReport.blockers, []);
+
+  const history = await db.collabRecordOperation.create({ data: {
+    tableId, recordId: saved.id, actorId: admin.actor.userId, kind: 'UPDATE',
+    before: { values: { [target.id]: [file.id] } }, after: { values: { [target.id]: [] } },
+    expectedVersion: saved.version, schemaVersion: clearReport.version,
+  } });
+  assert.match((await admin.previewRemoval(tableId, target.id)).blockers.join(), /此字段.*引用附件/);
+  await assert.rejects(change(target.id, 'delete', { token: clearReport.token, confirmName: clearReport.field.name }), /COLLAB_FIELD_DEPENDENCIES/);
+
+  await db.collabRecordOperation.delete({ where: { id: history.id } });
+  const original = await db.collabRecord.findUniqueOrThrow({ where: { id: saved.id } });
+  const values = { [titleId]: '合成记录', [other.id]: [file.id], [target.id]: [file.id] };
+  await db.collabRecord.update({ where: { id: saved.id }, data: { archived: true, values } });
+  assert.match((await admin.previewRemoval(tableId, target.id)).blockers.join(), /此字段.*引用附件/);
+  await db.collabRecord.update({ where: { id: saved.id }, data: { archived: false, values: { ...values, [target.id]: [] } } });
+  assert.deepEqual((await db.collabRecord.findUniqueOrThrow({ where: { id: saved.id } })).values, original.values);
+  const final = await admin.previewRemoval(tableId, target.id);
+  assert.deepEqual(final.blockers, []);
+  await change(target.id, 'delete', { token: final.token, confirmName: final.field.name });
+  assert.deepEqual((await db.collabRecord.findUniqueOrThrow({ where: { id: saved.id } })).values[other.id], [file.id]);
+  assert.deepEqual(await db.collabAttachment.findUniqueOrThrow({ where: { id: file.id } }), file);
+});

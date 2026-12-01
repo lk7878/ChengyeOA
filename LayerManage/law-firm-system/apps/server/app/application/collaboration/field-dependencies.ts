@@ -36,10 +36,41 @@ export async function fieldDependencies(tx: Tx, tableId: string, field: CollabFi
     }
     const members = await tx.collabMember.count({ where: { OR: [{ hiddenFields: { has: field.id } }, { readonlyFields: { has: field.id } }] } });
     if (members) dependencies.push('工作区成员字段授权');
-    if (field.type === 'FILE') {
-      // Keep storage deletion in the attachment workflow so shared blobs cannot be removed by a column operation.
-      const files = await tx.collabAttachment.count({ where: { tableId } });
-      if (files) dependencies.push('本表仍有附件，请先通过附件管理清理或迁移，避免丢失文件引用');
-    }
     return dependencies;
-  }
+}
+
+/** File columns contain attachment IDs. Check values owned by this field, including recoverable history. */
+export async function hasFieldAttachmentReferences(tx: Tx, tableId: string, field: CollabField): Promise<boolean> {
+  if (field.type !== 'FILE') return false;
+  const fieldId = field.id;
+  const [result] = await tx.$queryRaw<{ found: boolean }[]>(Prisma.sql`
+    SELECT EXISTS (
+      SELECT 1
+      FROM (
+        SELECT ${JSON.stringify(field.defaultValue)}::jsonb AS value
+        UNION ALL
+        SELECT values -> ${fieldId} FROM collab_record WHERE "tableId" = ${tableId}
+        UNION ALL
+        SELECT values -> ${fieldId} FROM collab_extension WHERE "tableId" = ${tableId}
+        UNION ALL
+        SELECT r.changes -> ${fieldId} FROM collab_revision r
+          JOIN collab_record rec ON rec.id = r."recordId" WHERE rec."tableId" = ${tableId}
+        UNION ALL
+        SELECT changes -> ${fieldId} FROM collab_extension_revision WHERE "tableId" = ${tableId}
+        UNION ALL
+        SELECT saved.value FROM collab_record_operation o
+          CROSS JOIN LATERAL (VALUES
+            (o.before -> ${fieldId}), (o.after -> ${fieldId}),
+            (o.before -> 'values' -> ${fieldId}), (o.after -> 'values' -> ${fieldId})
+          ) AS saved(value)
+          WHERE o."tableId" = ${tableId}
+      ) AS cells
+      CROSS JOIN LATERAL (VALUES (cells.value), (cells.value -> 'before'), (cells.value -> 'after')) AS versions(value)
+      CROSS JOIN LATERAL jsonb_array_elements(
+        CASE WHEN jsonb_typeof(versions.value) = 'array' THEN versions.value ELSE '[]'::jsonb END
+      ) AS ref(id)
+      WHERE jsonb_typeof(ref.id) = 'string' AND ref.id <> '""'::jsonb
+    ) AS found
+  `);
+  return result.found;
+}
