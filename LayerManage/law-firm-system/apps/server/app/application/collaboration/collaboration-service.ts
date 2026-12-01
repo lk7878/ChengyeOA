@@ -2110,9 +2110,12 @@ export class CollaborationService {
         ).filter((id) => permitted.has(id));
     }
     for (const rec of projected) {
-      const row=rec as typeof rec & {readonlyFields?:string[];displayValues?:Record<string,string>;canDeleteOwnDraft?:boolean};
-      if (row.canDeleteOwnDraft && access.scopedRules && !access.scopedRules.some(({ rule, ids }) =>
-        (!ids || ids.has(row.id)) && ruleAllowsWrite(rule, [], 'edit'))) row.canDeleteOwnDraft = false;
+      const row=rec as typeof rec & {readonlyFields?:string[];displayValues?:Record<string,string>;canDeleteOwnDraft?:boolean;cancelPaymentVersion?:number};
+      if ((row.canDeleteOwnDraft || row.cancelPaymentVersion !== undefined) && access.scopedRules && !access.scopedRules.some(({ rule, ids }) =>
+        (!ids || ids.has(row.id)) && ruleAllowsWrite(rule, [], 'edit'))) {
+        if (row.canDeleteOwnDraft) row.canDeleteOwnDraft = false;
+        delete row.cancelPaymentVersion;
+      }
       const medicalLink=fields.find(f=>object(f.options).medicalRelation);
       if(medicalLink&&row.values[medicalLink.id])row.readonlyFields=[...(row.readonlyFields??[]),...fields.filter(f=>object(f.options).medicalAutofill).map(f=>f.id)];
       for (const f of fields) {

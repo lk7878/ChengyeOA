@@ -5,6 +5,7 @@ import CaseRegistration from '@/features/workspaces/CaseRegistration';
 import MoveTable from '@/features/workspaces/MoveTable';
 import BulkTransfer from '@/features/workspaces/BulkTransfer';
 import AfterSalesStatusAction from '@/features/workspaces/AfterSalesStatusAction';
+import PendingPaymentCancelAction from '@/features/workspaces/PendingPaymentCancelAction';
 import RowComments from '@/features/workspaces/RowComments';
 import { appearanceRowHeight, useAppearance, useAppearanceStore } from '@/features/appearance/store';
 import { createRefreshScheduler } from '@/features/workspaces/refresh-scheduler';
@@ -1450,7 +1451,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                           {
                             key: 'record-actions',
                             title: '操作',
-                            width: detail.table.lifecycleKind === 'AFTER_SALES' ? 570 : detail.table.source === 'CASES' ? 440 : 350,
+                            width: detail.table.lifecycleKind === 'AFTER_SALES' ? 570 : detail.table.source === 'CASES' ? 440 : detail.table.source === 'PAYMENTS' ? 400 : 350,
                             fixed: 'right' as const,
                             onCell: (row) => (row.group ? { colSpan: 0 } : {}),
                             render: (_: unknown, row: GridRow) => row.group ? null : <Space>
@@ -1475,8 +1476,9 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                                   },
                                 });
                               }}>删除草稿</Button>}
-                              {!detail.canDeleteRecords && !row.canDeleteOwnDraft && <span className="workspace-muted" title="当前角色没有删除权限，或此业务流水须通过作废、冲销等业务操作处理">删除受限</span>}
-                              {detail.canDeleteRecords && <Button size="small" danger disabled={inlineDirty || detail.access.level < 2} onClick={() => {
+                              {row.cancelPaymentVersion !== undefined && <PendingPaymentCancelAction id={row.id} version={row.cancelPaymentVersion} disabled={inlineDirty} onCancelled={refresh} />}
+                              {row.cancelPaymentVersion === undefined && !detail.canDeleteRecords && !row.canDeleteOwnDraft && <span className="workspace-muted" title="当前角色没有删除权限，或此业务流水须通过作废、冲销等业务操作处理">删除受限</span>}
+                              {row.cancelPaymentVersion === undefined && detail.canDeleteRecords && <Button size="small" danger disabled={inlineDirty || detail.access.level < 2} onClick={() => {
                                 const key = crypto.randomUUID();
                                 Modal.confirm({
                                   title: '删除这条记录？',

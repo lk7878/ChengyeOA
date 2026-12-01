@@ -10,13 +10,14 @@ import { CaseFinanceService } from '../../app/application/finance/case-finance-s
 import { financeContractChoices } from '../../app/application/contract/payment-contract-choices';
 import { registrationRecallBlock } from '../../app/application/case/registration-recall';
 import { registrationLifecycleBlockers } from '../../app/application/case/registration-lifecycle-blockers';
+import { CollaborationService } from '../../app/application/collaboration/collaboration-service';
 const db = createTestPrisma();
 test.beforeEach(()=>clearTestApplicationData(db));
 test.after(async()=>{await clearTestApplicationData(db);await db.$disconnect();});
-async function setup(noContract=false) {
+async function setup(noContract=false, canConfirm=true) {
   const orgId=id();const org = await db.organization.create({data:{id:orgId,name:'合成总所',code:id(),type:'FIRM',path:'/'+orgId}});
   const user = await db.user.create({data:{username:id(),password:'unused'}});
-  const codes=['payment.read','payment.create','payment.confirm'];
+  const codes=['payment.read','payment.create', ...(canConfirm ? ['payment.confirm'] : [])];
   const role=await db.role.create({data:{code:id(),name:'合成财务',type:'BUSINESS',permissions:{create:PERMISSION_CATALOG.filter(p=>codes.includes(p.code)).map(p=>({permissionId:p.id}))}}});
   const scope=await db.dataScope.create({data:{name:'仅本所',scopeType:'ORG',organizationId:org.id,includeDescendants:true}});
   await db.roleDataScope.create({data:{roleId:role.id,resource:'payment',dataScopeId:scope.id}});
@@ -50,6 +51,40 @@ test('cancellation rechecks current role, organization scope, reason and version
  await db.contract.update({where:{id:f.contract!.id},data:{branchId:f.org.id}});
  await db.userRole.updateMany({where:{userId:f.user.id},data:{revokedAt:new Date(),revokedByUserId:f.user.id,revokeReason:'合成测试撤销当前财务权限'}});await assert.rejects(f.cancel.cancel(f.payment.id,{reason:'已撤销权限',version:1}));
  assert.equal((await db.payment.findUniqueOrThrow({where:{id:f.payment.id}})).status,'PENDING');
+});
+test('worksheet exposes cancellation for a registrar’s own pending receipt without confirmation permission', async () => {
+  const f = await setup(false, false);
+  const outsider = await db.user.create({ data: { username: id(), password: 'unused' } });
+  const receipt = { contractId: f.contract!.id, customerId: f.customer.id, amount: 25 };
+  const other = await db.payment.create({ data: { ...receipt, paymentNo: id(), createdBy: outsider.id } });
+  const confirmed = await db.payment.create({ data: {
+    ...receipt, paymentNo: id(), createdBy: f.user.id, status: 'CONFIRMED', confirmedAt: new Date(),
+  } });
+  const workspace = await db.collabWorkspace.create({ data: {
+    organizationId: f.org.id, name: '财务工作区', ownerId: f.user.id,
+    members: { create: { principalId: f.user.id, role: 'OWNER', rowScope: 'ALL' } },
+  } });
+  const base = await db.collabBase.create({ data: { workspaceId: workspace.id, name: '财务' } });
+  const table = await db.collabTable.create({ data: {
+    baseId: base.id, name: '收款', source: 'PAYMENTS', createdBy: f.user.id,
+  } });
+  await db.collabExtension.create({ data: {
+    tableId: table.id, recordId: f.payment.id, values: {}, updatedBy: f.user.id,
+  } });
+  const worksheet = new CollaborationService(db, f.actor);
+  assert.equal((await worksheet.describe(table.id)).canDeleteRecords, false);
+  const records = (await worksheet.query(table.id, {})).records as Array<{ id: string; version: number; cancelPaymentVersion?: number }>;
+  assert.equal(records.length, 3);
+  assert.equal(records.find(r => r.id === f.payment.id)?.version, 2);
+  assert.equal(records.find(r => r.id === f.payment.id)?.cancelPaymentVersion, 1);
+  assert.equal(records.find(r => r.id === other.id)?.cancelPaymentVersion, undefined);
+  assert.equal(records.find(r => r.id === confirmed.id)?.cancelPaymentVersion, undefined);
+  const input = { version: 1, reason: '本人误录' };
+  await assert.rejects(f.cancel.cancel(other.id, input), /无权操作/);
+  await assert.rejects(f.cancel.cancel(confirmed.id, input), /仅可取消尚未确认/);
+  assert.equal((await f.cancel.cancel(f.payment.id, input)).status, 'CANCELLED');
+  const history = (await worksheet.record(table.id, f.payment.id)).record as { cancelPaymentVersion?: number };
+  assert.equal(history.cancelPaymentVersion, undefined);
 });
 for(const noContract of [false,true])test(`confirmation/cancellation race has exactly one winner (no contract=${noContract})`,async()=>{
  const f=await setup(noContract);

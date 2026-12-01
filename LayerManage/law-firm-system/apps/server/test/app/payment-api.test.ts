@@ -702,3 +702,20 @@ test('cancels a pending receipt through scoped confirmation authority without co
   assert.equal((await prisma.contract.findUniqueOrThrow({where:{id:contractId}})).receivedAmount.toString(),'0');
   assert.equal(await prisma.operationLog.count({where:{targetId:row.id,action:'PAYMENT_CANCEL'}}),1);
 });
+
+test('receipt registrar can cancel their own pending payment without confirmation authority', async () => {
+  const permissions = FULL_PAYMENT_PERMISSIONS.filter(p => p !== 'payment.confirm' && p !== 'payment.void');
+  const registrar = await createContractSession({ permissions });
+  const other = await createContractSession({ permissions });
+  const customer = await createCustomerFixture(registrar.userId);
+  const contractId = await createEffectiveContract(registrar.token, customer.id, { amount: '12000' });
+  const created = await app.httpRequest().post('/api/v1/payments').set(bearer(registrar.token))
+    .send({ contractId, amount: '100', paidAt: '2026-12-01T00:00:00Z' }).expect(200);
+  const { id, version } = created.body.data;
+  const url = '/api/v1/payments/' + id + '/cancel';
+  const input = { version, reason: '本人误录' };
+  await app.httpRequest().post(url).set(bearer(other.token)).send(input).expect(404);
+  const saved = await app.httpRequest().post(url).set(bearer(registrar.token)).send(input).expect(200);
+  assert.equal(saved.body.data.status, 'CANCELLED');
+  assert.equal(saved.body.data.cancelledBy, registrar.userId);
+});

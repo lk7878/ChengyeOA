@@ -8,6 +8,8 @@ import { inventoryScope } from '../inventory/inventory-scope';
 import { performanceScope } from '../performance/performance-scope';
 import { creatorIdsInOrganizations } from '../authorization/creator-organization';
 import { buildFinancialRecordScopeWhere } from '../finance/financial-record-scope';
+import { cancellablePaymentVersions } from '../finance/payment-cancellation-service';
+import { AuthorizationContextLoader } from '../authorization/authorization-context-loader';
 import { buildCostScopeWhere, costCreatorIds } from '../finance/cost-scope';
 import { INTAKE_FIELDS, ATTACHMENT_CATEGORIES } from '../case/intake-contract';
 import { buildCaseScopeWhere } from '../case/case-scope';
@@ -683,7 +685,9 @@ export class WorkspaceDomainSource {
       chunks.push(Prisma.sql`jsonb_build_object(${Prisma.join(pairs.slice(i, i + 100))})`);
     const values = chunks.length ? Prisma.sql`(${Prisma.join(chunks, ' || ')})` : Prisma.sql`'{}'::jsonb`;
     return Prisma.sql`SELECT b.id, ${table.id}::text AS "tableId", ${values} AS "values",
-      ${immutable ? Prisma.sql`1` : Prisma.sql`b.version`} + COALESCE(e.version, 0) AS version, b."createdBy", b."createdBy" AS "ownerId",
+      ${immutable ? Prisma.sql`1` : Prisma.sql`b.version`} + COALESCE(e.version, 0) AS version,
+      ${table.source === 'PAYMENTS' ? Prisma.sql`b.version AS "paymentVersion",` : Prisma.empty}
+      b."createdBy", b."createdBy" AS "ownerId",
       b."createdAt", ${immutable ? Prisma.sql`b."createdAt"` : Prisma.sql`b."updatedAt"`} AS "updatedAt", COALESCE(e."updatedBy", ${inventory ? Prisma.sql`b."createdBy"` : Prisma.sql`b."updatedBy"`}, b."createdBy") AS "updatedBy", false AS archived
       FROM ${this.from(table.source)} LEFT JOIN collab_extension e ON e."tableId" = ${table.id} AND e."recordId" = b.id
       WHERE ${await this.scope(table.source, access)}`;
@@ -706,7 +710,7 @@ export class WorkspaceDomainSource {
     source: DomainSource,
     access: Access,
     fields: CollabField[],
-    rows: CollabRecord[],
+    rows: (CollabRecord & { paymentVersion?: number })[],
     recordId?: string,
   ) {
     if (source === 'CUSTOMERS' || source === 'CASES') {
@@ -747,6 +751,9 @@ export class WorkspaceDomainSource {
         b.id IN (${Prisma.join(rows.map((r) => r.id))}) AND ${await this.scope(source, access, 'update')}
         AND ${source === 'NEGOTIATIONS' ? Prisma.sql`b.status = 'NEGOTIATING'` : source === 'CONTRACTS' ? Prisma.sql`b.status = 'DRAFT'` : source === 'REFUNDS' ? Prisma.sql`b.status = 'APPROVED' AND b.type = 'REFUND'` : source === 'PAYMENTS' ? Prisma.sql`b.status IN ('PENDING','CONFIRMED')` : Prisma.sql`TRUE`}`);
     const ids = new Set(editable.map((r) => r.id));
+    const cancelVersions = source === 'PAYMENTS' && rows.length && access.level >= 2 && !this.actor.previewRoleId
+      ? await cancellablePaymentVersions(this.db, await new AuthorizationContextLoader(this.db).load(this.actor.userId), rows.map(r => r.id))
+      : new Map<string, number>();
     if (source === 'CASES' && ids.size) {
       const pending = await this.db.caseRegistration.findMany({ where: { caseId: { in: [...ids] }, status: 'PENDING' }, select: { caseId: true } });
       pending.forEach(r => ids.delete(r.caseId));
@@ -861,7 +868,7 @@ export class WorkspaceDomainSource {
       });
       relatedLabels[itemField.id] = new Map(items.map((item) => [item.id, item.code + ' · ' + item.name]));
     }
-    return rows.map((row) => {
+    return rows.map(({ paymentVersion, ...row }) => {
       const label = customerField && labels.get(String(object(row.values)[customerField.id]));
       const displayValues = {
         ...(customerField && label ? { [customerField.id]: label } : {}),
@@ -876,6 +883,7 @@ export class WorkspaceDomainSource {
         ...row,
         writable: ids.has(row.id),
         ...(source === 'CASES' ? { canDeleteOwnDraft: ownDraftIds.has(row.id) } : {}),
+        ...(paymentVersion !== undefined && cancelVersions.get(row.id) === paymentVersion ? { cancelPaymentVersion: paymentVersion } : {}),
         readonlyFields: linkedIds.has(row.id) ? linkedFieldIds : [],
         ...(Object.keys(displayValues).length ? { displayValues } : {}),
       };
