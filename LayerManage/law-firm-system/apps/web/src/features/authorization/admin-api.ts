@@ -45,7 +45,7 @@ export const authorizationAdminApi = {
     authorization: (id: string) => data(request.get<ApiResponse<UserAuthorizationView>>(`/v1/users/${id}/authorization`)),
     grantRole: (id: string, input: { roleId: string; source: 'PERMANENT' | 'TEMPORARY'; validFrom: string; validUntil: string | null; reason: string | null }) => data(request.post<ApiResponse<RoleGrant>>(`/v1/users/${id}/role-grants`, input)),
     revokeRole: (id: string, grantId: string, input: { reason: string; version: number }) => data(request.post<ApiResponse<RoleGrant>>(`/v1/users/${id}/role-grants/${grantId}/revoke`, input)),
-    grantSpecial: (id: string, input: { permissionCode: PermissionCode; dataScopeId: string; validFrom: string; validUntil: string; reason: string }) => data(request.post<ApiResponse<SpecialGrant>>(`/v1/users/${id}/special-grants`, input)),
+    grantSpecial: (id: string, input: { permissionCode: PermissionCode; dataScopeId: string; validFrom: string; validUntil: string | null; reason: string }) => data(request.post<ApiResponse<SpecialGrant>>(`/v1/users/${id}/special-grants`, input)),
     revokeSpecial: (id: string, grantId: string, input: { reason: string; version: number }) => data(request.post<ApiResponse<SpecialGrant>>(`/v1/users/${id}/special-grants/${grantId}/revoke`, input)),
   },
   trace: {

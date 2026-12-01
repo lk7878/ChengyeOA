@@ -72,7 +72,7 @@ export class AuthorizationContextLoader {
           where: {
             revokedAt: null,
             validFrom: { lte: evaluatedAt },
-            validUntil: { gt: evaluatedAt },
+            OR: [{ validUntil: { gt: evaluatedAt } }, { validUntil: null, permission: { code: 'payment.cancelled.purge' } }],
             permission: { type: 'SPECIAL', status: 'ENABLED' },
             dataScope: { status: 'ENABLED' },
           },

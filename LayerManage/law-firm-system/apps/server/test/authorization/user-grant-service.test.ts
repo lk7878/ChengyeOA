@@ -3,6 +3,7 @@ import test from 'node:test';
 import { PrismaClient } from '@prisma/client';
 import { UserGrantService } from '../../app/application/authorization/user-grant-service';
 import { AuthorizationContext } from '../../app/application/authorization/authorization-service';
+import { AuthorizationContextLoader } from '../../app/application/authorization/authorization-context-loader';
 import { clearTestApplicationData, createTestPrisma } from '../helpers/test-database';
 
 let prisma: PrismaClient;
@@ -77,6 +78,34 @@ test('grants only allowed temporary SPECIAL permissions with scope and revokes t
   }), hasCode('AUTHORIZATION_INPUT_INVALID'));
   const revoked = await service.revokeSpecial(target.id, grant.id, { reason: 'Sensitive access completed', version: 1 });
   assert.ok(revoked.revokedAt);
+});
+
+test('permanent receipt purge grants activate at the start date, reject overlap and stay revocable', async () => {
+  const scope = await prisma.dataScope.create({ data: { name: '本人数据', scopeType: 'SELF' } });
+  const input = {
+    permissionCode: 'payment.cancelled.purge', dataScopeId: scope.id, validFrom: '2026-07-18T00:00:00.000Z',
+    validUntil: null, reason: '合成测试永久清理本人误录授权',
+  };
+  await assert.rejects(service.grantSpecial(target.id, { ...input, permissionCode: 'employee.high_sensitive.read' }),
+    hasCode('AUTHORIZATION_INPUT_INVALID'));
+  await assert.rejects(prisma.userPermissionGrant.create({ data: {
+    userId: target.id, permissionId: 'permission:employee.high_sensitive.read', dataScopeId: scope.id,
+    validFrom: new Date(input.validFrom), validUntil: null, reason: input.reason, grantedByUserId: actor.id,
+  } }), /user_permission_grant_permanent_permission_check/);
+
+  const grant = await service.grantSpecial(target.id, input);
+  assert.equal(grant.validUntil, null);
+  const loader = new AuthorizationContextLoader(prisma);
+  assert.ok(!(await loader.load(target.id, new Date('2026-07-17T23:59:59.000Z'))).permissionCodes.includes('payment.cancelled.purge'));
+  assert.ok((await loader.load(target.id, new Date('2036-07-18T00:00:00.000Z'))).permissionCodes.includes('payment.cancelled.purge'));
+  await assert.rejects(service.grantSpecial(target.id, {
+    ...input, validFrom: '2026-07-19T00:00:00.000Z', validUntil: '2026-07-20T00:00:00.000Z',
+  }), hasCode('AUTHORIZATION_IN_USE'));
+  const audit = await prisma.operationLog.findFirstOrThrow({ where: { targetId: grant.id, action: 'GRANT_SPECIAL_PERMISSION' } });
+  assert.equal(JSON.parse(audit.newValues!).duration, 'PERMANENT');
+  await service.revokeSpecial(target.id, grant.id, { reason: '合成测试撤销误录清理授权', version: grant.version });
+  assert.ok(!(await loader.load(target.id, new Date('2036-07-18T00:00:00.000Z'))).permissionCodes.includes('payment.cancelled.purge'));
+  assert.equal((await service.summary(target.id)).specialGrants[0].state, 'REVOKED');
 });
 
 function superAdminContext(userId: string): AuthorizationContext {

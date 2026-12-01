@@ -7,6 +7,7 @@ const EXPLICIT_KEYS = new Set([
   'version',
   'validFrom',
   'validUntil',
+  'duration',
   'revokedAt',
   'startedAt',
   'endedAt',

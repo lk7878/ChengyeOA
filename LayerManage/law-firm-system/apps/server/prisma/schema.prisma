@@ -575,7 +575,7 @@ model UserPermissionGrant {
   permissionId    String
   dataScopeId     String
   validFrom       DateTime  @db.Timestamptz(3)
-  validUntil      DateTime  @db.Timestamptz(3)
+  validUntil      DateTime? @db.Timestamptz(3)
   reason          String
   grantedByUserId String
   revokedAt       DateTime? @db.Timestamptz(3)

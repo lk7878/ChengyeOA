@@ -75,7 +75,7 @@ function selfAuthorization() {
 
 function expectNoMutation() {
   expect(screen.queryByRole('button', { name: '授予角色' })).not.toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: '授予临时特权' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '授予特权' })).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '撤销授权' })).not.toBeInTheDocument();
   expect(authorizationAdminApi.users.grantRole).not.toHaveBeenCalled();
   expect(authorizationAdminApi.users.grantSpecial).not.toHaveBeenCalled();
@@ -92,7 +92,7 @@ test('self details show active and pending grants without any mutation controls'
   expect(screen.getByRole('alert', { name: '当前账号授权只读' })).toHaveTextContent('当前账号 · 不可自改授权');
   expect(authorizationAdminApi.users.authorization).toHaveBeenCalledWith('self-user');
   expectNoMutation();
-  fireEvent.click(screen.getByRole('tab', { name: '临时特权' }));
+  fireEvent.click(screen.getByRole('tab', { name: '特权授权' }));
   expect(await screen.findByText('employee.high_sensitive.read')).toBeInTheDocument();
   expectNoMutation();
   fireEvent.click(screen.getByRole('tab', { name: '有效表格权限与共享来源' }));
@@ -107,4 +107,34 @@ test('a direct self-details link opens read-only instead of being ignored', asyn
   expect(await screen.findByText('本人角色0')).toBeInTheDocument();
   expect(screen.getByRole('alert', { name: '当前账号授权只读' })).toHaveTextContent('当前账号 · 不可自改授权');
   expectNoMutation();
+});
+
+test('offers permanent duration only for the cancelled-receipt purge grant and submits no expiry', async () => {
+  vi.mocked(authorizationAdminApi.catalogs.permissions).mockResolvedValue([
+    { id: 'purge', code: 'payment.cancelled.purge', name: '彻底删除本人已取消收款', type: 'SPECIAL', resource: 'payment', action: 'purge', riskLevel: 'CRITICAL', status: 'ENABLED', route: null },
+    { id: 'employee', code: 'employee.high_sensitive.read', name: '查看员工高敏信息', type: 'SPECIAL', resource: 'employee', action: 'read', riskLevel: 'HIGH', status: 'ENABLED', route: null },
+  ]);
+  vi.mocked(authorizationAdminApi.catalogs.dataScopes).mockResolvedValue([
+    { id: 'self-scope', name: '本人数据', scopeType: 'SELF', includeDescendants: false, organization: null, professionalTeam: null },
+  ]);
+  render(<MemoryRouter><SecurityUserPage /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: '管理 lawyer 的授权' }));
+  fireEvent.click(await screen.findByRole('button', { name: '授予特权' }));
+  const permissions = await screen.findByRole('combobox', { name: '特权' });
+  fireEvent.mouseDown(permissions);
+  fireEvent.click(await screen.findByText(/查看员工高敏信息/));
+  expect(screen.queryByText('永久', { exact: true })).not.toBeInTheDocument();
+  expect(screen.getByLabelText('结束时间')).toBeInTheDocument();
+  fireEvent.mouseDown(permissions);
+  fireEvent.click(await screen.findByText(/彻底删除本人已取消收款/));
+  fireEvent.click(await screen.findByText('永久', { exact: true }));
+  await waitFor(() => expect(screen.queryByLabelText('结束时间')).not.toBeInTheDocument());
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: '数据范围' }));
+  fireEvent.click(await screen.findByText(/本人数据/));
+  fireEvent.change(screen.getByLabelText('授权原因'), { target: { value: '合成测试允许清理本人误录收款' } });
+  fireEvent.click(screen.getByRole('button', { name: '确认授权' }));
+  await waitFor(() => expect(authorizationAdminApi.users.grantSpecial).toHaveBeenCalledExactlyOnceWith('target-user', {
+    permissionCode: 'payment.cancelled.purge', dataScopeId: 'self-scope', validFrom: expect.any(String),
+    validUntil: null, reason: '合成测试允许清理本人误录收款',
+  }));
 });

@@ -26,7 +26,7 @@ export interface SpecialGrantView {
   permissionCode: string;
   dataScopeId: string;
   validFrom: Date;
-  validUntil: Date;
+  validUntil: Date | null;
   revokedAt: Date | null;
   version: number;
 }
@@ -243,7 +243,9 @@ export class UserGrantService {
         targetId: grant.id,
         changes: {
           userId, permissionCode: parsed.permissionCode, dataScopeId: parsed.dataScopeId,
-          validFrom: grant.validFrom, validUntil: grant.validUntil, state: 'ACTIVE',
+          validFrom: grant.validFrom, validUntil: grant.validUntil,
+          duration: grant.validUntil ? 'TEMPORARY' : 'PERMANENT',
+          state: grantState(grant, grant.createdAt),
         },
         ip: this.ip,
       });

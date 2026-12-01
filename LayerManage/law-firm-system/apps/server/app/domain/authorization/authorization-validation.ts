@@ -21,7 +21,7 @@ export interface ParsedSpecialGrantInput {
   permissionCode: PermissionCode;
   dataScopeId: string;
   validFrom: Date;
-  validUntil: Date;
+  validUntil: Date | null;
   reason: string;
 }
 
@@ -74,8 +74,10 @@ export function parseSpecialGrantInput(input: unknown): ParsedSpecialGrantInput 
   }
 
   const validFrom = parseDateTime(input.validFrom);
-  const validUntil = parseDateTime(input.validUntil);
-  validateWindow(validFrom, validUntil, 30);
+  const validUntil = input.validUntil === null && permission.code === 'payment.cancelled.purge'
+    ? null
+    : parseDateTime(input.validUntil);
+  if (validUntil) validateWindow(validFrom, validUntil, 30);
 
   return {
     permissionCode: permission.code,

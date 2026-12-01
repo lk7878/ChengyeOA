@@ -19,7 +19,8 @@ import { useAuthStore } from '@/stores/authStore';
 import '@/features/authorization/authorization.css';
 
 type RoleGrantForm = { roleId: string; source: 'PERMANENT' | 'TEMPORARY'; validFrom: Dayjs; validUntil?: Dayjs; reason?: string };
-type SpecialGrantForm = { permissionCode: PermissionCode; dataScopeId: string; validFrom: Dayjs; validUntil: Dayjs; reason: string };
+type SpecialGrantForm = { permissionCode: PermissionCode; dataScopeId: string; validFrom: Dayjs; validUntil?: Dayjs; duration: 'PERMANENT' | 'TEMPORARY'; reason: string };
+const permanentSpecialPermission: PermissionCode = 'payment.cancelled.purge';
 
 export default function SecurityUserPage() {
   const selfUserId = useAuthStore(state => state.authorization?.userId);
@@ -45,6 +46,10 @@ export default function SecurityUserPage() {
   const [revokeForm] = Form.useForm<{ reason: string }>();
   const roleSource = Form.useWatch('source', roleForm) ?? 'PERMANENT';
   const proposedRoleId = Form.useWatch('roleId', roleForm);
+  const proposedSpecialPermission = Form.useWatch('permissionCode', specialForm);
+  const specialDuration = Form.useWatch('duration', specialForm);
+  const offersPermanentSpecial = proposedSpecialPermission === permanentSpecialPermission;
+  const permanentSpecial = offersPermanentSpecial && specialDuration === 'PERMANENT';
   const remainingRoles=summary?.roleGrants.filter(g=>['ACTIVE','PENDING'].includes(g.state)&&g.id!==revokeTarget?.grant.id)||[];
   const remainingSpecial=summary?.specialGrants.filter(g=>['ACTIVE','PENDING'].includes(g.state)&&g.id!==revokeTarget?.grant.id)||[];
 
@@ -122,15 +127,16 @@ export default function SecurityUserPage() {
   const submitSpecialGrant = async (values: SpecialGrantForm) => {
     if (!selected || !mayEditSelected) return;
     const validFrom = values.validFrom.toISOString();
-    const validUntil = values.validUntil.toISOString();
-    const error = validateGrantWindow('SPECIAL', 'TEMPORARY', validFrom, validUntil);
+    const permanent = values.permissionCode === permanentSpecialPermission && values.duration === 'PERMANENT';
+    const validUntil = permanent ? null : values.validUntil?.toISOString() ?? null;
+    const error = permanent ? null : validateGrantWindow('SPECIAL', 'TEMPORARY', validFrom, validUntil);
     if (error) { message.error(error); return; }
     setSaving(true);
     try {
       await authorizationAdminApi.users.grantSpecial(selected.id, { permissionCode: values.permissionCode, dataScopeId: values.dataScopeId, validFrom, validUntil, reason: values.reason.trim() });
       await reloadSummary();
       setSpecialGrantOpen(false);
-      message.success('临时特权已生效');
+      message.success('特权授权已保存');
     } catch (caught) { message.error(authorizationErrorMessage(caught)); } finally { setSaving(false); }
   };
 
@@ -156,37 +162,44 @@ export default function SecurityUserPage() {
       { title: '操作', fixed: 'right', width: 100, render: (_, user) => <Button type="text" icon={<SafetyCertificateOutlined />} aria-label={`${user.id === selfUserId ? '查看' : '管理'} ${user.username} 的授权`} disabled={!mayManage && user.id !== selfUserId} title={user.id === selfUserId ? '查看本人权限，当前账号不可自改授权' : !mayManage ? '仅系统超级管理员可修改授权' : undefined} onClick={() => void openUser(user)} /> },
     ]} />
     <Drawer open={Boolean(selected)} title={selected ? `授权详情 · ${selected.username}` : ''} onClose={() => { setSelected(null); setSummary(null); }} size="large" destroyOnHidden>
-      {isSelf && <Alert type="info" showIcon aria-label="当前账号授权只读" title="当前账号 · 不可自改授权" description="可查看自己的角色、临时特权和有效权限；授予及撤销授权需由其他有权限的管理员处理。" />}
+      {isSelf && <Alert type="info" showIcon aria-label="当前账号授权只读" title="当前账号 · 不可自改授权" description="可查看自己的角色、特权和有效权限。授予及撤销授权需由其他有权限的管理员处理。" />}
       <p>调岗时请核对旧角色、临时授权和直接共享。撤销一个来源不会取消其他来源的权限；请通过权限检查确认最终结果。</p>
       {selected&&!selected.employee&&<p role="alert">该账号尚未关联员工，本人及部门数据范围可能无可见记录。</p>}
-      {mayEditSelected && <Space wrap className="auth-section-actions"><Button type="primary" onClick={() => { roleForm.setFieldsValue({ source: 'PERMANENT', validFrom: dayjs() }); setRoleGrantOpen(true); }}>授予角色</Button><Button onClick={() => { specialForm.setFieldsValue({ validFrom: dayjs(), validUntil: dayjs().add(1, 'day') }); setSpecialGrantOpen(true); }}>授予临时特权</Button></Space>}
+      {mayEditSelected && <Space wrap className="auth-section-actions"><Button type="primary" onClick={() => { roleForm.setFieldsValue({ source: 'PERMANENT', validFrom: dayjs() }); setRoleGrantOpen(true); }}>授予角色</Button><Button onClick={() => {
+        const now = dayjs();
+        specialForm.setFieldsValue({ duration: 'TEMPORARY', validFrom: now, validUntil: now.add(1, 'day') });
+        setSpecialGrantOpen(true);
+       }}>授予特权</Button></Space>}
       <Tabs items={[
         { key: 'roles', label: '角色授权', children: <Table loading={!summary} rowKey="id" size="small" pagination={false} dataSource={summary?.roleGrants ?? []} columns={grantColumns('ROLE', mayEditSelected ? setRevokeTarget : undefined)} /> },
         ...(mayManage&&selected?[{key:'overview',label:'有效表格权限与共享来源',children:<PermissionOverview key={selected.id} subject={'MEMBER:'+selected.id} tables={[]} onPreview={(table,subject)=>{const [target,id]=subject.split(':');window.dispatchEvent(new CustomEvent(previewEvent,{detail:{table,target,id}}))}}/>}]:[]),
-        { key: 'special', label: '临时特权', children: <Table loading={!summary} rowKey="id" size="small" pagination={false} dataSource={summary?.specialGrants ?? []} columns={grantColumns('SPECIAL', mayEditSelected ? setRevokeTarget : undefined)} /> },
+        { key: 'special', label: '特权授权', children: <Table loading={!summary} rowKey="id" size="small" pagination={false} dataSource={summary?.specialGrants ?? []} columns={grantColumns('SPECIAL', mayEditSelected ? setRevokeTarget : undefined)} /> },
       ]} />
     </Drawer>
     <Modal open={roleGrantOpen && mayEditSelected} title="授予角色" onCancel={() => setRoleGrantOpen(false)} onOk={() => roleForm.submit()} confirmLoading={saving} destroyOnHidden>
       <Form form={roleForm} layout="vertical" onFinish={values => void submitRoleGrant(values)}>
         <Form.Item name="roleId" label="业务角色" rules={[{ required: true }]}><Select options={roles.map(role => ({ value: role.id, label: `${role.name} · ${role.code}` }))} /></Form.Item>
-        <p>本次新增：{roles.find(r=>r.id===proposedRoleId)?.name||'请选择角色'}。原有角色与直接共享不会自动撤销。</p><p>当前有效或待生效角色：{remainingRoles.map(g=>g.roleName).join('、')||'无'}；临时特权 {remainingSpecial.length} 项。调岗需要另行撤销不再需要的授权。</p>
+        <p>本次新增：{roles.find(r=>r.id===proposedRoleId)?.name||'请选择角色'}。原有角色与直接共享不会自动撤销。</p><p>当前有效或待生效角色：{remainingRoles.map(g=>g.roleName).join('、')||'无'}；特权授权 {remainingSpecial.length} 项。调岗需要另行撤销不再需要的授权。</p>
         <Form.Item name="source" label="授权期限" initialValue="PERMANENT"><Segmented options={[{ label: '长期', value: 'PERMANENT' }, { label: '临时', value: 'TEMPORARY' }]} /></Form.Item>
         <Form.Item name="validFrom" label="开始时间" rules={[{ required: true }]}><DatePicker showTime style={{ width: '100%' }} /></Form.Item>
         {roleSource === 'TEMPORARY' && <><Form.Item name="validUntil" label="结束时间" rules={[{ required: true }]}><DatePicker showTime style={{ width: '100%' }} /></Form.Item><Form.Item name="reason" label="授权原因" rules={[{ required: true, min: 10, max: 500 }]}><Input.TextArea rows={3} /></Form.Item><p className="auth-form-note">临时角色授权最长 90 天。</p></>}
       </Form>
     </Modal>
-    <Modal open={specialGrantOpen && mayEditSelected} title="授予临时特权" onCancel={() => setSpecialGrantOpen(false)} onOk={() => specialForm.submit()} confirmLoading={saving} destroyOnHidden>
+    <Modal open={specialGrantOpen && mayEditSelected} title="授予特权" okText="确认授权" cancelText="取消" onCancel={() => setSpecialGrantOpen(false)} onOk={() => specialForm.submit()} confirmLoading={saving} destroyOnHidden>
       <Form form={specialForm} layout="vertical" onFinish={values => void submitSpecialGrant(values)}>
-        <Form.Item name="permissionCode" label="特权" rules={[{ required: true }]}><Select options={permissions.filter(permission => permission.type === 'SPECIAL' && !['role.permission.manage', 'user.role.manage', 'temporary_grant.manage'].includes(permission.code)).map(permission => ({ value: permission.code, label: `${permission.name || permission.code} · ${businessLabel(permission.riskLevel)}` }))} /></Form.Item>
+        <Form.Item name="permissionCode" label="特权" rules={[{ required: true }]}><Select onChange={() => specialForm.setFieldValue('duration', 'TEMPORARY')} options={permissions.filter(permission => permission.type === 'SPECIAL' && !['role.permission.manage', 'user.role.manage', 'temporary_grant.manage'].includes(permission.code)).map(permission => ({ value: permission.code, label: `${permission.name || permission.code} · ${businessLabel(permission.riskLevel)}` }))} /></Form.Item>
         <Form.Item name="dataScopeId" label="数据范围" rules={[{ required: true }]}><Select options={scopes.map(scope => ({ value: scope.id, label: `${scope.name} · ${businessLabel(scope.scopeType)}` }))} /></Form.Item>
         <Form.Item name="validFrom" label="开始时间" rules={[{ required: true }]}><DatePicker showTime style={{ width: '100%' }} /></Form.Item>
-        <Form.Item name="validUntil" label="结束时间" rules={[{ required: true }]}><DatePicker showTime style={{ width: '100%' }} /></Form.Item>
+        {offersPermanentSpecial && <Form.Item name="duration" label="授权期限"><Segmented options={[
+          { value: 'TEMPORARY', label: '指定结束时间' }, { value: 'PERMANENT', label: '永久' },
+        ]} /></Form.Item>}
+        {!permanentSpecial && <Form.Item name="validUntil" label="结束时间" rules={[{ required: true }]}><DatePicker showTime style={{ width: '100%' }} /></Form.Item>}
         <Form.Item name="reason" label="授权原因" rules={[{ required: true, min: 10, max: 500 }]}><Input.TextArea rows={3} /></Form.Item>
-        <p className="auth-form-note">临时特权最长 30 天，不允许直接授予授权治理权限。</p>
+        <p className="auth-form-note">{permanentSpecial ? '永久授权从开始时间起生效，可在人员授权中随时撤销。' : '临时特权最长 30 天。'}</p>
       </Form>
     </Modal>
     <Modal open={Boolean(revokeTarget) && mayEditSelected} title="撤销授权" onCancel={() => setRevokeTarget(null)} onOk={() => revokeForm.submit()} confirmLoading={saving} destroyOnHidden>
-      <p>本次仅撤销所选授权。保留角色：{remainingRoles.map(g=>g.roleName).join('、')||'无'}；保留临时特权 {remainingSpecial.length} 项。直接共享保持不变，请在“有效表格权限与共享来源”核对撤销后的结果。</p>
+      <p>本次仅撤销所选授权。保留角色：{remainingRoles.map(g=>g.roleName).join('、')||'无'}；保留特权授权 {remainingSpecial.length} 项。直接共享保持不变，请在“有效表格权限与共享来源”核对撤销后的结果。</p>
       <Form form={revokeForm} layout="vertical" onFinish={values => void submitRevoke(values)}><Form.Item name="reason" label="撤销原因" rules={[{ required: true, min: 10, max: 500 }]}><Input.TextArea rows={3} /></Form.Item></Form>
     </Modal>
   </section>;
@@ -202,7 +215,7 @@ function grantColumns(kind: 'ROLE' | 'SPECIAL', revoke?: (target: { kind: 'ROLE'
   return [
     { title: kind === 'ROLE' ? '角色' : '特权', render: (_: unknown, grant: RoleGrant | SpecialGrant) => kind === 'ROLE' ? (grant as RoleGrant).roleName : (grant as SpecialGrant).permissionCode },
     { title: '状态', dataIndex: 'state', render: stateTag },
-    { title: '有效期', render: (_: unknown, grant: RoleGrant | SpecialGrant) => grant.validUntil ? `${new Date(grant.validFrom).toLocaleString()} - ${new Date(grant.validUntil).toLocaleString()}` : '长期' },
+    { title: '有效期', render: (_: unknown, grant: RoleGrant | SpecialGrant) => grant.validUntil ? `${new Date(grant.validFrom).toLocaleString()} - ${new Date(grant.validUntil).toLocaleString()}` : kind === 'SPECIAL' ? `${new Date(grant.validFrom).toLocaleString()} 起 · 永久` : '长期' },
     ...(revoke ? [{ title: '操作', width: 70, render: (_: unknown, grant: RoleGrant | SpecialGrant) => grant.state === 'ACTIVE' || grant.state === 'PENDING' ? <Button type="text" danger icon={<StopOutlined />} aria-label="撤销授权" onClick={() => revoke({ kind, grant })} /> : null }] : []),
   ];
 }

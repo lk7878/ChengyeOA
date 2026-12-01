@@ -339,7 +339,7 @@ export interface SpecialGrant {
   dataScopeId: string;
   scopeType: string;
   validFrom: string;
-  validUntil: string;
+  validUntil: string | null;
   revokedAt: string | null;
   version: number;
   state: GrantState;
