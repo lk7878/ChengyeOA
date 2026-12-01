@@ -77,7 +77,7 @@ export function FieldManagement({ tableId, version, canManage, onCreate, onEdit,
             if (!field.system) { onEdit(field); return; }
             form.setFieldsValue({ name: field.name, helpText: field.options.helpText ?? '' }); setPresentation(field);
           }}>{field.system ? '展示配置' : '配置'}</Button>
-          {data?.superAdmin && field.options.businessSource === 'CASES' && ['caseNo', 'contractDisplayId'].includes(String(field.options.businessKey)) && <Button onClick={() => setNumbering(true)} disabled={busy}>编号规则</Button>}
+          {data?.superAdmin && field.options.businessSource === 'CASES' && field.options.businessKey === 'caseNo' && <Button onClick={() => setNumbering(true)} disabled={busy}>编号规则</Button>}
           <Button danger={!field.stopped} disabled={busy || !field.stopped && field.core || field.system && !data?.superAdmin}
             onClick={() => void requestConfirmation(field, field.stopped ? 'restore' : 'stop')}>{field.stopped ? '恢复' : '停用'}</Button>
           {data?.superAdmin && field.stopped && !field.system && !field.core && <Button danger disabled={busy} onClick={() => void requestConfirmation(field, 'delete')}>彻底删除</Button>}

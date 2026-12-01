@@ -243,9 +243,10 @@ test('standard case fields round-trip through role-authorized grid and display I
   const row=(await editor.query(table,{})).records.find(r=>r.id===record)!;
   assert.deepEqual((row.values as Record<string, unknown>)[fields['intake.agencyProcedure']],['一审','二审']);
   assert.equal((row.values as Record<string, unknown>)[fields['intake.installment']],false);
-  assert.match(String((row.values as Record<string, unknown>)[fields.contractDisplayId]),/^\d{3,}$/);
-  assert.equal(description.fields.find(f=>f.id===fields.contractDisplayId)?.writable,false);
-  await assert.rejects(editor.saveRecord(table,record,{schemaVersion:description.table.schemaVersion,version:2,values:{[fields.contractDisplayId]:'001'}},key()),code('COLLAB_USE_BUSINESS_ACTION'));
+  assert.equal((row.values as Record<string, unknown>)[fields.contractDisplayId], undefined);
+  assert.equal(description.fields.some(f=>f.id===fields.contractDisplayId),false);
+  assert.equal(description.fields.find(f=>f.id===fields.caseNo)?.writable,false);
+  await assert.rejects(editor.saveRecord(table,record,{schemaVersion:description.table.schemaVersion,version:2,values:{[fields.caseNo]:'001'}},key()),code('COLLAB_USE_BUSINESS_ACTION'));
 });
 
 test('case attachment columns enforce separate file-read scope and formula fields cannot be overwritten', async () => {

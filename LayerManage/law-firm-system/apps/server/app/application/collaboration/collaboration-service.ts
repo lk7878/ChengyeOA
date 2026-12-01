@@ -1,7 +1,7 @@
 import { caseNumberSearch } from '../case/case-numbering';
 import { buildCaseScopeWhere } from '../case/case-scope';
 import { paymentContractChoices } from '../contract/payment-contract-choices';
-import { fieldProtection, fieldStopped, presentedField } from './field-management-policy';
+import { fieldProtection, fieldStopped, presentedField, retiredCaseSerial } from './field-management-policy';
 import { fieldDependencies } from './field-dependencies';
 import { assertRegistrationEditable } from '../case/registration-policy';
 import { assignmentCandidates, assignmentOrganizations, assignmentPredicate, isProspectAssignee, isProspectTable, prospectField, resolveAssignment, validateAssignmentConfig, type ProspectAssignment } from './prospect-assignment';
@@ -456,7 +456,7 @@ export class CollaborationService {
         access.prospectAssignment = {...access.prospectAssignment, all:false, unassigned:false, employeeIds:access.prospectAssignment.employeeIds.filter(id=>id===this.actor.employeeId)};
       }
     }
-    const visible = table.fields.filter(f => !f.archived && !access.hidden.includes(f.id));
+    const visible = table.fields.filter(f => !f.archived && !retiredCaseSerial(f, table.source) && !access.hidden.includes(f.id));
     if (table.inventoryKind === 'ADMIN_SEAL' && !this.actor.isSystemSuperAdmin && !this.actor.permissionCodes.includes('inventory.seal.review'))
       access.readonly.push(...visible.filter(f => object(f.options).adminReview).map(f => f.id));
     const fields = table.source === 'CUSTOM' ? visible : new WorkspaceBusinessTable(this.db, this.actor).visibleFields(table.source, visible);

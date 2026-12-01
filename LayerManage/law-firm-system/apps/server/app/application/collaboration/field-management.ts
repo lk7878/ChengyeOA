@@ -3,7 +3,7 @@ import { CollabField, Prisma } from '@prisma/client';
 import { CollaborationService } from './collaboration-service';
 import { exact, fail, integer, json, object, text } from './collaboration-policy';
 import { fieldDependencies } from './field-dependencies';
-import { fieldProtection, fieldStopped, presentedField } from './field-management-policy';
+import { fieldProtection, fieldStopped, presentedField, retiredCaseSerial } from './field-management-policy';
 
 type Tx = Prisma.TransactionClient;
 
@@ -18,7 +18,7 @@ export class FieldManagement extends CollaborationService {
   async listFields(tableId: string) {
     const { table } = await this.management(tableId);
     return { version: table.schemaVersion, superAdmin: this.actor.isSystemSuperAdmin,
-      fields: table.fields.map(field => ({ ...presentedField(field), stopped: fieldStopped(field), ...fieldProtection(field) })) };
+      fields: table.fields.filter(field => !retiredCaseSerial(field, table.source)).map(field => ({ ...presentedField(field), stopped: fieldStopped(field), ...fieldProtection(field) })) };
   }
   private async impact(tx: Tx, tableId: string, field: CollabField) {
     const records = await tx.$queryRaw<{ active: bigint; trash: bigint; stamp: string }[]>(Prisma.sql`
@@ -39,7 +39,7 @@ export class FieldManagement extends CollaborationService {
   private async inspect(tx: Tx, tableId: string, fieldId: string) {
     const { table } = await this.management(tableId, tx);
     const field = table.fields.find(f => f.id === fieldId);
-    if (!field) fail('COLLAB_NOT_FOUND', 404);
+    if (!field || retiredCaseSerial(field, table.source)) fail('COLLAB_NOT_FOUND', 404);
     const protection = fieldProtection(field);
     const blockers = await fieldDependencies(tx, tableId, field);
     if (protection.system || protection.core) blockers.unshift('系统业务字段或核心字段不能彻底删除。');
@@ -73,7 +73,7 @@ export class FieldManagement extends CollaborationService {
       const { table } = await this.management(tableId, tx);
       if (table.schemaVersion !== integer(input.version)) fail('COLLAB_SCHEMA_CONFLICT', 409);
       const field = table.fields.find(f => f.id === fieldId);
-      if (!field) fail('COLLAB_NOT_FOUND', 404);
+      if (!field || retiredCaseSerial(field, table.source)) fail('COLLAB_NOT_FOUND', 404);
       const protection = fieldProtection(field);
       if (protection.system && !this.actor.isSystemSuperAdmin) fail('COLLAB_FORBIDDEN', 403);
       if (action === 'delete') {

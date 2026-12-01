@@ -128,3 +128,18 @@ test('outbox failure rolls back destructive field changes atomically', async () 
   assert.equal(await db.collabField.count({ where: { id: f.id } }), 1);
   assert.equal((await db.collabRecord.findFirstOrThrow()).values[f.id], '必须保留');
 });
+
+
+test('case worksheets use only caseNo and retired serial cannot reappear through field management', async () => {
+  admin.actor.permissionCodes.push('case.read');
+  const cases = await admin.createTable(baseId, { name: '案件管理', source: 'CASES' }, randomUUID());
+  const initial = await admin.describe(cases.id);
+  assert.ok(initial.fields.some(f => f.options.businessKey === 'caseNo'));
+  assert.equal(initial.fields.some(f => f.options.businessKey === 'contractDisplayId'), false);
+  // Simulate a pre-migration table, including an unarchived historical projection.
+  const serial = await db.collabField.create({ data: { tableId: cases.id, name: '历史序号', type: 'TEXT', options: { businessSource: 'CASES', businessKey: 'contractDisplayId' } } });
+  assert.equal((await admin.describe(cases.id)).fields.some(f => f.id === serial.id), false);
+  assert.equal((await admin.listFields(cases.id)).fields.some(f => f.id === serial.id), false);
+  await assert.rejects(admin.changeField(cases.id, serial.id, { action: 'restore', version: initial.table.schemaVersion }, randomUUID()), /COLLAB_NOT_FOUND/);
+  assert.ok(await db.collabField.findUnique({ where: { id: serial.id } }));
+});
