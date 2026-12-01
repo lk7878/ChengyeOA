@@ -248,7 +248,7 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
         record && (
           <>
             <Space wrap style={{ marginBottom: 16 }}>
-              {'status' in record && <Tag>{(kind === 'refund' ? refundStatusLabels[record.status] : statusNames[record.status]) || record.status}</Tag>}
+              {'status' in record && <Tag>{(kind === 'refund' ? refundStatusLabels[record.status] : kind === 'payment' && record.status === 'PENDING' ? '待确认到账' : statusNames[record.status]) || record.status}</Tag>}
               {available
                 .filter((name) => hasPermission(permission(name)))
                 .map((name) => (
@@ -428,7 +428,7 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
       >
         {actionError && <Alert type="error" title={actionError} />}
         {action && ['confirm', 'void', 'execute', 'delete'].includes(action.name) && (
-          <p>请核对金额和关联单据后确认，操作会更新正式业务记录。</p>
+          <p>{kind === 'payment' && action.name === 'confirm' ? '请本人核对银行实际到账后再确认。登记收款不代表已经到账；确认后记录确认人和时间，并更新已收金额。' : '请核对金额和关联单据后确认，操作会更新正式业务记录。'}</p>
         )}
         <Form form={form} layout="vertical" disabled={busy}>
           {action?.name === 'void' && (

@@ -428,6 +428,9 @@ export class ReceivableService {
       }
 
       if (payment.status === 'PENDING') await assertFinanceContractEligible(tx, contract.id);
+      if (payment.status === 'PENDING' && contract.amount.lessThanOrEqualTo(0)) {
+        throw new ContractError(CONTRACT_ERROR_CODES.PAYMENT_CONTRACT_AMOUNT_INVALID, 409, 'contract amount must be verified against the signed contract before confirming receipt');
+      }
 
       // 幂等翻转：where 含 status:'PENDING'（+version 钉住探查读）。败者 count=0 → 重读：
       // 已 CONFIRMED → 返回现状投影零重冲（零事件零审计）；其他 → VERSION_CONFLICT 409。

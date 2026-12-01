@@ -74,6 +74,7 @@ const messages: Record<string, string> = {
   LIFECYCLE_REFUND_TARGET_UNAVAILABLE: '请先在当前应用配置唯一的退费管理表及必要字段，再保存需退款状态。',
   LIFECYCLE_FINANCE_LOCKED: '关联退费已进入财务审批或执行流程，不能修改申请、删除来源记录或撤回需退款状态。',
   REFUND_EXECUTION_DETAILS_REQUIRED: '请先填写实际退费金额、退费时间并上传凭证，再执行退款。',
+  PAYMENT_CONTRACT_AMOUNT_INVALID: '关联合同金额为 0 或无效，暂不能确认收款。请先依据真实已签署合同核对并更正金额；本笔仍为待确认，不要重复登记。',
   REFUND_AMOUNT_EXCEEDED: '退费金额不能超过申请金额或合同可退的已确认收款余额。',
   REFUND_STATE_INVALID: '请先完成退款审批；执行后的退款记录不可再修改。',
   PAYMENT_AMOUNT_EXCEEDED: '收款金额超过合同或收款计划的可收余额，请核对后重试。',

@@ -131,3 +131,20 @@ test('deleting a cost requires explicit confirmation and cancellation leaves the
   fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '确认办理' }));
   await waitFor(() => expect(mocks.remove).toHaveBeenCalledWith('original-id'));
 });
+
+test('receipt confirmation stays explicit and explains a zero contract amount without replacing the pending record', async () => {
+  permissions(['payment.read', 'payment.confirm']);
+  mocks.confirm.mockRejectedValue({ response: { status: 409, data: { message: 'PAYMENT_CONTRACT_AMOUNT_INVALID' } } });
+  open('payment', 'PENDING');
+  await screen.findByText('待确认到账');
+  expect(mocks.confirm).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '确认收款' }));
+  const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).getByText(/请本人核对银行实际到账后再确认/)).toBeInTheDocument();
+  expect(mocks.confirm).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole('button', { name: '确认办理' }));
+  await within(dialog).findByText(/关联合同金额为 0 或无效/);
+  expect(screen.getByText('待确认到账')).toBeInTheDocument();
+  expect(mocks.confirm).toHaveBeenCalledTimes(1);
+  expect(mocks.confirm.mock.calls[0][0]).toBe('original-id');
+});
