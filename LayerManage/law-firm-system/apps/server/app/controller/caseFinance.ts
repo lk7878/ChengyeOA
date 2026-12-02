@@ -43,6 +43,7 @@ export default class CaseFinanceController extends Controller {
   async index() { this.respond(await this.finance().list(this.ctx.query)); }
   async detail() { this.respond(await this.finance().detail(this.ctx.params.id)); }
   async payment() { this.respond(await this.finance().createPayment(this.ctx.params.id, this.ctx.request.body)); }
+  async requirement() { this.respond(await this.finance().changeRequirement(this.ctx.params.id, this.ctx.request.body)); }
   async invoice() { this.respond(await this.finance().invoice(this.ctx.params.id, this.ctx.request.body)); }
   async file() {
     const file = await this.finance().file(this.ctx.params.id, this.ctx.params.fileId);

@@ -57,3 +57,32 @@ test('returning to the finance screen refreshes tasks and clears a recalled appr
   await waitFor(() => expect(screen.queryByText('PAY-TEST')).not.toBeInTheDocument());
   expect(screen.queryByRole('button', { name: '办理收款与发票' })).not.toBeInTheDocument();
 });
+
+test('confirming that invoicing is unnecessary removes the row from pending and keeps it in completed', async () => {
+  mocks.permissions.push('invoice.complete');
+  let finished = false;
+  const progress = {
+    collectionTarget: '100.00', confirmed: '100.00', invoiceTarget: '100.00', issued: '0.00',
+    pendingReceipt: false, needsCollection: false, pendingInvoice: false, missingInvoiceFiles: false, collectionReason: null,
+  };
+  mocks.get.mockImplementation(async (url: string) => {
+    const record = { ...detail, customerName: '合成客户', progress: {
+      ...progress, needsInvoice: !finished, completed: finished, invoiceReason: finished ? '测试无需开票' : null,
+    } };
+    if (url === '/case-finance/task') return record;
+    return url.includes('view=completed') === finished ? { items: [record], total: 1 } : { items: [], total: 0 };
+  });
+  mocks.post.mockImplementationOnce(async () => { finished = true; return { saved: true }; });
+  await open();
+  expect(screen.getAllByText('待开票').length).toBeGreaterThan(0);
+  fireEvent.click(screen.getByRole('button', { name: '确认无需开票' }));
+  fireEvent.change(await screen.findByLabelText('办理说明'), { target: { value: '测试无需开票' } });
+  fireEvent.click(screen.getByRole('button', { name: /OK/ }));
+  await waitFor(() => expect(mocks.post).toHaveBeenCalledWith('/case-finance/task/requirement', {
+    item: 'invoice', required: false, reason: '测试无需开票',
+  }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: '办理收款与发票' })).not.toBeInTheDocument());
+  fireEvent.click(screen.getByRole('button', { name: /关\s*闭/ }));
+  fireEvent.click(screen.getByRole('tab', { name: '已办结' }));
+  expect(await screen.findByRole('button', { name: '查看财务记录' })).toBeInTheDocument();
+});
