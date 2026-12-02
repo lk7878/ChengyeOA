@@ -18,6 +18,13 @@ import {
 type Props = { view: PayView; period: string; row?: Settlement; close: () => void; saved: () => void };
 type Preview = { pool: string; allocatedAmount: string; remainingAmount: string; lines: { employeeId: string; amount: string }[] };
 type SourceOption = Source | { id: string; caseNo: string; unavailableReason: string };
+type SourceSearchResult = { revision: number } & ({ options: SourceOption[] } | { error: string });
+
+function sourceLabel(source: SourceOption) {
+  return source.caseNo + ' · ' + ('unavailableReason' in source
+    ? source.unavailableReason
+    : source.title + (source.existing ? '（已有结算）' : ''));
+}
 
 export function SettlementEditor({
   view,
@@ -38,8 +45,8 @@ export function SettlementEditor({
     .filter((r) => (team ? r.teamId === team : r.ownerEmployeeId === view.person?.id) && r.id !== row?.id)
     .reduce((sum, r) => sum + amountInCents(r.allocatedCost), 0n);
   const [source, setSource] = useState(row?.snapshot.source);
-  const [options, setOptions] = useState<SourceOption[]>([]);
-  const [query, setQuery] = useState('');
+  const [sourceSearch, setSourceSearch] = useState({ query: '', revision: 0, immediate: true });
+  const [sourceResult, setSourceResult] = useState<SourceSearchResult>();
   const [basis, setBasis] = useState(row?.needsReceiptRecheck ? row.currentNetReceived ?? '' : row?.basisAmount ?? '');
   const [recalculate, setRecalculate] = useState(false);
   const [enteredCaseRate, setEnteredCaseRate] = useState(row?.snapshot.caseDistributionRate);
@@ -91,13 +98,41 @@ export function SettlementEditor({
   }
   const selectedBasis = row?.needsReceiptRecheck || recalculate ? row?.currentNetReceived ?? basis : basis;
   const members = employeeOptions(view, team);
+  const currentSourceResult = sourceResult?.revision === sourceSearch.revision ? sourceResult : undefined;
+  const sourceOptions = currentSourceResult && 'options' in currentSourceResult ? currentSourceResult.options : [];
+  const sourceError = currentSourceResult && 'error' in currentSourceResult ? currentSourceResult.error : undefined;
+  const loadingSources = !row && !currentSourceResult;
+  useEffect(() => {
+    if (row) return;
+
+    let active = true;
+    const { query, revision, immediate } = sourceSearch;
+    const url = payUrl + '/sources?q=' + encodeURIComponent(query.trim()) +
+      (team ? '&teamId=' + encodeURIComponent(team) : '');
+    async function loadSources() {
+      try {
+        const options = await get<SourceOption[]>(url);
+        if (active) setSourceResult({ revision, options });
+      } catch (failure) {
+        if (active) setSourceResult({ revision, error: payError(failure) });
+      }
+    }
+
+    let timer: number | undefined;
+    if (immediate) void loadSources();
+    else timer = window.setTimeout(loadSources, 250);
+
+    return () => {
+      active = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [row, sourceSearch, team]);
   function changeScope(id: string | null) {
     setTeam(id);
-    setOptions([]);
+    setSourceSearch(previous => ({ query: '', revision: previous.revision + 1, immediate: true }));
     setSource(undefined);
     setLines([]);
     setInputs({});
-    setQuery('');
     setBasis('');
     setEnteredCaseRate(undefined);
     setError('');
@@ -179,6 +214,7 @@ export function SettlementEditor({
           <Form.Item label="结算月份">{period}</Form.Item>
           <Form.Item label="办案方式">
             <Select
+              aria-label="办案方式"
               value={team ? 'team' : 'personal'}
               disabled={!!row || busy}
               options={[
@@ -210,24 +246,17 @@ export function SettlementEditor({
           <Form.Item label="查找关联案件">
             <Space.Compact block>
               <Input
+                allowClear
+                aria-label="搜索关联案件"
                 placeholder="案件编号、名称或合同编号"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                value={sourceSearch.query}
+                onChange={event => {
+                  const query = event.target.value;
+                  setSourceSearch(previous => ({ query, revision: previous.revision + 1, immediate: !query.trim() }));
+                }}
               />
               <Button
-                loading={busy}
-                onClick={() =>
-                  run(async () => {
-                    const found = await get<SourceOption[]>(
-                      payUrl +
-                        '/sources?q=' +
-                        encodeURIComponent(query) +
-                        (team ? '&teamId=' + encodeURIComponent(team) : ''),
-                    );
-                    setOptions(found);
-                    if (!found.length) setError('未找到符合本人或所负责团队范围的可读案件');
-                  })
-                }
+                onClick={() => setSourceSearch(previous => ({ ...previous, revision: previous.revision + 1, immediate: true }))}
               >
                 查找
               </Button>
@@ -236,18 +265,22 @@ export function SettlementEditor({
               style={{ width: '100%' }}
               placeholder="选择案件"
               aria-label="选择案件"
+              loading={loadingSources}
+              notFoundContent={loadingSources ? '正在加载案件…' : sourceError ? '案件加载失败，请点击查找重试' : '未找到符合当前范围的案件'}
               value={source?.id}
-              options={options.map((s) => ({
+              labelRender={({ label }) => source ? sourceLabel(source) : label}
+              options={sourceOptions.map((s) => ({
                 value: s.id,
                 disabled: 'unavailableReason' in s,
-                label: s.caseNo + ' · ' + ('unavailableReason' in s ? s.unavailableReason : s.title + (s.existing ? '（已有结算）' : '')),
+                label: sourceLabel(s),
               }))}
               onChange={(id) => {
-                const selected = options.find((s): s is Source => s.id === id && !('unavailableReason' in s));
+                const selected = sourceOptions.find((s): s is Source => s.id === id && !('unavailableReason' in s));
                 setSource(selected);
                 setBasis(selected?.received ?? '');
               }}
             />
+            {sourceError && <Alert type="warning" showIcon title={sourceError} />}
           </Form.Item>
         )}
         {source?.existing && (
