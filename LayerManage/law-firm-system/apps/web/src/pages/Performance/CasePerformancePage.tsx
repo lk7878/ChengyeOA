@@ -329,7 +329,9 @@ export default function CasePerformancePage() {
                   { title: '团队 / 个人', render: (_, r) => teamName(r) },
                   { title: '结算负责人', render: (_, r) => r.responsible?.name ?? r.owner?.name ?? '团队负责人' },
                   { title: '本期基数（元）', dataIndex: 'basisAmount', align: 'right', className: 'ui-money' },
-                  { title: '可分配（元）', dataIndex: 'pool', align: 'right', className: 'ui-money ui-money-primary' },
+                  { title: '可分配总额（元）', dataIndex: 'pool', align: 'right', className: 'ui-money' },
+                  { title: '已分配（元）', dataIndex: 'allocatedAmount', align: 'right', className: 'ui-money' },
+                  { title: '剩余可分配（元）', dataIndex: 'remainingAmount', align: 'right', className: 'ui-money ui-money-primary' },
                   { title: '状态', render: (_, r) => <Space wrap><Tag>{statusName[r.status]}</Tag>
                     {r.needsReceiptRecheck && <Tag color="orange">{r.status === 'PAID' ? '历史差额待复核' : '净到账待重算'}</Tag>}
                   </Space> },

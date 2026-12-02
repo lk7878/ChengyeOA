@@ -245,9 +245,11 @@ test('team and personal case selection, unique master, allocation, sharing and a
     await succeed(a, 'share', { userId: b.actor.userId, expiresAt: '2099-01-01' });
     await succeed(a, 'unshare', { userId: b.actor.userId });
     assert.deepEqual((await a.view(period)).policies.find((p) => p.teamId === ta)?.teamInputFields, ['成本', '比例']);
-    const over = await a.save({ ...body, period: '2026-09', caseId:(await matter(a)).id, lines: [{ ...body.lines[1], rate: 100, adjustment: 1, reason: '调整' }] });
-    await assert.rejects(a.action(over, { action: 'submit', version: 1 }), /超过可分配金额/);
-    await a.action(over, { action: 'delete', version: 1 });
+    const over = { ...body, period: '2026-09', caseId: (await matter(a)).id,
+      lines: [{ ...body.lines[1], rate: 100, adjustment: 1, reason: '调整' }] };
+    assert.equal((await a.save(over, true)).remainingAmount, '-1.00');
+    await assert.rejects(a.save(over), /超过可分配金额/);
+    assert.equal(await db.caseSettlement.count({ where: { caseId: over.caseId } }), 0);
     for (const existingLead of [false, true]) {
       const lines = existingLead ? [{ ...body.lines[0], adjustment: 10, reason: '奖金' }] : [body.lines[1]];
       const scratch = await a.save({ ...body, period: '2026-10', caseId:(await matter(a)).id, lines });
@@ -476,17 +478,48 @@ test('team and personal case selection, unique master, allocation, sharing and a
     const newPlan = { ...soloBody, caseId: newCase.id, period: '2027-04', policyVersion: 2,
       allocatedCost: 0, deductions: [{ code: '专项费用', amount: 50, reason: '测试专项费用' }],
       lines: [{ employeeId: solo.actor.employeeId, rate: 100, adjustment: 0, reason: '本案指定比例' }] };
-    const scoped = await solo.save(newPlan);
+    const template = await db.casePayPolicy.findUniqueOrThrow({ where: { scopeId: 'personal:' + solo.actor.employeeId } });
+    // Editing member defaults cannot overwrite approval, the legacy calculation, or firm limits.
+    await solo.policy({ basis: 'received', mode: 'personal', employeeId: solo.actor.employeeId, version: 2,
+      memberDefaultsOnly: true, memberRules: [{ employeeId: solo.actor.employeeId, rate: '80' }], formula: '基数 * 2' });
+    const updatedTemplate = await db.casePayPolicy.findUniqueOrThrow({ where: { scopeId: template.scopeId } });
+    assert.equal(updatedTemplate.formula, template.formula);
+    assert.deepEqual(updatedTemplate.configuration, template.configuration);
+    assert.deepEqual(updatedTemplate.financeIds, template.financeIds);
+
+    const distributionCase = await matter(solo, undefined, 25000);
+    const distribution = { ...newPlan, caseId: distributionCase.id, period: '2027-05', policyVersion: 3,
+      basisAmount: '25000.00', caseDistributionRate: '50', deductions: [],
+      lines: [{ employeeId: solo.actor.employeeId, rate: 40, adjustment: 0, reason: '本案使用四成' }] };
+    assert.deepEqual(await solo.save(distribution, true), {
+      pool: '12500.00', allocatedAmount: '5000.00', remainingAmount: '7500.00',
+      lines: [{ employeeId: solo.actor.employeeId, amount: '5000.00' }],
+    });
+    assert.equal(await db.caseSettlement.count({ where: { caseId: distributionCase.id } }), 0);
+    await assert.rejects(solo.save({ ...distribution, caseDistributionRate: '100.001' }), /0% 至 100%/);
+    await assert.rejects(solo.save({ ...distribution, lines: [{ ...distribution.lines[0], rate: '', reason: '' }] }), /比例须为有效数字/);
+    const distributionId = await solo.save(distribution);
+    await assert.rejects(solo.save({ ...distribution, period: '2027-06' }), /已有结算主单/);
+    const [viewed] = (await solo.view(distribution.period)).rows;
+    assert.equal(viewed.snapshot.caseDistributionRate, '50');
+    assert.equal(viewed.remainingAmount, '7500.00');
+    await solo.action(distributionId, { action: 'submit', version: 1, leaderId: solo.actor.employeeId, remainder: '7500.00' });
+    const [submitted] = (await solo.view(distribution.period)).rows;
+    assert.equal(submitted.allocatedAmount, '12500.00');
+    assert.equal(submitted.remainingAmount, '0.00');
+    await assert.rejects(solo.action(distributionId, { action: 'submit', version: 2 }), /无法提交/);
+
+    const scoped = await solo.save({ ...newPlan, policyVersion: 3 });
     const scopedRow = await db.caseSettlement.findUniqueOrThrow({ where: { id: scoped } });
     assert.equal(scopedRow.responsibleEmployeeId, solo.actor.employeeId);
     await solo.action(scoped, { action: 'share', userId: assistant.actor.userId, canEdit: true, expiresAt: '2099-01-01', version: 1 });
     await assert.rejects(assistant.action(scoped, { action: 'submit', version: 2 }), /负责人/);
-    await solo.policy({ ...structured, employeeId: solo.actor.employeeId, version: 2, configuration: { distributionRate: '90' } });
-    const edit = { ...newPlan, id: scoped, version: 2, planReason: '保持草稿规则' };
+    await solo.policy({ ...structured, employeeId: solo.actor.employeeId, version: 3, configuration: { distributionRate: '90' } });
+    const edit = { ...newPlan, policyVersion: 3, id: scoped, version: 2, planReason: '保持草稿规则' };
     assert.equal(await assistant.save(edit), scoped);
     await assert.rejects(assistant.save(edit), /草稿已变更/);
     const pinned = await db.caseSettlement.findUniqueOrThrow({ where: { id: scoped }, include: { lines: true } });
-    assert.equal(pinned.snapshot['policyVersion'], 2);
+    assert.equal(pinned.snapshot['policyVersion'], 3);
     assert.equal(pinned.pool.toFixed(2), '950.00');
     assert.ok(await db.operationLog.count({ where: { targetId: scoped, action: 'CASE_PAY_SAVE', oldValues: { not: null } } }));
     await solo.action(scoped, { action: 'submit', version: 3 });
@@ -495,9 +528,9 @@ test('team and personal case selection, unique master, allocation, sharing and a
     assert.equal((await reviewer.view(newPlan.period)).rows.find(r => r.id === scoped)?.status, 'EXCEPTION_REVIEW');
     await assert.rejects(f.action(scoped, { action: 'review', version: 5, reason: '越权' }), /独立专项审核人/);
     await reviewer.action(scoped, { action: 'review-return', version: 5, reason: '测试退回原因' });
-    const recalculatedId = await solo.save({ ...edit, policyVersion: 3, version: 6, recalculate: true, deductions: [] });
+    const recalculatedId = await solo.save({ ...edit, policyVersion: 4, version: 6, recalculate: true, deductions: [] });
     const recalculated = await db.caseSettlement.findUniqueOrThrow({ where: { id: recalculatedId } });
-    assert.equal(recalculated.snapshot['policyVersion'], 3);
+    assert.equal(recalculated.snapshot['policyVersion'], 4);
     assert.equal(recalculated.pool.toFixed(2), '900.00');
     await solo.action(scoped, { action: 'submit', version: 7 });
     await f.action(scoped, { action: 'confirm', version: 8 });

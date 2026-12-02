@@ -64,11 +64,12 @@ function PolicyForm({ view, scope, policy, saved }: {
       try {
         await post(payUrl + '/policy', {
           basis: 'received', version: policy?.version ?? 0, mode: teamId ? 'team' : 'personal', teamId, employeeId,
-          configuration: {
+          memberDefaultsOnly: !isFirm,
+          configuration: isFirm ? {
             distributionRate: values.distributionRate, deductionCodes: values.deductionCodes,
             minimumRate: values.minimumRate, maximumRate: values.maximumRate,
             adjustmentThreshold: values.adjustmentThreshold, specialDeductionCodes: values.specialDeductionCodes,
-          },
+          } : undefined,
           advanced, formula: values.formula, fields: values.fields, memberRules: values.memberRules ?? [],
         });
         saved();
@@ -79,13 +80,13 @@ function PolicyForm({ view, scope, policy, saved }: {
       }
     }}>
       {error && <Alert type="error" title={error} />}
-      <p>基数按累计净到账计算。保存后供新建结算引用，现有草稿可自行选择重算。</p>
-      {!advanced && <Form.Item name="distributionRate" label="可分配比例（%）" extra="留空按全部净到账计算。">
+      <p>{isFirm ? '律所基础规则用于专项审核及适用范围。' : '选中预设成员后，新建结算自动带入比例。本案可分配比例在结算单填写。'}</p>
+      {isFirm && <Form.Item name="distributionRate" label="律所可分配参考比例（%）" extra="本案比例偏离时触发专项审核。">
         <Input inputMode="decimal" />
       </Form.Item>}
-      <Form.Item name="deductionCodes" label="可选扣款项目">
+      {isFirm && <Form.Item name="deductionCodes" label="可选扣款项目">
         <Select mode="tags" tokenSeparators={[',', '，']} placeholder="输入项目名称后回车" />
-      </Form.Item>
+      </Form.Item>}
       {isFirm && <fieldset>
         <legend>专项审核条件</legend>
         <p>填写律所制度规定的范围或门槛。留空的条件不触发专项审核。</p>
@@ -100,10 +101,10 @@ function PolicyForm({ view, scope, policy, saved }: {
           <Select mode="multiple" options={tags(deductionCodes)} />
         </Form.Item>
       </fieldset>}
-      <Form.Item label="高级公式">
+      {isFirm && <Form.Item label="高级公式">
         <Switch checked={advanced} onChange={setAdvanced} />
-      </Form.Item>
-      {advanced && <>
+      </Form.Item>}
+      {isFirm && advanced && <>
         <Form.Item name="fields" label="自定义数值字段">
           <Select mode="tags" tokenSeparators={[',', '，']} />
         </Form.Item>
@@ -127,7 +128,7 @@ function PolicyForm({ view, scope, policy, saved }: {
                   </Form.Item>
                   <Button danger type="link" onClick={() => remove(name)}>移除</Button>
                 </Space>
-                {advanced && <Form.Item name={[name, 'formula']} label="成员计算公式">
+                {isFirm && advanced && <Form.Item name={[name, 'formula']} label="成员计算公式">
                   <Input maxLength={250} placeholder={memberFormula} />
                 </Form.Item>}
               </div>
@@ -136,7 +137,7 @@ function PolicyForm({ view, scope, policy, saved }: {
           </fieldset>
         )}
       </Form.List>
-      <Button type="primary" htmlType="submit" loading={busy}>保存结算规则</Button>
+      <Button type="primary" htmlType="submit" loading={busy}>{isFirm ? '保存结算规则' : '保存默认比例'}</Button>
     </Form>
   );
 }

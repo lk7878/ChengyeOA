@@ -65,6 +65,13 @@ export async function payLog(
     },
   });
 }
+function distributionBalance(pool: Prisma.Decimal, lines: { amount: Prisma.Decimal }[]) {
+  const allocated = lines.reduce((sum, line) => sum.add(line.amount), new D(0));
+  return { pool: pool.toFixed(2), allocatedAmount: allocated.toFixed(2), remainingAmount: pool.sub(allocated).toFixed(2) };
+}
+
+type DistributionPreview = ReturnType<typeof distributionBalance> & { lines: { employeeId: string; amount: string }[] };
+
 export class SettlementService {
   constructor(
     readonly db: PrismaClient,
@@ -189,6 +196,7 @@ export class SettlementService {
         currentNetReceived: receipts.get(row.caseId)?.net.toFixed(2) ?? '0.00',
         needsReceiptRecheck: !settlementReceiptIsCurrent(row, receipts.get(row.caseId)),
         ...row,
+        ...distributionBalance(row.pool, row.lines),
         snapshot: Object.fromEntries(Object.entries(object(row.snapshot)).filter(([key]) =>
           !['directorId', 'exceptionReviewerId', 'compiledBy', 'submittedBy', 'financeCheckedBy'].includes(key) &&
           (key !== 'calculation' || r.admin || shares.length > 0 || r.finance.includes(row.policyId) ||
@@ -470,14 +478,10 @@ export class SettlementService {
     const teamId = settlementTeam(b);
     const employeeId = !teamId && b.employeeId ? text(b.employeeId) : null;
     const scopeId = teamId ?? (employeeId ? personalScope(employeeId) : FIRM_POLICY);
+    const membersOnly = b.memberDefaultsOnly === true;
+    check(!membersOnly || scopeId !== FIRM_POLICY, '律所基础规则请使用原配置入口');
     const structured = b.configuration !== undefined;
-    const terms = policyTerms(b.configuration ?? {}, scopeId === FIRM_POLICY);
-    const fields = structured && !b.advanced ? [] : policyFields(b.fields);
-    const formula = structured && !b.advanced
-      ? terms.distributionRate === null ? '基数' : '基数 * ' + terms.distributionRate + ' / 100'
-      : text(b.formula, 250);
     check(b.basis === 'received', '案件绩效统一按累计净到账结算');
-    calculate(formula, Object.fromEntries(['基数', ...fields].map(f => [f, new D(1)])), true);
     return this.db.$transaction(async tx => {
       const r = await this.rights(tx);
       check(r.admin || (teamId ? r.lead.includes(teamId) : employeeId
@@ -485,16 +489,29 @@ export class SettlementService {
         : r.canFirm), '仅超级管理员、获授权的律所规则维护人或对应负责人可设置规则', 403);
       // Older clients sent routing with the initial rule. Only the administrator retains that compatibility.
       const changeRouting = b.financeIds !== undefined || b.directorId !== undefined || b.exceptionReviewerId !== undefined;
-      check(!changeRouting || r.admin && !structured, '财务及审批账号由超级管理员在财务与审批授权中独立配置', 403);
+      check(!changeRouting || r.admin && !structured && !membersOnly, '财务及审批账号由超级管理员在财务与审批授权中独立配置', 403);
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${scopeId},2))`;
       if (teamId) check(await tx.professionalTeam.count({ where: { id: teamId, ...activeTeam } }), '团队不可用');
       if (employeeId) check(await tx.employee.count({ where: { id: employeeId, ...activeEmployee } }), '人员不可用');
       const old = await tx.casePayPolicy.findUnique({ where: { scopeId } });
       check((old?.version ?? 0) === b.version, '规则已更新，请刷新', 409);
+      const terms = policyTerms(b.configuration ?? {}, scopeId === FIRM_POLICY);
+      const fields = membersOnly ? policyFields(old?.fields ?? []) : structured && !b.advanced ? [] : policyFields(b.fields);
+      const formula = membersOnly ? old?.formula ?? '基数' : structured && !b.advanced
+        ? terms.distributionRate === null ? '基数' : '基数 * ' + terms.distributionRate + ' / 100'
+        : text(b.formula, 250);
+      calculate(formula, Object.fromEntries(['基数', ...fields].map(f => [f, new D(1)])), true);
       const memberInput = b.memberRules === undefined ? old?.memberRules ?? [] : b.memberRules;
+      const priorRules = membersOnly ? readMemberRules(old?.memberRules ?? [], fields) : [];
       const memberRules = readMemberRules(
-        structured && Array.isArray(memberInput)
-          ? memberInput.map(m => ({ ...object(m), formula: b.advanced ? object(m).formula || MEMBER_PERCENT_FORMULA : MEMBER_PERCENT_FORMULA }))
+        Array.isArray(memberInput) && (structured || membersOnly)
+          ? memberInput.map(entry => {
+              const member = object(entry);
+              const formula = membersOnly
+                ? priorRules.find(rule => rule.employeeId === member.employeeId)?.formula
+                : b.advanced ? member.formula : undefined;
+              return { ...member, formula: formula || MEMBER_PERCENT_FORMULA };
+            })
           : memberInput,
         fields,
       );
@@ -511,7 +528,10 @@ export class SettlementService {
         }) === memberRules.length, '成员不可用');
       }
       const routing = changeRouting ? await this.routingValues(tx, b, scopeId) : undefined;
-      const data = { basis: 'received', formula, fields, memberRules, configuration: structured ? { ...terms, advanced: b.advanced === true } : undefined };
+      const configuration = membersOnly
+        ? old ? undefined : { ...policyTerms({}, false), advanced: false }
+        : structured ? { ...terms, advanced: b.advanced === true } : undefined;
+      const data = { basis: 'received', formula, fields, memberRules, configuration };
       await tx.casePayPolicy.upsert({
         where: { scopeId },
         create: { scopeId, teamId, employeeId, financeIds: [], routingInherited: scopeId !== FIRM_POLICY, ...data, ...routing },
@@ -580,7 +600,9 @@ export class SettlementService {
       await payLog(tx, this.actor, scope, 'CASE_PAY_COST', { period, amount: amount.toString() });
     });
   }
-  async save(raw: unknown) {
+  async save(raw: unknown): Promise<string>;
+  async save(raw: unknown, preview: true): Promise<DistributionPreview>;
+  async save(raw: unknown, preview = false) {
     const b = object(raw),
       teamId = settlementTeam(b),
       caseId = text(b.caseId),
@@ -648,14 +670,20 @@ export class SettlementService {
           startedAt: { lte: new Date() }, endedAt: null, employee: activeEmployee,
         }}), '请选择本团队在任负责人', 403);
       }
+      const rawCaseRate = b.caseDistributionRate ?? (retain ? savedSnapshot.caseDistributionRate : undefined);
+      const caseRate = rawCaseRate === undefined ? undefined : decimal(rawCaseRate, '本案可分配比例', 4);
+      check(!caseRate || caseRate.gte(0) && caseRate.lte(100), '本案可分配比例须在 0% 至 100% 之间');
+      check(!caseRate || !retain || savedSnapshot.caseDistributionRate !== undefined,
+        '请明确选择重新计算后再采用本案可分配比例', 409);
+      const formula = caseRate ? '基数 * ' + caseRate.toString() + ' / 100' : policy.formula;
       const memberRules = policy.memberRules as MemberRule[];
       const selectedIds = new Set(items.map((item) => item.employeeId));
       const fields = referencedFields(policyFields(policy.fields), [
-        policy.formula,
+        formula,
         ...memberRules.filter((rule) => selectedIds.has(rule.employeeId)).map((rule) => rule.formula),
       ]);
       const values = Object.fromEntries(fields.map((f) => [f, decimal(inputs[f], f, 4)]));
-      const gross = calculate(policy.formula, { 基数: basis, ...values });
+      const gross = calculate(formula, { 基数: basis, ...values });
       const cost = decimal(b.allocatedCost ?? '0', '本案分摊成本');
       const scope = teamId ?? personalScope(ownerEmployeeId);
       await lockCost(tx, scope, period);
@@ -697,13 +725,13 @@ export class SettlementService {
         );
         seen.add(employee.id);
         const rule = memberRules.find((r) => r.employeeId === employee.id);
-        const rate = rule && (!policy.configuration || item.rate === undefined)
+        const rate = rule && ((!caseRate && !policy.configuration) || item.rate === undefined)
             ? new D(rule.rate) : decimal(item.rate, '比例', 4),
           adjustment = decimal(item.adjustment, '调整额');
         const reason = String(item.reason ?? '').trim();
         check(
           rate.gte(0) && rate.lte(100) && reason.length <= 300 &&
-            (adjustment.isZero() && (!rule || rate.eq(rule.rate)) || reason),
+            (preview || adjustment.isZero() && (!rule || rate.eq(rule.rate)) || reason),
           '请核对比例，并注明调整原因',
         );
         const commission = rule
@@ -726,8 +754,9 @@ export class SettlementService {
           amount,
         };
       });
-      const total = lines.reduce((sum, line) => sum.add(line.amount), new D(0));
-      check(!policy.configuration || total.lte(pool), '成员分配合计超过可分配金额');
+      const balance = distributionBalance(pool, lines);
+      if (preview) return { ...balance, lines: lines.map(({ employeeId, amount }) => ({ employeeId, amount: amount.toFixed(2) })) };
+      check(!new D(balance.remainingAmount).isNegative(), '成员分配合计超过可分配金额');
       const data = {
         teamId,
         ownerEmployeeId,
@@ -742,7 +771,8 @@ export class SettlementService {
         snapshot: {
           source,
           directorId: effectiveRouting(reference, firm)?.directorId ?? null,
-          formula: policy.formula,
+          formula,
+          ...(caseRate ? { caseDistributionRate: caseRate.toString() } : {}),
           policyVersion: policy.version,
           legacyPartialBasis: basis.lt(limit),
           calculation: { formula: policy.formula, fields: policy.fields, memberRules: policy.memberRules, configuration: policy.configuration },

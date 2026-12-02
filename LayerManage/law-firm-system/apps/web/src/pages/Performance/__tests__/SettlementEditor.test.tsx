@@ -75,13 +75,15 @@ test.each([true, false])('搜索按当前办案方式请求案件并支持多行
 test('主办律师可维护个人默认规则，财务与审批授权为独立入口', async () => {
   render(<SettlementPolicy view={{ ...view, canPersonal: true }} close={vi.fn()} saved={vi.fn()} />);
   await waitFor(() => expect(screen.getByText('个人默认 · 个人律师')).toBeVisible());
-  expect(screen.getByText('保存结算规则')).toBeVisible();
+  expect(screen.getByText('保存默认比例')).toBeVisible();
+  expect(screen.queryByText('律所可分配参考比例（%）')).not.toBeInTheDocument();
   expect(screen.queryByText('既定工资审批主任')).not.toBeInTheDocument();
 });
 
 test('choosing a case defaults the settlement basis to its net receipts', async () => {
   api.get.mockResolvedValue([{ id: 'case-net', caseNo: '合成案件', title: '退费后结算', amount: '45000.00',
     received: '25000.00', grossReceived: '45000.00', refunded: '20000.00' }]);
+  api.post.mockResolvedValue({ pool: '12500.00', allocatedAmount: '0.00', remainingAmount: '12500.00', lines: [] });
   render(<SettlementEditor view={view} period="2026-11" saved={vi.fn()} close={vi.fn()}
     refresh={vi.fn()} openExisting={vi.fn()} />);
   fireEvent.click(screen.getByRole('button', { name: /查\s*找/ }));
@@ -89,4 +91,17 @@ test('choosing a case defaults the settlement basis to its net receipts', async 
   fireEvent.click(await screen.findByText('合成案件 · 退费后结算'));
   expect(screen.getByRole('textbox', { name: '本期基数' })).toHaveValue('25000.00');
   expect(screen.getByRole('textbox', { name: '本期基数' })).toHaveAttribute('readonly');
+  fireEvent.change(screen.getByRole('textbox', { name: '本案可分配比例' }), { target: { value: '50' } });
+  expect(await screen.findByText('剩余可分配 12500.00 元')).toBeVisible();
+  expect(api.post).toHaveBeenCalledWith('/case-performance/preview', expect.objectContaining({
+    basisAmount: '25000.00', caseDistributionRate: '50',
+  }));
+  api.post.mockResolvedValue({ pool: '12500.00', allocatedAmount: '5000.00', remainingAmount: '7500.00',
+    lines: [{ employeeId: 'helper', amount: '5000.00' }] });
+  fireEvent.click(screen.getByRole('button', { name: '添加成员分配' }));
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: '分配成员' }));
+  fireEvent.click(await screen.findByText('协办成员 · 002'));
+  expect(screen.getByRole('textbox', { name: 'rate' })).toHaveValue('');
+  fireEvent.change(screen.getByRole('textbox', { name: 'rate' }), { target: { value: '40' } });
+  expect(await screen.findByText('剩余可分配 7500.00 元')).toBeVisible();
 });
