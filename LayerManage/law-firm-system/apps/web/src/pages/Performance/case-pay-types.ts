@@ -23,6 +23,16 @@ export type Line = {
 };
 export type Settlement = {
   owner: Person | null;
+  responsible?: Person | null;
+  responsibleEmployeeId?: string | null;
+  canSubmit?: boolean;
+  canReview?: boolean;
+  canFinance?: boolean;
+  canManage?: boolean;
+  canDeleteDraft?: boolean;
+  canAdjust?: boolean;
+  canStartAdjustment?: boolean;
+  adjustments?: PayAdjustment[];
   ownerEmployeeId: string | null;
   canSettle: boolean;
   policyId: string;
@@ -47,7 +57,28 @@ export type Settlement = {
     basis: string;
     policyVersion: number;
     customMemberIds?: string[];
+    calculation?: Pick<Policy, 'formula' | 'configuration'> & { fields: string[]; memberRules: { employeeId: string; rate: string; formula: string }[] };
+    firmTerms?: PolicyTerms;
+    firmPolicyVersion?: number;
+    deductions?: Deduction[];
+    planReason?: string;
+    exceptionReasons?: string[];
   };
+};
+export type PolicyTerms = {
+  distributionRate: string | null;
+  minimumRate: string | null;
+  maximumRate: string | null;
+  adjustmentThreshold: string | null;
+  deductionCodes: string[];
+  specialDeductionCodes: string[];
+  advanced?: boolean;
+};
+export type Deduction = { code: string; amount: string; reason: string };
+export type PayAdjustment = {
+  id: string; period: string; reason: string; status: string; version: number; payrollId: string | null;
+  canReview: boolean; canConfirm: boolean; netAmount: string;
+  changes: { employeeId: string; name: string; employeeNo: string; amount: string; reason: string }[];
 };
 export type Policy = {
   scopeId: string;
@@ -60,11 +91,19 @@ export type Policy = {
   formula: string;
   fields: string[];
   financeIds: string[];
-  directorId: string;
+  directorId: string | null;
+  configuration?: PolicyTerms | null;
+  routingInherited?: boolean;
+  routingVersion?: number;
+  exceptionReviewerId?: string | null;
+  routed?: boolean;
 };
 export type PayView = {
   person: Person | null;
   leads: string[];
+  memberTeams?: string[];
+  canFirm?: boolean;
+  canPersonal?: boolean;
   directory: Person[];
   costs: { scope: string; period: string; amount: string; version: number }[];
   rows: Settlement[];
@@ -84,7 +123,8 @@ export type PayView = {
 };
 export const statusName: Record<string, string> = {
   DRAFT: '草稿',
-  SUBMITTED: '待财务确认',
+  SUBMITTED: '待财务核对',
+  EXCEPTION_REVIEW: '待专项审核',
   CONFIRMED: '已确认',
   IN_PAYROLL: '已入工资表',
   PAID: '已登记发放',
@@ -108,9 +148,16 @@ export function displayCents(value: bigint) {
 }
 
 export function applicablePolicy(view: PayView, team: string | null, owner = view.person?.id) {
-  if (team) return view.policies.find((p) => p.teamId === team);
+  if (team) return view.policies.find(p => p.teamId === team) ?? view.policies.find(p => p.scopeId === 'personal');
   return (
     view.policies.find((p) => owner && p.employeeId === owner) ??
     view.policies.find((p) => p.scopeId === 'personal')
   );
+}
+
+export function newerRulesAvailable(view: PayView, row: Settlement) {
+  const current = applicablePolicy(view, row.teamId, row.ownerEmployeeId ?? undefined);
+  const firm = view.policies.find(policy => policy.scopeId === 'personal');
+  return !!current && (current.scopeId !== row.policyId || current.version !== row.snapshot.policyVersion ||
+    (firm?.version ?? 0) !== (row.snapshot.firmPolicyVersion ?? 0));
 }

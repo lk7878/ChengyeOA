@@ -1,3 +1,5 @@
+import { requireCurrentAdjustmentReceipts } from './settlement-adjustment';
+import { lockCaseReceiptLedger } from '../finance/case-net-receipts';
 import { requireCurrentSettlementReceipts } from './settlement-receipt-basis';
 import type { Prisma } from '@prisma/client';
 import { check } from '../../domain/workflow/schema';
@@ -13,8 +15,14 @@ export async function checkSettlementApprovals(tx: Prisma.TransactionClient, id:
     where: { payrollId: batch.id },
     select: { snapshot: true, caseId: true, basisAmount: true, status: true },
   });
+  const adjustments = await tx.casePayAdjustment.findMany({
+    where: { payrollId: batch.id }, include: { settlement: { select: { caseId: true } } },
+  });
+  await lockCaseReceiptLedger(tx, [...rows.map(row => row.caseId), ...adjustments.map(row => row.settlement.caseId)]);
   await requireCurrentSettlementReceipts(tx, rows.filter(row => row.status !== 'PAID'));
-  const directors = new Set(rows.map((r) => (r.snapshot as { directorId: string }).directorId));
+  await requireCurrentAdjustmentReceipts(tx, adjustments.filter(row => row.status !== 'RECORDED'));
+  const directors = new Set([...rows.map(r => (r.snapshot as { directorId: string }).directorId),
+    ...adjustments.map(row => row.directorId)]);
   if (!directors.size) return;
   const signed = workflow
     ? (

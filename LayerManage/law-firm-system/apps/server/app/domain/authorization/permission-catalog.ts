@@ -396,6 +396,7 @@ export const PERMISSION_CATALOG = Object.freeze([
   permission('case.file.read', '查看案件文件', 'ACTION', 'case', 'file.read', 'MEDIUM'),
   permission('case.file.manage', '管理案件文件', 'ACTION', 'case', 'file.manage', 'MEDIUM'),
   // SPEC-043：绩效考核流程——目标设定/自评自助动作（performance.update）。
+  permission('performance.casePolicy.manage', '维护律所案件绩效基础规则', 'ACTION', 'performance', 'casePolicy.manage', 'HIGH'),
   permission('performance.update', '录入绩效目标/自评', 'ACTION', 'performance', 'update', 'MEDIUM'),
 ] satisfies readonly PermissionCatalogEntry[]);
 

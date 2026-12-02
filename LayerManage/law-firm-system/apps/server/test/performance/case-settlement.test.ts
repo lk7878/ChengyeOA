@@ -7,6 +7,7 @@ import { AuthorizationContextLoader } from '../../app/application/authorization/
 import { PERMISSION_CATALOG } from '../../app/domain/authorization/permission-catalog';
 import { changeContractReadGrant } from '../../scripts/system/contract-read-grant';
 import { defaultRule } from '../../app/application/collaboration/worksheet-roles';
+import { adjustCasePay } from '../../app/application/performance/settlement-adjustment';
 import { SettlementService } from '../../app/application/performance/settlement-service';
 import { calculate, D } from '../../app/application/performance/settlement-calculation';
 import {
@@ -32,9 +33,9 @@ test('team and personal case selection, unique master, allocation, sharing and a
     const org = await db.organization.create({
       data: { id: 'HQ', code: 'HQ', name: '测试组织', path: '/HQ', type: 'FIRM' },
     });
-    async function person(no: string, perms: string[], admin = false) {
+    async function person(no: string, perms: string[], admin = false, type = 'PARTNER') {
       const emp = await db.employee.create({
-        data: { employeeNo: no, name: no, phone: '0', entryDate: new Date(), type: 'PARTNER' },
+        data: { employeeNo: no, name: no, phone: '0', entryDate: new Date(), type },
       });
       const u = await db.user.create({ data: { username: no, password: 'unused', employeeId: emp.id } });
       const role = await db.role.create({
@@ -62,7 +63,7 @@ test('team and personal case selection, unique master, allocation, sharing and a
     const a = await person('A', ['case.read', 'contract.read']),
       b = await person('B', ['case.read']),
       member = await person('M', []);
-    const reviewer = await person('主任', ['approval.read', 'approval.process']);
+    const reviewer = await person('主任', ['approval.read', 'approval.process', 'performance.read']);
     const f = await person('财务', [
       'performance.read',
       'performance.create',
@@ -126,14 +127,14 @@ test('team and personal case selection, unique master, allocation, sharing and a
         title: '合同',
         customerId: customer.id,
         amount: 20000,
-        receivedAmount: 17000,
+        receivedAmount: 16000,
         professionalTeamId: ta,
         createdBy: a.actor.userId,
       },
     });
     const payment = await db.payment.create({ data: {
       paymentNo: randomUUID(), contractId: contract.id, customerId: customer.id, createdBy: a.actor.userId,
-      amount: 20000, status: 'CONFIRMED',
+      amount: 19000, status: 'CONFIRMED',
     } });
     const originalRefund = await db.refundRequest.create({ data: {
       requestNo: randomUUID(), type: 'REFUND', contractId: contract.id, customerId: customer.id,
@@ -153,8 +154,8 @@ test('team and personal case selection, unique master, allocation, sharing and a
     });
     const [linkedSource] = await a.sources('', c.id, db, ta);
     assert.equal(linkedSource.lawyer?.id, member.actor.employeeId);
-    assert.deepEqual([linkedSource.grossReceived, linkedSource.refunded, linkedSource.received], ['20000.00', '3000.00', '17000.00']);
-    async function matter(primary: SettlementService, handling?: SettlementService) {
+    assert.deepEqual([linkedSource.grossReceived, linkedSource.refunded, linkedSource.received], ['19000.00', '3000.00', '16000.00']);
+    async function matter(primary: SettlementService, handling?: SettlementService, received = 16000) {
       const item = await db.case.create({data: {
         caseNo: randomUUID(), title:'测试案件', caseType:'民事', customerId: customer.id, fee:20000,
         lawyerId:primary.actor.employeeId, intakeData: {handlingLawyer:handling?.actor.employeeId ?? null},
@@ -169,7 +170,7 @@ test('team and personal case selection, unique master, allocation, sharing and a
       } });
       await db.payment.create({ data: {
         paymentNo: randomUUID(), financeTaskId: task.id, caseId: item.id, customerId: customer.id,
-        amount: 20000, status: 'CONFIRMED', createdBy: primary.actor.userId,
+        amount: received, status: 'CONFIRMED', createdBy: primary.actor.userId,
       } });
       return item;
     }
@@ -220,6 +221,7 @@ test('team and personal case selection, unique master, allocation, sharing and a
     assert.deepEqual(await worksheetUser.sourceOptions(assigned.caseNo, ta), []);
     await assert.rejects(b.save(body), /负责人/);
     await assert.rejects(a.save({ ...body, basisAmount: 20000 }), /不能超过累计净到账/);
+    await assert.rejects(a.save({ ...body, basisAmount: 15000 }), /须等于/);
     const id = await a.save(body);
     const initial = (await a.view(period)).rows[0];
     assert.deepEqual(initial.snapshot['customMemberIds'], [personalRule.employeeId]);
@@ -262,7 +264,7 @@ test('team and personal case selection, unique master, allocation, sharing and a
       assert.equal(leader.adjustment.toString(), existingLead ? '3600' : '8400');
       await f.action(scratch, { action: 'return', version: 2, reason: '复核' });
       assert.deepEqual(await db.casePayLine.findMany({ where: { settlementId: scratch } }), before);
-      await a.action(scratch, { action: 'delete', version: 3 });
+      await assert.rejects(a.action(scratch, { action: 'delete', version: 3 }), /已提交过/);
     }
     await succeed(a, 'submit');
     assert.deepEqual(
@@ -276,7 +278,7 @@ test('team and personal case selection, unique master, allocation, sharing and a
     await db.refundAllocation.updateMany({ where: { refundId: originalRefund.id }, data: { amount: 3000 } });
     await succeed(f, 'confirm');
     await assert.rejects(a.save({ ...body, period: '2026-12' }), /已有结算主单/);
-    const otherCase = await matter(b);
+    const otherCase = await matter(b, undefined, 1000);
     const idB = await b.save({
       ...body,
       teamId: tb,
@@ -390,7 +392,7 @@ test('team and personal case selection, unique master, allocation, sharing and a
       randomUUID(),
     );
     await admin.policy({ ...policy, teamId: ta, version: 1, memberRules: [] });
-    await assert.rejects(a.save({ ...body, period: '2027-01' }), /新规则/);
+    await assert.rejects(a.save({ ...body, period: '2027-01', caseId: (await matter(a)).id }), /对应规则/);
     const fallbackId = await a.save({ ...body, period: '2027-01', caseId:(await matter(a)).id, policyVersion: 2 });
     const fallback = await db.caseSettlement.findUniqueOrThrow({ where: { id: fallbackId }, include: { lines: true } });
     assert.equal(fallback.lines.find((line) => line.employeeId === personalRule.employeeId)?.rate.toString(), '70');
@@ -399,8 +401,8 @@ test('team and personal case selection, unique master, allocation, sharing and a
     // A solo lawyer has no team membership. Primary and handling assignments both use employee IDs.
     const solo = await person('Solo', ['case.read', 'contract.read']);
     const stranger = await person('Other', ['case.read', 'contract.read']);
-    const soloCase = await matter(solo, a);
-    const handledCase = await matter(stranger, solo);
+    const soloCase = await matter(solo, a, 1000);
+    const handledCase = await matter(stranger, solo, 1000);
     const personalPolicy = { ...policy, mode:'personal', formula:'基数', fields:[] };
     await admin.policy(personalPolicy);
     await admin.policy({...personalPolicy, employeeId:solo.actor.employeeId});
@@ -450,6 +452,91 @@ test('team and personal case selection, unique master, allocation, sharing and a
     await markPaid(f, id);
     assert.equal((await f.view(period)).rows[0].status, 'PAID');
     assert.equal(await db.operationLog.count({ where: { action: 'CASE_PAY_PAYROLL' } }), 2);
+    const manager = await person('治理负责人', ['performance.casePolicy.manage']);
+    const assistant = await person('协作合伙人', ['case.read', 'contract.read']);
+    const financeWithCaseAccess = await person('有案件读取的财务', ['case.read', 'performance.read'], false, 'FINANCE');
+    assert.equal((await financeWithCaseAccess.view(period)).canPersonal, false);
+    await assert.rejects(financeWithCaseAccess.policy({ ...personalPolicy, employeeId: financeWithCaseAccess.actor.employeeId }), /对应负责人/);
+    const structured = { basis: 'received', mode: 'personal', version: 1, configuration: {
+      deductionCodes: ['专项费用'], specialDeductionCodes: ['专项费用'], minimumRate: '20', distributionRate: '100',
+    }};
+    await manager.policy(structured);
+    await assert.rejects(manager.routing({ scopeId: 'personal' }), /超级管理员/);
+    await assert.rejects(assistant.policy({ ...structured, employeeId: solo.actor.employeeId }), /对应负责人/);
+    await assert.rejects(a.policy({ ...structured, mode: 'team', teamId: tb }), /对应负责人/);
+    await assert.rejects(solo.policy({ ...structured, employeeId: solo.actor.employeeId, financeIds: [solo.actor.userId] }), /独立配置/);
+    await solo.policy({ ...structured, employeeId: solo.actor.employeeId, memberRules: [{ employeeId: solo.actor.employeeId, rate: 80 }] });
+    await a.policy({ ...structured, version: 2, mode: 'team', teamId: ta, configuration: { distributionRate: '100' } });
+    for (const scopeId of ['personal:' + solo.actor.employeeId, ta]) {
+      const route = await db.casePayPolicy.findUniqueOrThrow({ where: { scopeId } });
+      await admin.routing({ scopeId, version: route.routingVersion, directorId: reviewer.actor.userId,
+        financeIds: [f.actor.userId], exceptionReviewerId: reviewer.actor.userId });
+    }
+    const newCase = await matter(solo, undefined, 1000);
+    const newPlan = { ...soloBody, caseId: newCase.id, period: '2027-04', policyVersion: 2,
+      allocatedCost: 0, deductions: [{ code: '专项费用', amount: 50, reason: '测试专项费用' }],
+      lines: [{ employeeId: solo.actor.employeeId, rate: 100, adjustment: 0, reason: '本案指定比例' }] };
+    const scoped = await solo.save(newPlan);
+    const scopedRow = await db.caseSettlement.findUniqueOrThrow({ where: { id: scoped } });
+    assert.equal(scopedRow.responsibleEmployeeId, solo.actor.employeeId);
+    await solo.action(scoped, { action: 'share', userId: assistant.actor.userId, canEdit: true, expiresAt: '2099-01-01', version: 1 });
+    await assert.rejects(assistant.action(scoped, { action: 'submit', version: 2 }), /负责人/);
+    await solo.policy({ ...structured, employeeId: solo.actor.employeeId, version: 2, configuration: { distributionRate: '90' } });
+    const edit = { ...newPlan, id: scoped, version: 2, planReason: '保持草稿规则' };
+    assert.equal(await assistant.save(edit), scoped);
+    await assert.rejects(assistant.save(edit), /草稿已变更/);
+    const pinned = await db.caseSettlement.findUniqueOrThrow({ where: { id: scoped }, include: { lines: true } });
+    assert.equal(pinned.snapshot['policyVersion'], 2);
+    assert.equal(pinned.pool.toFixed(2), '950.00');
+    assert.ok(await db.operationLog.count({ where: { targetId: scoped, action: 'CASE_PAY_SAVE', oldValues: { not: null } } }));
+    await solo.action(scoped, { action: 'submit', version: 3 });
+    await assert.rejects(assistant.save({ ...edit, version: 4 }), /草稿已变更/);
+    await f.action(scoped, { action: 'confirm', version: 4 });
+    assert.equal((await reviewer.view(newPlan.period)).rows.find(r => r.id === scoped)?.status, 'EXCEPTION_REVIEW');
+    await assert.rejects(f.action(scoped, { action: 'review', version: 5, reason: '越权' }), /独立专项审核人/);
+    await reviewer.action(scoped, { action: 'review-return', version: 5, reason: '测试退回原因' });
+    const recalculatedId = await solo.save({ ...edit, policyVersion: 3, version: 6, recalculate: true, deductions: [] });
+    const recalculated = await db.caseSettlement.findUniqueOrThrow({ where: { id: recalculatedId } });
+    assert.equal(recalculated.snapshot['policyVersion'], 3);
+    assert.equal(recalculated.pool.toFixed(2), '900.00');
+    await solo.action(scoped, { action: 'submit', version: 7 });
+    await f.action(scoped, { action: 'confirm', version: 8 });
+    await reviewer.action(scoped, { action: 'review', version: 9, reason: '测试批准偏离基础比例' });
+
+    async function adjustmentDraft(lines: { employeeId: string | null; amount: number; reason: string }[]) {
+      return adjustCasePay(a, id, { action: 'create', period: '2026-12', reason: '历史差额', changes: lines });
+    }
+    const author = a.actor.employeeId;
+    const comp = member.actor.employeeId;
+    await assert.rejects(adjustmentDraft([{ employeeId: author, amount: 5000, reason: '超额' }]), /超过当前可分配金额/);
+    const correctionId = await adjustmentDraft([
+      { employeeId: author, amount: -100, reason: '扣回差额' },
+      { employeeId: comp, amount: 70, reason: '补发差额' },
+    ]);
+    await assert.rejects(adjustmentDraft([{ employeeId: author, amount: -1, reason: '重复' }]), /已有办理/);
+    await adjustCasePay(f, id, { action: 'finance-confirm', id: correctionId, version: 1, reason: '财务已核对' });
+    await adjustCasePay(reviewer, id, { action: 'approve', id: correctionId, version: 2, reason: '审核通过' });
+    const adjustmentBatch = await payroll.save({ period: '2026-12', title: '绩效调整测试', attachmentId: file.id });
+    await bindEarnings(f, adjustmentBatch.id, { adjustmentIds: [correctionId], version: 1 });
+    await releaseEarnings(f, adjustmentBatch.id, { version: 2 });
+    await bindEarnings(f, adjustmentBatch.id, { adjustmentIds: [correctionId], version: 3 });
+    const adjusted = await db.payrollBatch.findUniqueOrThrow({ where: { id: adjustmentBatch.id }, include: { attachment: true } });
+    await book.xlsx.load(Uint8Array.from(adjusted.attachment.bytes).buffer);
+    assert.equal(book.worksheets[0].getRow(2).getCell(3).value, 70);
+    assert.equal(book.worksheets[0].getRow(3).getCell(3).value, -100);
+    const secondApproval = await new WorkflowService(db, f.actor).start({
+      definitionId: definition.id, title: '调整工资', content: { title: '调整工资' },
+      payrollBatchId: adjustmentBatch.id, payrollVersion: adjusted.version,
+    }, randomUUID());
+    await new WorkflowService(db, reviewer.actor).act(secondApproval.id, { action: 'APPROVE', version: secondApproval.version }, randomUUID());
+    await adjustCasePay(f, id, { action: 'record', id: correctionId, version: 6, reason: '核对发放凭据' });
+    assert.equal((await db.casePayAdjustment.findUniqueOrThrow({ where: { id: correctionId } })).status, 'RECORDED');
+    const adjustedMetrics = await new PerformanceService(db, { actorUserId: admin.actor.userId }, admin.actor)
+      .getBusinessMetrics(rec.id);
+    assert.equal(adjustedMetrics.caseEarnings, '8300.00');
+    assert.deepEqual((await db.casePayLine.findMany({ where: { settlementId: id }, orderBy: { employeeNo: 'asc' } }))
+      .map(line => line.amount.toFixed(2)), ['8400.00', '3600.00']);
+
   } finally {
     await clearTestApplicationData(db);
     await db.$disconnect();

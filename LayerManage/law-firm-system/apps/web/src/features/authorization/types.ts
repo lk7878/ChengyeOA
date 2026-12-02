@@ -204,6 +204,7 @@ export const PERMISSION_CODES = [
   // SPEC-043 Task 3 追加（镜像服务端 authorization-types.ts PERMISSION_CODES 尾段；绩效考核流程一码——
   // 合计 +1 码，服务端计数 134→135；Performance 页目标设定/自评按钮门控 + 角色授予目录）
   'performance.update',
+  'performance.casePolicy.manage',
 ] as const;
 
 export type PermissionCode = (typeof PERMISSION_CODES)[number];

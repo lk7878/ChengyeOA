@@ -73,6 +73,7 @@ model Position {
 model Employee {
   personalPayPolicy CasePayPolicy?
   personalSettlements CaseSettlement[]
+  responsibleSettlements CaseSettlement[] @relation("CasePayResponsible")
   casePayLines CasePayLine[]
   inventoryReceipts      InventoryMovement[]
   id                     String              @id @default(uuid())
@@ -1677,6 +1678,7 @@ model ApprovalSyncRecord {
 
 model PayrollBatch {
   caseSettlements CaseSettlement[]
+  casePayAdjustments CasePayAdjustment[]
   workflowInstanceId String? @unique
   workflow WorkflowInstance? @relation(fields:[workflowInstanceId],references:[id],onDelete:Restrict)
   id           String             @id @default(uuid())
@@ -2955,9 +2957,13 @@ model CasePayPolicy {
   basis String
   formula String
   fields Json
-  directorId String
+  directorId String?
+  routingInherited Boolean @default(false)
+  routingVersion Int @default(1)
+  exceptionReviewerId String?
+  configuration Json?
   team ProfessionalTeam? @relation(fields:[teamId], references:[id], onDelete:Restrict)
-  director User @relation(fields:[directorId], references:[id], onDelete:Restrict)
+  director User? @relation(fields:[directorId], references:[id], onDelete:Restrict)
   financeIds String[]
   @@map("case_pay_policy")
 }
@@ -2966,6 +2972,8 @@ model CaseSettlement {
   id String @id @default(uuid())
   teamId String?
   ownerEmployeeId String?
+  responsibleEmployeeId String?
+  responsible Employee? @relation("CasePayResponsible", fields:[responsibleEmployeeId], references:[id], onDelete:Restrict)
   owner Employee? @relation(fields:[ownerEmployeeId],references:[id],onDelete:Restrict)
   policyId String
   policy CasePayPolicy @relation(fields:[policyId],references:[scopeId],onDelete:Restrict)
@@ -2987,6 +2995,7 @@ model CaseSettlement {
   payroll PayrollBatch? @relation(fields:[payrollId],references:[id],onDelete:Restrict)
   updatedAt DateTime @updatedAt
   lines CasePayLine[]
+  adjustments CasePayAdjustment[]
   @@index([caseId,status])
   @@index([payrollId])
   @@index([period, status])
@@ -3017,9 +3026,33 @@ model CasePayShare {
   userId String
   user User @relation(fields:[userId],references:[id],onDelete:Cascade)
   expiresAt DateTime
+  canEdit Boolean @default(false)
   @@id([settlementId,userId])
   @@index([userId,expiresAt])
   @@map("case_pay_share")
+}
+
+model CasePayAdjustment {
+  id String @id @default(uuid())
+  settlementId String
+  settlement CaseSettlement @relation(fields:[settlementId], references:[id], onDelete:Restrict)
+  period String
+  changes Json
+  reason String
+  status String @default("SUBMITTED")
+  version Int @default(1)
+  createdBy String
+  reviewerId String
+  directorId String
+  financeCheckedBy String?
+  netAmount Decimal @db.Decimal(18,2)
+  payrollId String?
+  payroll PayrollBatch? @relation(fields:[payrollId], references:[id], onDelete:Restrict)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([settlementId, status])
+  @@index([payrollId])
+  @@map("case_pay_adjustment")
 }
 
 model CasePayMonthCost {

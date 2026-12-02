@@ -1,4 +1,6 @@
-import { requireCurrentSettlementReceipts } from './settlement-receipt-basis';
+import { adjustmentLines, requireCurrentAdjustmentReceipts } from './settlement-adjustment';
+import { lockCaseReceiptLedger, readCaseReceiptTotals } from '../finance/case-net-receipts';
+import { requireCurrentSettlementReceipts, settlementReceiptIsCurrent } from './settlement-receipt-basis';
 import { createHash } from 'node:crypto';
 import { validateApprovalFile } from '../../domain/approval/approval-file-validation';
 import ExcelJS from 'exceljs';
@@ -14,8 +16,12 @@ export async function bindEarnings(service: SettlementService, batchId: string, 
   auth.requireAction(service.actor, 'performance.update');
   auth.requireAction(service.actor, 'performance.read');
   auth.requireAction(service.actor, 'approval.apply');
-  check(Array.isArray(b.ids) && b.ids.length > 0 && b.ids.length <= 1000, '请选择要入薪的结算单');
-  const ids = [...new Set(b.ids.map((id) => text(id)))].sort();
+  const inputs = b.ids ?? [];
+  const adjustmentInputs = b.adjustmentIds ?? [];
+  check(Array.isArray(inputs) && Array.isArray(adjustmentInputs) && inputs.length + adjustmentInputs.length > 0 &&
+    inputs.length + adjustmentInputs.length <= 1000, '请选择要入薪的结算单或调整记录');
+  const ids = [...new Set(inputs.map(id => text(id)))].sort();
+  const adjustmentIds = [...new Set(adjustmentInputs.map(id => text(id)))].sort();
   return service.db.$transaction(
     async (tx) => {
       await tx.$queryRaw`SELECT id FROM payroll_batch WHERE id=${batchId} FOR UPDATE`;
@@ -25,17 +31,34 @@ export async function bindEarnings(service: SettlementService, batchId: string, 
       });
       check(batch && !batch.instanceId && !batch.workflowInstanceId, '工资草稿不可用', 409);
       const access = await service.rights(tx);
-      for (const id of ids) await tx.$queryRaw`SELECT id FROM case_settlement WHERE id=${id} FOR UPDATE`;
+      const parents = await tx.casePayAdjustment.findMany({
+        where: { id: { in: adjustmentIds } }, select: { settlementId: true },
+      });
+      for (const id of [...new Set([...ids, ...parents.map(row => row.settlementId)])].sort()) {
+        await tx.$queryRaw`SELECT id FROM case_settlement WHERE id=${id} FOR UPDATE`;
+      }
       const rows = await tx.caseSettlement.findMany({
         where: { id: { in: ids }, policyId: { in: access.finance }, period: batch.period },
         include: { lines: true },
       });
-      check(rows.length === ids.length, '无权限或所属月份不同', 403);
+      const adjustments = await tx.casePayAdjustment.findMany({
+        where: { id: { in: adjustmentIds }, settlement: { policyId: { in: access.finance } }, period: batch.period },
+        include: { settlement: { select: { caseId: true } } },
+      });
+      check(rows.length === ids.length && adjustments.length === adjustmentIds.length, '无权限或所属月份不同', 403);
+      await lockCaseReceiptLedger(tx, [...rows.map(row => row.caseId), ...adjustments.map(row => row.settlement.caseId)]);
       await requireCurrentSettlementReceipts(tx, rows);
-      if (rows.every((row) => row.payrollId === batchId)) return batch.id;
+      await requireCurrentAdjustmentReceipts(tx, adjustments);
+      if (rows.every(row => row.payrollId === batchId) && adjustments.every(row => row.payrollId === batchId)) {
+        const count = await tx.caseSettlement.count({ where: { payrollId: batchId } }) +
+          await tx.casePayAdjustment.count({ where: { payrollId: batchId } });
+        check(count === ids.length + adjustmentIds.length, '已入薪记录与本次清单不一致', 409);
+        return batch.id;
+      }
       check(batch.version === b.version, '工资表已更新，请刷新', 409);
       check(
-        !(await tx.caseSettlement.count({ where: { payrollId: batchId } })),
+        !(await tx.caseSettlement.count({ where: { payrollId: batchId } })) &&
+          !(await tx.casePayAdjustment.count({ where: { payrollId: batchId } })),
         '此工资表已导入，请在导入前一次选齐全部结算单',
         409,
       );
@@ -56,18 +79,21 @@ export async function bindEarnings(service: SettlementService, batchId: string, 
         for (const line of row.lines)
           totals.set(line.employeeNo, (totals.get(line.employeeNo) ?? new D(0)).add(line.amount));
       }
+      for (const row of adjustments) {
+        check(row.status === 'APPROVED' && !row.payrollId, '调整记录须审批通过，且只能入薪一次', 409);
+        for (const line of adjustmentLines(row)) {
+          totals.set(line.employeeNo, (totals.get(line.employeeNo) ?? new D(0)).add(line.amount));
+        }
+      }
       const people = await tx.employee.findMany({
         where: { employeeNo: { in: [...totals.keys()] } },
         select: { id: true, employeeNo: true },
       });
-      for (const row of rows)
-        for (const line of row.lines) {
-          const matches = people.filter((p) => p.employeeNo === line.employeeNo);
-          check(
-            matches.length === 1 && matches[0].id === line.employeeId,
-            '员工编号已变更或被复用，请财务核对：' + line.employeeNo,
-          );
-        }
+      for (const line of [...rows.flatMap(row => row.lines), ...adjustments.flatMap(adjustmentLines)]) {
+        const matches = people.filter(p => p.employeeNo === line.employeeNo);
+        check(matches.length === 1 && matches[0].id === line.employeeId,
+          '员工编号已变更或被复用，请财务核对：' + line.employeeNo);
+      }
       validateApprovalFile(batch.attachment.fileName, batch.attachment.bytes);
       const book = new ExcelJS.Workbook();
       try {
@@ -130,8 +156,10 @@ export async function bindEarnings(service: SettlementService, batchId: string, 
         where: { id: { in: ids } },
         data: { status: 'IN_PAYROLL', payrollId: batchId, version: { increment: 1 } },
       });
+      await tx.casePayAdjustment.updateMany({ where: { id: { in: adjustmentIds } },
+        data: { status: 'IN_PAYROLL', payrollId: batchId, version: { increment: 1 } } });
       await payLog(tx, service.actor, batchId, 'CASE_PAY_PAYROLL', {
-        ids,
+        ids, adjustmentIds,
         attachmentId: attachment.id,
         sourceAttachmentId: batch.attachmentId,
       });
@@ -147,7 +175,16 @@ export async function markPaid(service: SettlementService, id: string) {
     const row = await tx.caseSettlement.findFirst({ where: { id, policyId: { in: r.finance } } });
     check(row && row.payrollId, '未找到可登记的记录', 404);
     if (row.status === 'PAID') return;
-    await requireCurrentSettlementReceipts(tx, [row]);
+    await lockCaseReceiptLedger(tx, [row.caseId]);
+    const current = (await readCaseReceiptTotals(tx, [row.caseId])).get(row.caseId);
+    if (!settlementReceiptIsCurrent(row, current)) {
+      const correction = await tx.casePayAdjustment.findFirst({
+        where: { settlementId: id, status: 'RECORDED' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { netAmount: true },
+      });
+      check(current && correction?.netAmount.eq(current.net),
+        '案件净到账已变化，请办理已审批工资的绩效调整后再登记原批次', 409);
+    }
     const batch = await tx.payrollBatch.findUnique({
       where: { id: row.payrollId },
       include: { workflow: true, instance: true },
@@ -187,11 +224,12 @@ export async function releaseEarnings(service: SettlementService, batchId: strin
       where: { payrollId: batchId },
       select: { id: true, policyId: true, status: true },
     });
-    check(
-      rows.length && rows.every((r) => r.status === 'IN_PAYROLL' && rights.finance.includes(r.policyId)),
-      '须具有该批次全部结算单的财务授权',
-      403,
-    );
+    const adjustments = await tx.casePayAdjustment.findMany({ where: { payrollId: batchId },
+      select: { id: true, status: true, settlement: { select: { policyId: true } } } });
+    check((rows.length || adjustments.length) &&
+      rows.every(r => r.status === 'IN_PAYROLL' && rights.finance.includes(r.policyId)) &&
+      adjustments.every(r => r.status === 'IN_PAYROLL' && rights.finance.includes(r.settlement.policyId)),
+      '须具有该批次全部结算单和调整记录的财务授权', 403);
     if (state === 'DRAFT') {
       check(batch.attachment.sourceId, '缺少导入前的工资草稿', 409);
       await tx.payrollBatch.update({
@@ -204,7 +242,13 @@ export async function releaseEarnings(service: SettlementService, batchId: strin
       data: { payrollId: null, status: 'CONFIRMED', version: { increment: 1 } },
     });
     check(rows.length === released.count, '其他财务操作已更新结算单，请刷新重试', 409);
+    const releasedAdjustments = await tx.casePayAdjustment.updateMany({
+      where: { payrollId: batchId, status: 'IN_PAYROLL' },
+      data: { payrollId: null, status: 'APPROVED', version: { increment: 1 } },
+    });
+    check(adjustments.length === releasedAdjustments.count, '调整记录已更新，请刷新重试', 409);
     await payLog(tx, service.actor, batchId, 'CASE_PAY_RELEASE', {
+      adjustmentIds: adjustments.map(row => row.id),
       ids: rows.map((r) => r.id),
       attachmentId: batch.attachmentId,
     });

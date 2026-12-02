@@ -68,7 +68,7 @@ export class PayrollService {
           where: { id, ownerUserId: this.actor.actorUserId },
         });
         if (!current) fileError('APPROVAL_FILE_NOT_FOUND', 404);
-        if (await tx.caseSettlement.count({where:{payrollId:id}})) fileError('APPROVAL_FILE_FROZEN',409);
+        if (await tx.caseSettlement.count({where:{payrollId:id}}) || await tx.casePayAdjustment.count({where:{payrollId:id}})) fileError('APPROVAL_FILE_FROZEN',409);
         if (current.instanceId || current.workflowInstanceId) fileError('APPROVAL_FILE_FROZEN', 409);
         if (current.version !== normalizeVersion(input.version))
           throw new MasterDataError('VERSION_CONFLICT', 409);

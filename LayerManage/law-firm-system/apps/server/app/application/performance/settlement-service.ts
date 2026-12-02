@@ -2,6 +2,7 @@ import { lockCaseReceiptLedger, readCaseReceiptTotals } from '../finance/case-ne
 import { requireCurrentSettlementReceipts, settlementReceiptIsCurrent } from './settlement-receipt-basis';
 import { handlingLawyers } from '../case/handling-lawyer';
 import { Prisma, PrismaClient } from '@prisma/client';
+import { AuthorizationContextLoader } from '../authorization/authorization-context-loader';
 import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
 import { DataScopeService } from '../authorization/data-scope-service';
 import { buildContractScopeWhere } from '../contract/contract-scope';
@@ -12,6 +13,7 @@ import { worksheetContext } from '../collaboration/worksheet-business-grants';
 import { CollaborationError, object, text } from '../collaboration/collaboration-policy';
 import { calculate, decimal, D, policyFields, referencedFields } from './settlement-calculation';
 
+import { effectiveRouting, exceptionReasons, FIRM_POLICY, FIRM_RULE_PERMISSION, MEMBER_PERCENT_FORMULA, planDeductions, policyTerms } from './settlement-policy-terms';
 import { readMemberRules, type MemberRule } from './settlement-member-rules';
 
 import { allocateRemainder, undoRemainder } from './settlement-remainder';
@@ -22,6 +24,7 @@ import {
   personFields,
   personalScope,
   caseAssignment,
+  teamAssignment,
   checkInitiator,
   lockCost,
   allocated,
@@ -29,6 +32,7 @@ import {
 
 type Tx = Prisma.TransactionClient;
 const employees = { select: personFields } as const;
+const lawyerTypes = new Set(['PARTNER', 'SENIOR_LAWYER', 'JUNIOR_LAWYER']);
 const lineOrder = { orderBy: { employeeNo: 'asc' as const } };
 
 function settlementTeam(input: Record<string, unknown>) {
@@ -48,6 +52,7 @@ export async function payLog(
   id: string,
   action: string,
   detail: unknown,
+  before?: unknown,
 ) {
   await tx.operationLog.create({
     data: {
@@ -55,6 +60,7 @@ export async function payLog(
       targetType: 'CASE_PERFORMANCE',
       targetId: id,
       action,
+      oldValues: before === undefined ? undefined : JSON.stringify(before),
       newValues: JSON.stringify(detail),
     },
   });
@@ -70,53 +76,50 @@ export class SettlementService {
       this.actor.employeeId &&
       (await tx.employee.findFirst({
         where: { id: this.actor.employeeId, ...activeEmployee },
-        select: personFields,
+        select: { ...personFields, type: true },
       }));
     const employeeId = person?.id;
-    const leads = employeeId
+    const memberships = employeeId
       ? await tx.professionalTeamMember.findMany({
-          where: {
-            employeeId,
-            memberRole: 'LEAD',
-            startedAt: { lte: new Date() },
-            endedAt: null,
-            employee: activeEmployee,
-            professionalTeam: activeTeam,
-          },
-          select: { professionalTeamId: true },
+          where: { employeeId, startedAt: { lte: new Date() }, endedAt: null, employee: activeEmployee, professionalTeam: activeTeam },
+          select: { professionalTeamId: true, memberRole: true },
         })
       : [];
-    const lead = leads.map((m) => m.professionalTeamId);
-    const policies = await tx.casePayPolicy.findMany({
-      where: admin
-        ? {}
-        : {
-            OR: [
-              { teamId: { in: lead } },
-              ...(employeeId ? [{ scopeId: { in: ['personal', personalScope(employeeId)] } }] : []),
-              { financeIds: { has: userId } },
-            ],
-          },
-    });
-    const finance = policies.filter((p) => admin || p.financeIds.includes(userId)).map((p) => p.scopeId);
-    const visible: Prisma.CaseSettlementWhereInput = admin
-      ? {}
-      : {
-          OR: [
-            { teamId: { in: lead } },
-            ...(employeeId ? [{ ownerEmployeeId: employeeId }] : []),
-            { policyId: { in: finance }, status: { not: 'DRAFT' } },
-            { shares: { some: { userId, expiresAt: { gt: new Date() } } } },
-          ],
-        };
-    return { lead, finance, visible, admin, policies, person, employeeId };
+    const memberTeams = memberships.map(m => m.professionalTeamId);
+    const lead = memberships.filter(m => m.memberRole === 'LEAD').map(m => m.professionalTeamId);
+    const canFirm = admin || this.actor.permissionCodes.includes(FIRM_RULE_PERMISSION);
+    const canPersonal = !!person && lawyerTypes.has(person.type) && this.actor.permissionCodes.includes('case.read');
+    const allPolicies = await tx.casePayPolicy.findMany();
+    const firm = allPolicies.find(p => p.scopeId === FIRM_POLICY);
+    const finance = allPolicies.filter(p => admin || effectiveRouting(p, firm)?.financeIds.includes(userId)).map(p => p.scopeId);
+    const policies = allPolicies.filter(p => admin || p.scopeId === FIRM_POLICY || finance.includes(p.scopeId) ||
+      (p.teamId ? memberTeams.includes(p.teamId) : p.employeeId === employeeId));
+    const visible: Prisma.CaseSettlementWhereInput = admin ? {} : {
+      OR: [
+        { teamId: { in: lead } },
+        ...(employeeId ? [{ ownerEmployeeId: employeeId }, { responsibleEmployeeId: employeeId },
+          { teamId: { in: memberTeams }, case: { lawyerId: employeeId } }] : []),
+        { policyId: { in: finance }, status: { not: 'DRAFT' } },
+        { shares: { some: { userId, expiresAt: { gt: new Date() } } } },
+        { status: { not: 'DRAFT' }, snapshot: { path: ['exceptionReviewerId'], equals: userId } },
+        { adjustments: { some: { reviewerId: userId, status: { in: ['REVIEW', 'APPROVED', 'RECORDED'] } } } },
+      ],
+    };
+    return { lead, memberTeams, finance, visible, admin, canFirm, canPersonal, policies, firm, person, employeeId };
   }
+
   async view(period: string) {
     payPeriod(period);
     const r = await this.rights();
     const rows = await this.db.caseSettlement.findMany({
-      where: { AND: [{ period }, r.visible] },
-      include: { lines: lineOrder, owner: employees, case: { select: { lawyerId: true, intakeData: true } } },
+      where: { AND: [{ OR: [{ period }, { adjustments: { some: { period } } }] }, r.visible] },
+      include: {
+        lines: lineOrder, owner: employees, responsible: employees,
+        payroll: { select: { workflow: { select: { status: true } }, instance: { select: { status: true } } } },
+        case: { select: { lawyerId: true } },
+        shares: { where: { userId: this.actor.userId, canEdit: true, expiresAt: { gt: new Date() } }, select: { userId: true } },
+        adjustments: { orderBy: { createdAt: 'desc' } },
+      },
       orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
     });
     const teams = await this.db.professionalTeam.findMany({
@@ -124,7 +127,7 @@ export class SettlementService {
         ...activeTeam,
         ...(r.admin
           ? {}
-          : { id: { in: [...r.lead, ...r.finance, ...rows.flatMap((s) => (s.teamId ? [s.teamId] : []))] } }),
+          : { id: { in: [...r.memberTeams, ...r.finance, ...rows.flatMap((s) => (s.teamId ? [s.teamId] : []))] } }),
       },
       select: { id: true, name: true },
       orderBy: { name: 'asc' },
@@ -132,7 +135,7 @@ export class SettlementService {
     const editable = teams.filter((t) => r.admin || r.lead.includes(t.id)).map((t) => t.id);
     const members = await this.db.professionalTeamMember.findMany({
       where: {
-        professionalTeamId: { in: editable },
+        professionalTeamId: { in: r.admin ? editable : r.memberTeams },
         startedAt: { lte: new Date() },
         endedAt: null,
         employee: activeEmployee,
@@ -168,7 +171,7 @@ export class SettlementService {
         : [];
     const batchIds = rows
       .filter((row) => r.finance.includes(row.policyId))
-      .flatMap((row) => (row.payrollId ? [row.payrollId] : []));
+      .flatMap(row => [row.payrollId, ...row.adjustments.map(adjustment => adjustment.payrollId)].filter((id): id is string => !!id));
     const batches = await this.db.payrollBatch.findMany({
       where: { id: { in: batchIds } },
       select: {
@@ -182,20 +185,48 @@ export class SettlementService {
     });
     const receipts = await readCaseReceiptTotals(this.db, rows.map(row => row.caseId));
     return {
-      rows: rows.map(({ case: matter, ...row }) => ({
+      rows: rows.map(({ case: matter, shares, adjustments, payroll, ...row }) => ({
         currentNetReceived: receipts.get(row.caseId)?.net.toFixed(2) ?? '0.00',
         needsReceiptRecheck: !settlementReceiptIsCurrent(row, receipts.get(row.caseId)),
         ...row,
+        snapshot: Object.fromEntries(Object.entries(object(row.snapshot)).filter(([key]) =>
+          !['directorId', 'exceptionReviewerId', 'compiledBy', 'submittedBy', 'financeCheckedBy'].includes(key) &&
+          (key !== 'calculation' || r.admin || shares.length > 0 || r.finance.includes(row.policyId) ||
+            r.lead.includes(row.teamId ?? '') || row.ownerEmployeeId === r.employeeId ||
+            !!r.employeeId && !!row.teamId && r.memberTeams.includes(row.teamId) && matter.lawyerId === r.employeeId))),
         mode: row.teamId ? 'team' : 'personal',
-        canSettle:
-          !!r.employeeId &&
-          (row.teamId ? r.lead.includes(row.teamId) : row.ownerEmployeeId === r.employeeId) &&
-          (matter.lawyerId === r.employeeId ||
-            (matter.intakeData as Record<string, unknown> | null)?.handlingLawyer === r.employeeId),
+        canSettle: !!r.employeeId && (shares.length > 0 ||
+          (row.teamId ? r.lead.includes(row.teamId) || (r.memberTeams.includes(row.teamId) && matter.lawyerId === r.employeeId)
+            : row.ownerEmployeeId === r.employeeId)),
+        canSubmit: !!r.employeeId && (row.responsibleEmployeeId
+          ? row.responsibleEmployeeId === r.employeeId
+          : row.teamId ? r.lead.includes(row.teamId) : row.ownerEmployeeId === r.employeeId),
+        canReview: object(row.snapshot).exceptionReviewerId === this.actor.userId,
+        canFinance: r.finance.includes(row.policyId),
+        canManage: this.managesRow(r, row),
+        canDeleteDraft: row.status === 'DRAFT' && !object(row.snapshot).submittedAt && !object(row.snapshot).previouslySubmitted && this.managesRow(r, row),
+        canStartAdjustment: !adjustments.some(item => !['RETURNED', 'RECORDED'].includes(item.status)) &&
+          (row.status === 'PAID' || row.status === 'IN_PAYROLL' &&
+            (payroll?.workflow ?? payroll?.instance)?.status === 'APPROVED'),
+        canAdjust: r.finance.includes(row.policyId) || this.managesRow(r, row) ||
+          !!r.employeeId && !!row.teamId && r.memberTeams.includes(row.teamId) && matter.lawyerId === r.employeeId,
+        adjustments: adjustments.filter(adjustment => r.admin || r.finance.includes(row.policyId) ||
+          adjustment.reviewerId === this.actor.userId || this.managesRow(r, row) ||
+          (row.teamId !== null && r.memberTeams.includes(row.teamId) && matter.lawyerId === r.employeeId))
+          .map(({ reviewerId, directorId: _directorId, createdBy, financeCheckedBy: _checkedBy, ...adjustment }) => ({
+            ...adjustment,
+            netAmount: adjustment.netAmount.toFixed(2),
+            canReview: reviewerId === this.actor.userId,
+            canConfirm: r.finance.includes(row.policyId) && createdBy !== this.actor.userId && reviewerId !== this.actor.userId,
+          })),
+
       })),
       teams,
       person: r.person || null,
       leads: r.lead,
+      memberTeams: r.memberTeams,
+      canFirm: r.canFirm,
+      canPersonal: r.canPersonal,
       directory,
       costs: await this.db.casePayMonthCost.findMany({
         where: { period, scope: { in: [...r.lead, ...(r.employeeId ? [personalScope(r.employeeId)] : [])] } },
@@ -215,15 +246,20 @@ export class SettlementService {
       })),
       policies: r.policies.map((p) => ({
         ...p,
+        configuration: p.configuration ? { ...policyTerms(p.configuration, p.scopeId === FIRM_POLICY),
+          advanced: object(p.configuration).advanced === true } : null,
+        routed: !!effectiveRouting(p, r.firm)?.directorId,
+        directorId: r.admin ? p.directorId : null,
+        exceptionReviewerId: r.admin ? p.exceptionReviewerId : null,
         teamInputFields: referencedFields(policyFields(p.fields), [p.formula]),
         memberRules:
           r.admin ||
-          editable.includes(p.teamId) ||
+          (p.teamId && r.memberTeams.includes(p.teamId)) ||
           (!p.teamId && r.employeeId && (!p.employeeId || p.employeeId === r.employeeId))
             ? (p.memberRules as MemberRule[]).map(({ employeeId, rate, formula }) => ({
                 employeeId,
                 rate,
-                formula: r.admin ? formula : undefined,
+                formula: p.scopeId === FIRM_POLICY || p.teamId && r.memberTeams.includes(p.teamId) || p.employeeId === r.employeeId || r.admin ? formula : undefined,
                 inputFields: referencedFields(policyFields(p.fields), [formula]),
               }))
             : [],
@@ -231,6 +267,13 @@ export class SettlementService {
       })),
     };
   }
+  managesRow(r: { admin: boolean; lead: string[]; employeeId?: string }, row: {
+    teamId: string | null; ownerEmployeeId: string | null; responsibleEmployeeId: string | null;
+  }) {
+    return r.admin || !!r.employeeId && (row.responsibleEmployeeId === r.employeeId ||
+      (row.teamId ? r.lead.includes(row.teamId) : row.ownerEmployeeId === r.employeeId));
+  }
+
   async recipients(id: string, query: string) {
     const rights = await this.rights();
     check(
@@ -242,6 +285,7 @@ export class SettlementService {
             : {
                 OR: [
                   { teamId: { in: rights.lead } },
+                  ...(rights.employeeId ? [{ responsibleEmployeeId: rights.employeeId }] : []),
                   ...(rights.employeeId ? [{ ownerEmployeeId: rights.employeeId }] : []),
                 ],
               }),
@@ -285,11 +329,17 @@ export class SettlementService {
     teamId: string | null,
     rights?: Awaited<ReturnType<SettlementService['rights']>>,
     includeBlocked = false,
+    explicitlyShared = false,
   ) {
     const r = rights ?? (await this.rights(tx));
-    checkInitiator(r.employeeId, teamId, r.lead);
+    checkInitiator(r.employeeId, explicitlyShared ? null : teamId, r.memberTeams);
+    check(explicitlyShared || teamId || r.canPersonal, '仅获授权律师可办理本人案件结算', 403);
     const scope = await buildCaseScopeWhere(this.db, this.actor, 'case.read', tx);
-    const assignment = caseAssignment(r.employeeId, teamId);
+    const own = caseAssignment(r.employeeId, teamId);
+    const assignment: Prisma.CaseWhereInput = explicitlyShared && id ? { id } :
+      !teamId ? own : r.lead.includes(teamId)
+        ? { OR: [own, teamAssignment(teamId)] }
+        : { AND: [own, teamAssignment(teamId)] };
     const assigned = await tx.case.findMany({
       where: { AND: [assignment, { id, deletedAt: null }, { NOT: scope }] }, select: { id: true },
     });
@@ -416,70 +466,96 @@ export class SettlementService {
     return { available, blocked };
   }
   async policy(raw: unknown) {
-    check(this.actor.isSystemSuperAdmin, '仅超级管理员可设置规则', 403);
-    const b = object(raw),
-      teamId = settlementTeam(b),
-      fields = policyFields(b.fields),
-      formula = text(b.formula, 250);
-    const basis = text(b.basis);
-    check(basis === 'received', '案件绩效统一按累计净到账结算');
-    calculate(formula, Object.fromEntries(['基数', ...fields].map((f) => [f, new D(1)])), true);
-    check(Array.isArray(b.financeIds) && b.financeIds.length <= 100, '财务授权无效');
-    const financeIds = [...new Set(b.financeIds.map((id) => text(id)))];
+    const b = object(raw);
+    const teamId = settlementTeam(b);
     const employeeId = !teamId && b.employeeId ? text(b.employeeId) : null;
-    const scopeId = teamId ?? (employeeId ? personalScope(employeeId) : 'personal');
-    return this.db.$transaction(async (tx) => {
+    const scopeId = teamId ?? (employeeId ? personalScope(employeeId) : FIRM_POLICY);
+    const structured = b.configuration !== undefined;
+    const terms = policyTerms(b.configuration ?? {}, scopeId === FIRM_POLICY);
+    const fields = structured && !b.advanced ? [] : policyFields(b.fields);
+    const formula = structured && !b.advanced
+      ? terms.distributionRate === null ? '基数' : '基数 * ' + terms.distributionRate + ' / 100'
+      : text(b.formula, 250);
+    check(b.basis === 'received', '案件绩效统一按累计净到账结算');
+    calculate(formula, Object.fromEntries(['基数', ...fields].map(f => [f, new D(1)])), true);
+    return this.db.$transaction(async tx => {
+      const r = await this.rights(tx);
+      check(r.admin || (teamId ? r.lead.includes(teamId) : employeeId
+        ? employeeId === r.employeeId && r.canPersonal
+        : r.canFirm), '仅超级管理员、获授权的律所规则维护人或对应负责人可设置规则', 403);
+      // Older clients sent routing with the initial rule. Only the administrator retains that compatibility.
+      const changeRouting = b.financeIds !== undefined || b.directorId !== undefined || b.exceptionReviewerId !== undefined;
+      check(!changeRouting || r.admin && !structured, '财务及审批账号由超级管理员在财务与审批授权中独立配置', 403);
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${scopeId},2))`;
-      if (teamId)
-        check(await tx.professionalTeam.count({ where: { id: teamId, ...activeTeam } }), '团队不可用');
-      if (employeeId)
-        check(await tx.employee.count({ where: { id: employeeId, ...activeEmployee } }), '人员不可用');
-      check(
-        (await tx.user.count({ where: { id: { in: financeIds }, status: 'ENABLED' } })) === financeIds.length,
-        '财务账号不可用',
-      );
+      if (teamId) check(await tx.professionalTeam.count({ where: { id: teamId, ...activeTeam } }), '团队不可用');
+      if (employeeId) check(await tx.employee.count({ where: { id: employeeId, ...activeEmployee } }), '人员不可用');
       const old = await tx.casePayPolicy.findUnique({ where: { scopeId } });
       check((old?.version ?? 0) === b.version, '规则已更新，请刷新', 409);
-      const directorId = text(b.directorId);
-      check(
-        await tx.user.count({ where: { id: directorId, status: 'ENABLED' } }),
-        '请选择启用的主任审核账号',
-      );
+      const memberInput = b.memberRules === undefined ? old?.memberRules ?? [] : b.memberRules;
       const memberRules = readMemberRules(
-        b.memberRules === undefined ? (old?.memberRules ?? []) : b.memberRules,
+        structured && Array.isArray(memberInput)
+          ? memberInput.map(m => ({ ...object(m), formula: b.advanced ? object(m).formula || MEMBER_PERCENT_FORMULA : MEMBER_PERCENT_FORMULA }))
+          : memberInput,
         fields,
       );
-      if (!teamId && memberRules.length)
-        check(
-          (await tx.employee.count({
-            where: { ...activeEmployee, id: { in: memberRules.map((m) => m.employeeId) } },
-          })) === memberRules.length,
-          '成员不可用',
-        );
-      if (teamId && memberRules.length) {
+      if (teamId) {
         const roster = await tx.professionalTeamMember.findMany({
-          where: {
-            professionalTeamId: teamId,
-            startedAt: { lte: new Date() },
-            endedAt: null,
-            employee: activeEmployee,
-            employeeId: { in: memberRules.map((rule) => rule.employeeId) },
-          },
+          where: { professionalTeamId: teamId, startedAt: { lte: new Date() }, endedAt: null,
+            employee: activeEmployee, employeeId: { in: memberRules.map(m => m.employeeId) } },
           select: { employeeId: true },
         });
-        check(
-          new Set(roster.map((m) => m.employeeId)).size === memberRules.length,
-          '个人规则只能配置给当前团队的在职成员',
-        );
+        check(new Set(roster.map(m => m.employeeId)).size === memberRules.length, '个人规则只能配置给当前团队的在职成员');
+      } else {
+        check(await tx.employee.count({
+          where: { ...activeEmployee, id: { in: memberRules.map(m => m.employeeId) } },
+        }) === memberRules.length, '成员不可用');
       }
-      const data = { basis, formula, fields, financeIds, directorId, memberRules };
+      const routing = changeRouting ? await this.routingValues(tx, b, scopeId) : undefined;
+      const data = { basis: 'received', formula, fields, memberRules, configuration: structured ? { ...terms, advanced: b.advanced === true } : undefined };
       await tx.casePayPolicy.upsert({
         where: { scopeId },
-        create: { scopeId, teamId, employeeId, ...data },
-        update: { ...data, version: { increment: 1 } },
+        create: { scopeId, teamId, employeeId, financeIds: [], routingInherited: scopeId !== FIRM_POLICY, ...data, ...routing },
+        update: { ...data, ...routing, ...(routing ? { routingVersion: { increment: 1 } } : {}), version: { increment: 1 } },
       });
-      await payLog(tx, this.actor, scopeId, 'CASE_PAY_POLICY', { ...data, version: (old?.version ?? 0) + 1 });
+      await payLog(tx, this.actor, scopeId, 'CASE_PAY_POLICY', { ...data, version: (old?.version ?? 0) + 1 }, old);
     });
+  }
+
+  async routing(raw: unknown) {
+    check(this.actor.isSystemSuperAdmin, '仅超级管理员可调整财务与审批授权', 403);
+    const b = object(raw);
+    const scopeId = text(b.scopeId);
+    return this.db.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${scopeId},2))`;
+      const old = await tx.casePayPolicy.findUnique({ where: { scopeId } });
+      check(old && old.routingVersion === b.version, '请保存规则后配置授权，或刷新获取最新版本', 409);
+      const data = await this.routingValues(tx, b, scopeId);
+      await tx.casePayPolicy.update({ where: { scopeId }, data: { ...data, routingVersion: { increment: 1 } } });
+      await payLog(tx, this.actor, scopeId, 'CASE_PAY_ROUTING', { ...data, version: old.routingVersion + 1 },
+        { routingInherited: old.routingInherited, financeIds: old.financeIds, directorId: old.directorId, exceptionReviewerId: old.exceptionReviewerId });
+    });
+  }
+
+  private async routingValues(tx: Tx, b: Record<string, unknown>, scopeId: string) {
+    if (b.routingInherited === true) {
+      check(scopeId !== FIRM_POLICY, '律所基础授权不能继承');
+      return { routingInherited: true, financeIds: [], directorId: null, exceptionReviewerId: null };
+    }
+    check(Array.isArray(b.financeIds) && b.financeIds.length <= 100, '财务授权无效');
+    const financeIds = [...new Set(b.financeIds.map(id => text(id)))];
+    const directorId = text(b.directorId);
+    const exceptionReviewerId = b.exceptionReviewerId ? text(b.exceptionReviewerId) : null;
+    check(!financeIds.includes(directorId) && (!exceptionReviewerId || !financeIds.includes(exceptionReviewerId)),
+      '工资主任和专项审核人须与财务账号分开');
+    const accounts = [...new Set([...financeIds, directorId, ...(exceptionReviewerId ? [exceptionReviewerId] : [])])];
+    check(await tx.user.count({ where: { id: { in: accounts }, status: 'ENABLED' } }) === accounts.length,
+      '财务或审核账号不可用');
+    if (exceptionReviewerId) {
+      const reviewer = await new AuthorizationContextLoader(tx).load(exceptionReviewerId);
+      check(reviewer.permissionCodes.some(code => code === 'case.read' || code === 'performance.read' || code === FIRM_RULE_PERMISSION),
+        '专项审核人需要案件绩效访问权限', 409);
+    }
+    return { routingInherited: false, financeIds, directorId, exceptionReviewerId };
   }
   async cost(raw: unknown) {
     const b = object(raw),
@@ -518,22 +594,60 @@ export class SettlementService {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${caseId},0))`;
       if (b.id) await tx.$queryRaw`SELECT id FROM case_settlement WHERE id=${text(b.id)} FOR UPDATE`;
       const r = await this.rights(tx);
-      checkInitiator(r.employeeId, teamId, r.lead);
-      const ownerEmployeeId = teamId ? null : r.employeeId;
-      const policy = teamId
-        ? r.policies.find((p) => p.teamId === teamId)
-        : (r.policies.find((p) => p.employeeId === ownerEmployeeId) ??
-          r.policies.find((p) => p.scopeId === 'personal'));
-      check(
-        policy && policy.version === b.policyVersion && (!b.policyId || b.policyId === policy.scopeId),
-        '请先配置适用规则，或刷新读取新规则',
-        409,
-      );
+      const old = await tx.caseSettlement.findUnique({ where: { caseId }, include: { lines: true } });
+      const shared = !!b.id && old?.id === b.id && !!await tx.casePayShare.count({
+        where: { settlementId: old.id, userId: this.actor.userId, canEdit: true, expiresAt: { gt: new Date() } },
+      });
+      checkInitiator(r.employeeId, shared ? null : teamId, r.memberTeams);
+      const ownerEmployeeId = teamId ? null : old?.ownerEmployeeId ?? r.employeeId;
+      const scopeMatches = old?.teamId === teamId && old.ownerEmployeeId === ownerEmployeeId;
       await lockCaseReceiptLedger(tx, [caseId]);
-      const source = (await this.sources('', caseId, tx, teamId, r))[0];
+      const source = (await this.sourceCandidates('', caseId, tx, teamId, r, false, shared)).available[0];
       check(source, '案件或关联合同不可访问', 404);
+      check(b.id ? old?.id === b.id && scopeMatches && old.period === period && old.status === 'DRAFT' &&
+        old.version === b.version : !old, '该案件已有结算主单，或草稿已变更，请刷新', 409);
+      check(teamId || shared || ownerEmployeeId === r.employeeId, '无权编辑他人的个人结算草稿', 403);
+
+      const available = await tx.casePayPolicy.findMany({
+        where: { scopeId: { in: [teamId ?? personalScope(ownerEmployeeId), FIRM_POLICY, ...(old ? [old.policyId] : [])] } },
+      });
+      const firm = available.find(p => p.scopeId === FIRM_POLICY);
+      const applicable = available.find(p => p.scopeId === (teamId ?? personalScope(ownerEmployeeId))) ?? firm;
+      const savedSnapshot = old ? object(old.snapshot) : {};
+      const retain = b.id && old && b.recalculate !== true ? old : null;
+      const reference = retain ? available.find(p => p.scopeId === retain.policyId) : applicable;
+      check(reference, '请先配置适用规则，或刷新读取新规则', 409);
+      const savedCalculation = savedSnapshot.calculation as Pick<typeof reference, 'formula' | 'fields' | 'memberRules' | 'configuration'> | undefined;
+      const policy = retain && savedCalculation
+        ? { ...reference, ...savedCalculation, version: Number(savedSnapshot.policyVersion) }
+        : reference;
+      check(policy.version === b.policyVersion && (!b.policyId || b.policyId === policy.scopeId) &&
+        (!retain || policy.version === savedSnapshot.policyVersion), '请刷新读取对应规则，或明确选择重新计算草稿', 409);
       const limit = decimal(source.received, '累计净到账');
       check(basis.lte(limit), '本期基数不能超过累计净到账');
+      check(basis.eq(limit) || retain && retain.basisAmount.eq(basis) && (savedSnapshot.calculation === undefined || savedSnapshot.legacyPartialBasis === true) &&
+        object(savedSnapshot.source).received === source.received, '本期基数须等于财务确认的累计净到账');
+      const firmTerms = policyTerms(retain ? savedSnapshot.firmTerms ?? {} : firm?.configuration ?? {}, true);
+      const ownTerms = policyTerms(policy.configuration ?? {}, policy.scopeId === FIRM_POLICY);
+      const deductions = planDeductions(b.deductions, [...new Set([...firmTerms.deductionCodes, ...ownTerms.deductionCodes])]);
+      const deductionTotal = deductions.reduce((sum, deduction) => sum.add(deduction.amount), new D(0));
+      const reason = typeof b.planReason === 'string' ? b.planReason.trim() : '';
+      check(reason.length <= 300, '方案调整原因最多 300 字');
+      const legacyLead = old && teamId && !old.responsibleEmployeeId && !r.lead.includes(teamId)
+        ? await tx.professionalTeamMember.findFirst({
+          where: { professionalTeamId: teamId, memberRole: 'LEAD', startedAt: { lte: new Date() },
+            endedAt: null, employee: activeEmployee },
+          orderBy: [{ startedAt: 'asc' }, { employeeId: 'asc' }], select: { employeeId: true },
+        }) : null;
+      const responsibleEmployeeId = old?.responsibleEmployeeId ?? ownerEmployeeId ?? legacyLead?.employeeId ?? r.employeeId;
+      const requestedResponsible = b.responsibleEmployeeId ? text(b.responsibleEmployeeId) : responsibleEmployeeId;
+      if (requestedResponsible !== responsibleEmployeeId) {
+        check(teamId && r.lead.includes(teamId) && !shared, '仅本团队负责人可指定结算负责人', 403);
+        check(await tx.professionalTeamMember.count({ where: {
+          professionalTeamId: teamId, employeeId: requestedResponsible, memberRole: 'LEAD',
+          startedAt: { lte: new Date() }, endedAt: null, employee: activeEmployee,
+        }}), '请选择本团队在任负责人', 403);
+      }
       const memberRules = policy.memberRules as MemberRule[];
       const selectedIds = new Set(items.map((item) => item.employeeId));
       const fields = referencedFields(policyFields(policy.fields), [
@@ -556,7 +670,8 @@ export class SettlementService {
           '超过本月剩余可分摊成本',
         );
       }
-      const pool = gross.sub(cost);
+      const pool = gross.sub(cost).sub(deductionTotal);
+      check(pool.gte(0) && pool.lte(basis), '扣款及可分配金额须在累计净到账范围内');
       const roster = teamId
         ? await tx.professionalTeamMember.findMany({
             where: {
@@ -582,11 +697,13 @@ export class SettlementService {
         );
         seen.add(employee.id);
         const rule = memberRules.find((r) => r.employeeId === employee.id);
-        const rate = rule ? new D(rule.rate) : decimal(item.rate, '比例', 4),
+        const rate = rule && (!policy.configuration || item.rate === undefined)
+            ? new D(rule.rate) : decimal(item.rate, '比例', 4),
           adjustment = decimal(item.adjustment, '调整额');
         const reason = String(item.reason ?? '').trim();
         check(
-          rate.gte(0) && rate.lte(100) && reason.length <= 300 && (adjustment.isZero() || reason),
+          rate.gte(0) && rate.lte(100) && reason.length <= 300 &&
+            (adjustment.isZero() && (!rule || rate.eq(rule.rate)) || reason),
           '请核对比例，并注明调整原因',
         );
         const commission = rule
@@ -609,9 +726,12 @@ export class SettlementService {
           amount,
         };
       });
+      const total = lines.reduce((sum, line) => sum.add(line.amount), new D(0));
+      check(!policy.configuration || total.lte(pool), '成员分配合计超过可分配金额');
       const data = {
         teamId,
         ownerEmployeeId,
+        responsibleEmployeeId: requestedResponsible,
         policyId: policy.scopeId,
         allocatedCost: cost,
         caseId,
@@ -621,38 +741,32 @@ export class SettlementService {
         pool,
         snapshot: {
           source,
-          directorId: policy.directorId,
+          directorId: effectiveRouting(reference, firm)?.directorId ?? null,
           formula: policy.formula,
           policyVersion: policy.version,
-          customMemberIds: memberRules
-            .filter((rule) => seen.has(rule.employeeId))
-            .map((rule) => rule.employeeId),
+          legacyPartialBasis: basis.lt(limit),
+          calculation: { formula: policy.formula, fields: policy.fields, memberRules: policy.memberRules, configuration: policy.configuration },
+          firmTerms,
+          firmPolicyVersion: retain ? Number(savedSnapshot.firmPolicyVersion ?? 0) : firm?.version ?? 0,
+          planReason: reason,
+          deductions,
+          customMemberIds: memberRules.filter(rule => seen.has(rule.employeeId)).map(rule => rule.employeeId),
           basis: 'received',
-          inputs: Object.fromEntries(fields.map((f) => [f, values[f].toString()])),
+          previouslySubmitted: !!(savedSnapshot.submittedAt || savedSnapshot.previouslySubmitted),
+          compiledBy: this.actor.userId,
+          inputs: Object.fromEntries(fields.map(f => [f, values[f].toString()])),
         },
       };
-      const old = await tx.caseSettlement.findUnique({
-        where: { caseId },
-      });
-      check(
-        b.id
-          ? old?.id === b.id &&
-              old.teamId === teamId &&
-              old.ownerEmployeeId === ownerEmployeeId &&
-              old.period === period &&
-              old?.status === 'DRAFT' &&
-              old.version === b.version
-          : !old,
-        '该案件已有结算主单，或草稿已变更，请刷新',
-        409,
-      );
       const row = old
         ? await tx.caseSettlement.update({
             where: { id: old.id },
             data: { ...data, version: { increment: 1 }, lines: { deleteMany: {}, create: lines } },
           })
         : await tx.caseSettlement.create({ data: { ...data, lines: { create: lines } } });
-      await payLog(tx, this.actor, row.id, 'CASE_PAY_SAVE', { version: row.version });
+      await payLog(tx, this.actor, row.id, 'CASE_PAY_SAVE', { version: row.version, planReason: reason, snapshot: row.snapshot,
+        basis, pool, responsibleEmployeeId: row.responsibleEmployeeId, lines },
+      old ? { version: old.version, snapshot: old.snapshot, basis: old.basisAmount, pool: old.pool,
+        responsibleEmployeeId: old.responsibleEmployeeId, lines: old.lines } : undefined);
       return row.id;
     });
   }
@@ -666,8 +780,7 @@ export class SettlementService {
         include: { lines: true },
       });
       check(row, '记录不可访问', 404);
-      const editor =
-          r.admin || (row.teamId ? r.lead.includes(row.teamId) : row.ownerEmployeeId === r.employeeId),
+      const editor = this.managesRow(r, row),
         finance = r.admin || r.finance.includes(row.policyId);
       check(row.version === b.version, '记录已更新，请刷新', 409);
       const action = text(b.action);
@@ -676,6 +789,9 @@ export class SettlementService {
         remark = row.remark;
       if (action === 'delete') {
         check(editor && row.status === 'DRAFT', '仅可删除有管理权限的结算草稿', 403);
+        check(!object(row.snapshot).submittedAt && !object(row.snapshot).previouslySubmitted && !await tx.operationLog.count({
+          where: { targetType: 'CASE_PERFORMANCE', targetId: id, action: 'CASE_PAY_SUBMIT' },
+        }), '该结算已提交过，请保留原单和审计记录', 409);
         await tx.caseSettlement.delete({ where: { id } });
         await payLog(tx, this.actor, id, 'CASE_PAY_DELETE', { version: row.version });
         return;
@@ -693,35 +809,36 @@ export class SettlementService {
         if (action === 'share') {
           const expiresAt = new Date(text(b.expiresAt));
           check(expiresAt.getTime() > Date.now(), '共享截止时间无效');
+          const canEdit = b.canEdit === true;
+          check(!canEdit || row.status === 'DRAFT', '仅草稿可以授权协作编辑', 409);
           await tx.casePayShare.upsert({
             where: { settlementId_userId: { settlementId: id, userId: user.id } },
-            create: { settlementId: id, userId: user.id, expiresAt },
-            update: { expiresAt },
+            create: { settlementId: id, userId: user.id, expiresAt, canEdit },
+            update: { expiresAt, canEdit },
           });
         } else await tx.casePayShare.deleteMany({ where: { settlementId: id, userId: user.id } });
       } else if (action === 'submit') {
-        check(editor && status === 'DRAFT', '当前记录无法提交', 403);
-        check(row.teamId || row.ownerEmployeeId === r.employeeId, '仅发起律师可提交个人结算', 403);
+        const responsible = r.employeeId && (row.responsibleEmployeeId
+          ? row.responsibleEmployeeId === r.employeeId
+          : row.teamId ? r.lead.includes(row.teamId) : row.ownerEmployeeId === r.employeeId);
+        check(responsible && status === 'DRAFT', '当前记录无法提交，须由本单结算负责人办理', 403);
         await requireCurrentSettlementReceipts(tx, [row]);
         const source = (await this.sources('', row.caseId, tx, row.teamId, r))[0];
-        const snap = object(row.snapshot),
-          policy = row.teamId
-            ? r.policies.find((p) => p.teamId === row.teamId)
-            : (r.policies.find((p) => p.employeeId === row.ownerEmployeeId) ??
-              r.policies.find((p) => p.scopeId === 'personal'));
-        check(
-          policy?.scopeId === row.policyId &&
-            policy.version === snap.policyVersion &&
-            source &&
-            Object.entries(source).every(([key, value]) => {
-              const original = object(snap.source)[key];
-              return key === 'lawyer'
-                ? (value as { id?: string } | null)?.id === (original as { id?: string } | null)?.id
-                : value === original;
-            }),
-          '来源或规则已更新，请重新保存草稿',
-          409,
-        );
+        const snap = object(row.snapshot);
+        check(source && Object.entries(source).every(([key, value]) => {
+          const original = object(snap.source)[key];
+          return key === 'lawyer'
+            ? (value as { id?: string } | null)?.id === (original as { id?: string } | null)?.id
+            : value === original;
+        }), '关联业务已变化，请重新保存草稿', 409);
+        const policy = await tx.casePayPolicy.findUniqueOrThrow({ where: { scopeId: row.policyId } });
+        const routing = effectiveRouting(policy, r.firm);
+        check(routing?.directorId && routing.financeIds.length, '请先配置本结算范围的财务账号及工资审批主任', 409);
+        const enabled = await tx.user.findMany({
+          where: { status: 'ENABLED', id: { in: [routing.directorId, ...routing.financeIds] } }, select: { id: true },
+        });
+        check(enabled.some(account => account.id === routing.directorId) &&
+          enabled.some(account => routing.financeIds.includes(account.id)), '本结算范围缺少启用的财务或工资审核账号', 409);
         const members = row.teamId
           ? await tx.professionalTeamMember.count({
               where: {
@@ -736,20 +853,48 @@ export class SettlementService {
               where: { ...activeEmployee, id: { in: row.lines.map((l) => l.employeeId) } },
             });
         check(members === row.lines.length, '团队成员已变更，请重新分配');
-        snapshot = await allocateRemainder(tx, row, b);
+        const gap = row.pool.sub(row.lines.reduce((sum, line) => sum.add(line.amount), new D(0)));
+        const deductions = (snap.deductions ?? []) as ReturnType<typeof planDeductions>;
+        const reasons = exceptionReasons(policyTerms(snap.firmTerms ?? {}, true), row.lines,
+          deductions, row.allocatedCost, gap, row.basisAmount, row.pool);
+        const reviewerId = routing.exceptionReviewerId;
+        if (reasons.length) {
+          check(reviewerId && reviewerId !== this.actor.userId && reviewerId !== snap.compiledBy &&
+            !routing.financeIds.includes(reviewerId) &&
+            await tx.user.count({ where: { id: reviewerId, status: 'ENABLED' } }),
+          '本方案触发专项审核，请先配置独立的专项审核人', 409);
+        }
+        const allocation = await allocateRemainder(tx, row, b);
+        snapshot = { ...(allocation ?? row.snapshot as Prisma.JsonObject), directorId: routing.directorId,
+          submittedBy: this.actor.userId, submittedAt: new Date().toISOString(), exceptionReasons: reasons,
+          exceptionReviewerId: reasons.length ? reviewerId : null, exceptionDecision: null };
         status = 'SUBMITTED';
       } else if (action === 'confirm') {
         check(finance && status === 'SUBMITTED', '仅授权财务可确认已提交记录', 403);
+        const snap = object(row.snapshot);
+        check(snap.submittedBy !== this.actor.userId && snap.compiledBy !== this.actor.userId, '请由其他获授权财务人员核对', 403);
         await requireCurrentSettlementReceipts(tx, [row]);
-        status = 'CONFIRMED';
-      } else if (action === 'return') {
-        check(
-          finance && ['SUBMITTED', 'CONFIRMED'].includes(status) && !row.payrollId,
-          '当前记录不可退回',
-          403,
-        );
+        snapshot = { ...row.snapshot as Prisma.JsonObject, financeCheckedBy: this.actor.userId };
+        status = snap.exceptionReviewerId ? 'EXCEPTION_REVIEW' : 'CONFIRMED';
+      } else if (action === 'review' || action === 'review-return') {
+        const snap = object(row.snapshot);
+        check(status === 'EXCEPTION_REVIEW' && snap.exceptionReviewerId === this.actor.userId &&
+          snap.financeCheckedBy !== this.actor.userId && snap.submittedBy !== this.actor.userId &&
+          snap.compiledBy !== this.actor.userId, '仅当前指定的独立专项审核人可以办理', 403);
         remark = text(b.reason, 300);
-        snapshot = await undoRemainder(tx, row);
+        if (action === 'review') {
+          await requireCurrentSettlementReceipts(tx, [row]);
+          snapshot = { ...row.snapshot as Prisma.JsonObject, exceptionDecision: { by: this.actor.userId, remark, at: new Date().toISOString() } };
+          status = 'CONFIRMED';
+        } else {
+          snapshot = { ...(await undoRemainder(tx, row) ?? row.snapshot as Prisma.JsonObject), exceptionReviewerId: null };
+          status = 'DRAFT';
+        }
+      } else if (action === 'return') {
+        check(finance && ['SUBMITTED', 'EXCEPTION_REVIEW', 'CONFIRMED'].includes(status) && !row.payrollId,
+          '当前记录不可退回', 403);
+        remark = text(b.reason, 300);
+        snapshot = { ...(await undoRemainder(tx, row) ?? row.snapshot as Prisma.JsonObject), exceptionReviewerId: null };
         status = 'DRAFT';
       } else check(false, '未知操作');
       await tx.caseSettlement.update({
@@ -763,7 +908,10 @@ export class SettlementService {
         recipientId: b.userId,
         leaderRemainder: snapshot?.leaderRemainder,
         expiresAt: b.expiresAt,
-      });
+        canEdit: b.canEdit,
+        snapshot,
+        version: row.version + 1,
+      }, { status: row.status, remark: row.remark, version: row.version });
     });
   }
 }
