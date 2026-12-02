@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Alert, Button, Form, Input, Select, Space, Switch } from 'antd';
 import Modal from '@/components/DraggableModal';
 import { post } from '@/features/workspaces/api';
-import { payError, payUrl, type Policy, type PayView } from './case-pay-types';
+import { payError, payUrl, type Policy, type PayView, type RoutingConfig } from './case-pay-types';
 import { employeeOptions } from './SettlementEditor';
 
 const memberFormula = '可分配金额 * 个人提成比例 / 100';
@@ -10,21 +10,24 @@ const tags = (names: string[]) => names.map(name => ({ label: name, value: name 
 
 function scopeOptions(view: PayView, routing: boolean) {
   const options = [
-    ...(view.admin || view.canFirm ? [{ value: 'personal', label: '律所基础规则' }] : []),
+    ...(view.admin || view.canFirm ? [{ value: 'personal', label: routing ? '律所基础授权' : '律所基础规则' }] : []),
     ...(view.admin ? view.directory : view.person && view.canPersonal ? [view.person] : [])
       .map(person => ({ value: 'personal:' + person.id, label: '个人默认 · ' + person.name })),
     ...view.teams.filter(team => view.admin || view.leads.includes(team.id))
       .map(team => ({ value: team.id, label: '团队默认 · ' + team.name })),
   ];
-  return routing ? options.filter(option => view.policies.some(policy => policy.scopeId === option.value)) : options;
+  return routing ? options.filter(option => option.value === 'personal' ||
+    view.policies.some(policy => policy.scopeId === option.value)) : options;
 }
 
-export function SettlementPolicy({ view, close, saved, routing = false }: {
+export function SettlementPolicy({ view, close, saved, routing = false, initialScope, openRouting }: {
   view: PayView; close: () => void; saved: () => void; routing?: boolean;
+  initialScope?: string; openRouting?: (scopeId: string) => void;
 }) {
   const options = scopeOptions(view, routing);
-  const [scope, setScope] = useState(options[0]?.value);
+  const [scope, setScope] = useState(() => options.find(option => option.value === initialScope)?.value ?? options[0]?.value);
   const policy = view.policies.find(item => item.scopeId === scope);
+  const config = scope === 'personal' ? view.firmAuthorization?.config ?? policy : policy;
   return (
     <Modal open width={650} styles={{ body: { maxHeight: '75vh', overflowY: 'auto' } }} footer={null}
       title={routing ? '财务与审批授权' : '规则与授权 · 结算规则'} onCancel={close}>
@@ -33,9 +36,11 @@ export function SettlementPolicy({ view, close, saved, routing = false }: {
           <Select showSearch optionFilterProp="label" value={scope} onChange={setScope} options={options} />
         </Form.Item>
       </Form>
-      {!scope ? <Alert type="info" title="请先保存对应范围的结算规则。" /> :
-        routing && policy ? <RoutingForm key={scope} view={view} policy={policy} saved={saved} /> :
-        <PolicyForm key={scope} view={view} scope={scope} policy={policy} saved={saved} />}
+      {!routing && scope === 'personal' && <FirmAuthorizationStatus view={view}
+        action={openRouting && <Button size="small" onClick={() => openRouting('personal')}>配置律所财务与审批授权</Button>} />}
+      {routing
+        ? config && <RoutingForm key={scope} view={view} config={config} saved={saved} openRouting={openRouting} />
+        : scope && <PolicyForm key={scope} view={view} scope={scope} policy={policy} saved={saved} />}
     </Modal>
   );
 }
@@ -142,20 +147,30 @@ function PolicyForm({ view, scope, policy, saved }: {
   );
 }
 
-function RoutingForm({ view, policy, saved }: { view: PayView; policy: Policy; saved: () => void }) {
+function FirmAuthorizationStatus({ view, action }: { view: PayView; action?: React.ReactNode }) {
+  const status = view.firmAuthorization?.status;
+  return status && <Alert showIcon type={status.message ? 'warning' : 'success'}
+    style={{ marginBottom: 12 }} title={status.message ?? '律所基础授权已配置，可提交财务。'} action={action} />;
+}
+
+function RoutingForm({ view, config, saved, openRouting }: {
+  view: PayView; config: RoutingConfig; saved: () => void; openRouting?: (scopeId: string) => void;
+}) {
   const [form] = Form.useForm();
-  const inherited = Form.useWatch('routingInherited', form) ?? policy.routingInherited;
+  const inherited = Form.useWatch('routingInherited', form) ?? config.routingInherited;
+  const isFirm = config.scopeId === 'personal';
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const options = view.accounts.map(user => ({
     value: user.id, label: (user.employee?.name ?? user.username) + '（' + user.username + '）',
   }));
   return (
-    <Form form={form} layout="vertical" initialValues={policy} onFinish={async values => {
+    <Form form={form} layout="vertical" initialValues={config} onFinish={async values => {
       setError('');
       setBusy(true);
       try {
-        await post(payUrl + '/routing', { ...values, scopeId: policy.scopeId, version: policy.routingVersion });
+        await post(payUrl + '/routing', { ...values, financeIds: values.financeIds ?? [], scopeId: config.scopeId,
+          version: config.routingVersion });
         saved();
       } catch (failure) {
         setError(payError(failure));
@@ -164,7 +179,9 @@ function RoutingForm({ view, policy, saved }: { view: PayView; policy: Policy; s
       }
     }}>
       {error && <Alert type="error" title={error} />}
-      {policy.scopeId !== 'personal' && <Form.Item name="routingInherited" label="沿用律所基础授权" valuePropName="checked"><Switch /></Form.Item>}
+      {!isFirm && <Form.Item name="routingInherited" label="沿用律所基础授权" valuePropName="checked"><Switch /></Form.Item>}
+      {(isFirm || inherited) && <FirmAuthorizationStatus view={view}
+        action={!isFirm && openRouting && <Button size="small" onClick={() => openRouting('personal')}>配置律所基础授权</Button>} />}
       {!inherited && <>
         <Form.Item name="financeIds" label="可汇总、核对和入薪的财务账号">
           <Select mode="multiple" showSearch optionFilterProp="label" options={options} />

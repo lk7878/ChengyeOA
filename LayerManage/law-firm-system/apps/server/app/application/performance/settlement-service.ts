@@ -13,7 +13,10 @@ import { worksheetContext } from '../collaboration/worksheet-business-grants';
 import { CollaborationError, object, text } from '../collaboration/collaboration-policy';
 import { calculate, decimal, D, policyFields, referencedFields } from './settlement-calculation';
 
-import { effectiveRouting, exceptionReasons, FIRM_POLICY, FIRM_RULE_PERMISSION, MEMBER_PERCENT_FORMULA, planDeductions, policyTerms } from './settlement-policy-terms';
+import {
+  effectiveRouting, exceptionReasons, FIRM_POLICY, FIRM_RULE_PERMISSION, MEMBER_PERCENT_FORMULA, planDeductions,
+  policyTerms, routingStatus, type RoutingAccounts,
+} from './settlement-policy-terms';
 import { readMemberRules, type MemberRule } from './settlement-member-rules';
 
 import { allocateRemainder, undoRemainder } from './settlement-remainder';
@@ -72,6 +75,22 @@ function distributionBalance(pool: Prisma.Decimal, lines: { amount: Prisma.Decim
 
 type DistributionPreview = ReturnType<typeof distributionBalance> & { lines: { employeeId: string; amount: string }[] };
 
+function routingFields(routing: RoutingAccounts | null) {
+  return {
+    financeIds: routing?.financeIds ?? [],
+    directorId: routing?.directorId ?? null,
+    exceptionReviewerId: routing?.exceptionReviewerId ?? null,
+  };
+}
+
+async function enabledRoutingAccounts(tx: Tx, ...routes: (RoutingAccounts | null)[]) {
+  const ids = [...new Set(routes.flatMap(route => route ? [
+    ...route.financeIds, ...(route.directorId ? [route.directorId] : []),
+  ] : []))];
+  const enabled = await tx.user.findMany({ where: { status: 'ENABLED', id: { in: ids } }, select: { id: true } });
+  return new Set(enabled.map(account => account.id));
+}
+
 export class SettlementService {
   constructor(
     readonly db: PrismaClient,
@@ -96,9 +115,14 @@ export class SettlementService {
     const lead = memberships.filter(m => m.memberRole === 'LEAD').map(m => m.professionalTeamId);
     const canFirm = admin || this.actor.permissionCodes.includes(FIRM_RULE_PERMISSION);
     const canPersonal = !!person && lawyerTypes.has(person.type) && this.actor.permissionCodes.includes('case.read');
-    const allPolicies = await tx.casePayPolicy.findMany();
+    const [allPolicies, standaloneRouting] = await Promise.all([
+      tx.casePayPolicy.findMany(),
+      tx.casePayFirmRouting.findUnique({ where: { scopeId: FIRM_POLICY } }),
+    ]);
     const firm = allPolicies.find(p => p.scopeId === FIRM_POLICY);
-    const finance = allPolicies.filter(p => admin || effectiveRouting(p, firm)?.financeIds.includes(userId)).map(p => p.scopeId);
+    const firmRouting = standaloneRouting ?? firm ?? null;
+    const firmRoutingVersion = standaloneRouting?.version ?? firm?.routingVersion ?? 0;
+    const finance = allPolicies.filter(p => admin || effectiveRouting(p, firmRouting)?.financeIds.includes(userId)).map(p => p.scopeId);
     const policies = allPolicies.filter(p => admin || p.scopeId === FIRM_POLICY || finance.includes(p.scopeId) ||
       (p.teamId ? memberTeams.includes(p.teamId) : p.employeeId === employeeId));
     const visible: Prisma.CaseSettlementWhereInput = admin ? {} : {
@@ -112,7 +136,9 @@ export class SettlementService {
         { adjustments: { some: { reviewerId: userId, status: { in: ['REVIEW', 'APPROVED', 'RECORDED'] } } } },
       ],
     };
-    return { lead, memberTeams, finance, visible, admin, canFirm, canPersonal, policies, firm, person, employeeId };
+    const policiesByScope = new Map(allPolicies.map(policy => [policy.scopeId, policy]));
+    return { lead, memberTeams, finance, visible, admin, canFirm, canPersonal, policies, policiesByScope,
+      firmRouting, firmRoutingVersion, person, employeeId };
   }
 
   async view(period: string) {
@@ -191,6 +217,17 @@ export class SettlementService {
       },
     });
     const receipts = await readCaseReceiptTotals(this.db, rows.map(row => row.caseId));
+    const draftRoutes = new Map([...new Set(rows.filter(row => row.status === 'DRAFT').map(row => row.policyId))]
+      .map(scopeId => {
+        const policy = r.policiesByScope.get(scopeId);
+        return [scopeId, {
+          scopeId: policy?.routingInherited ? FIRM_POLICY : scopeId,
+          accounts: policy ? effectiveRouting(policy, r.firmRouting) : null,
+        }] as const;
+      }));
+    const enabled = await enabledRoutingAccounts(this.db, r.firmRouting, ...Array.from(draftRoutes.values(), route => route.accounts));
+    const draftRouteStatuses = new Map(Array.from(draftRoutes, ([key, route]) =>
+      [key, routingStatus(route.scopeId, route.accounts, enabled)]));
     return {
       rows: rows.map(({ case: matter, shares, adjustments, payroll, ...row }) => ({
         currentNetReceived: receipts.get(row.caseId)?.net.toFixed(2) ?? '0.00',
@@ -209,6 +246,7 @@ export class SettlementService {
         canSubmit: !!r.employeeId && (row.responsibleEmployeeId
           ? row.responsibleEmployeeId === r.employeeId
           : row.teamId ? r.lead.includes(row.teamId) : row.ownerEmployeeId === r.employeeId),
+        routingStatus: row.status === 'DRAFT' ? draftRouteStatuses.get(row.policyId) : undefined,
         canReview: object(row.snapshot).exceptionReviewerId === this.actor.userId,
         canFinance: r.finance.includes(row.policyId),
         canManage: this.managesRow(r, row),
@@ -244,6 +282,12 @@ export class SettlementService {
       finance: r.finance,
       admin: r.admin,
       accounts,
+      firmAuthorization: {
+        status: routingStatus(FIRM_POLICY, r.firmRouting, enabled),
+        config: r.admin ? {
+          scopeId: FIRM_POLICY, routingVersion: r.firmRoutingVersion, ...routingFields(r.firmRouting),
+        } : null,
+      },
       drafts,
       batches: batches.map((b) => ({
         id: b.id,
@@ -256,7 +300,7 @@ export class SettlementService {
         ...p,
         configuration: p.configuration ? { ...policyTerms(p.configuration, p.scopeId === FIRM_POLICY),
           advanced: object(p.configuration).advanced === true } : null,
-        routed: !!effectiveRouting(p, r.firm)?.directorId,
+        routed: !!effectiveRouting(p, r.firmRouting)?.directorId,
         directorId: r.admin ? p.directorId : null,
         exceptionReviewerId: r.admin ? p.exceptionReviewerId : null,
         teamInputFields: referencedFields(policyFields(p.fields), [p.formula]),
@@ -491,6 +535,10 @@ export class SettlementService {
       const changeRouting = b.financeIds !== undefined || b.directorId !== undefined || b.exceptionReviewerId !== undefined;
       check(!changeRouting || r.admin && !structured && !membersOnly, '财务及审批账号由超级管理员在财务与审批授权中独立配置', 403);
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${scopeId},2))`;
+      if (changeRouting && scopeId === FIRM_POLICY) {
+        check(!await tx.casePayFirmRouting.findUnique({ where: { scopeId } }),
+          '请在财务与审批授权中更新律所基础授权', 409);
+      }
       if (teamId) check(await tx.professionalTeam.count({ where: { id: teamId, ...activeTeam } }), '团队不可用');
       if (employeeId) check(await tx.employee.count({ where: { id: employeeId, ...activeEmployee } }), '人员不可用');
       const old = await tx.casePayPolicy.findUnique({ where: { scopeId } });
@@ -547,12 +595,21 @@ export class SettlementService {
     const scopeId = text(b.scopeId);
     return this.db.$transaction(async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${scopeId},2))`;
-      const old = await tx.casePayPolicy.findUnique({ where: { scopeId } });
-      check(old && old.routingVersion === b.version, '请保存规则后配置授权，或刷新获取最新版本', 409);
+      const policy = await tx.casePayPolicy.findUnique({ where: { scopeId } });
+      const isFirm = scopeId === FIRM_POLICY;
+      const standalone = isFirm ? await tx.casePayFirmRouting.findUnique({ where: { scopeId } }) : null;
+      check(isFirm || policy, '请先保存对应范围的结算规则', 409);
+      const version = standalone?.version ?? policy?.routingVersion ?? 0;
+      check(version === b.version, '授权已变更，请刷新获取最新版本', 409);
       const data = await this.routingValues(tx, b, scopeId);
-      await tx.casePayPolicy.update({ where: { scopeId }, data: { ...data, routingVersion: { increment: 1 } } });
-      await payLog(tx, this.actor, scopeId, 'CASE_PAY_ROUTING', { ...data, version: old.routingVersion + 1 },
-        { routingInherited: old.routingInherited, financeIds: old.financeIds, directorId: old.directorId, exceptionReviewerId: old.exceptionReviewerId });
+      if (isFirm) {
+        const config = { ...routingFields(data), version: version + 1 };
+        await tx.casePayFirmRouting.upsert({ where: { scopeId }, create: { scopeId, ...config }, update: config });
+      } else {
+        await tx.casePayPolicy.update({ where: { scopeId }, data: { ...data, routingVersion: { increment: 1 } } });
+      }
+      await payLog(tx, this.actor, scopeId, 'CASE_PAY_ROUTING', { ...data, version: version + 1 },
+        { ...routingFields(standalone ?? policy), routingInherited: policy?.routingInherited ?? false, version });
     });
   }
 
@@ -770,7 +827,7 @@ export class SettlementService {
         pool,
         snapshot: {
           source,
-          directorId: effectiveRouting(reference, firm)?.directorId ?? null,
+          directorId: effectiveRouting(reference, r.firmRouting)?.directorId ?? null,
           formula,
           ...(caseRate ? { caseDistributionRate: caseRate.toString() } : {}),
           policyVersion: policy.version,
@@ -862,13 +919,10 @@ export class SettlementService {
             : value === original;
         }), '关联业务已变化，请重新保存草稿', 409);
         const policy = await tx.casePayPolicy.findUniqueOrThrow({ where: { scopeId: row.policyId } });
-        const routing = effectiveRouting(policy, r.firm);
-        check(routing?.directorId && routing.financeIds.length, '请先配置本结算范围的财务账号及工资审批主任', 409);
-        const enabled = await tx.user.findMany({
-          where: { status: 'ENABLED', id: { in: [routing.directorId, ...routing.financeIds] } }, select: { id: true },
-        });
-        check(enabled.some(account => account.id === routing.directorId) &&
-          enabled.some(account => routing.financeIds.includes(account.id)), '本结算范围缺少启用的财务或工资审核账号', 409);
+        const routing = effectiveRouting(policy, r.firmRouting);
+        const routeStatus = routingStatus(policy.routingInherited ? FIRM_POLICY : policy.scopeId,
+          routing, await enabledRoutingAccounts(tx, routing));
+        check(routing && !routeStatus.message, routeStatus.message ?? '请配置财务与审批授权', 409);
         const members = row.teamId
           ? await tx.professionalTeamMember.count({
               where: {

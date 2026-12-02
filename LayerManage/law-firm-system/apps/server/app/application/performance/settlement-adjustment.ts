@@ -51,7 +51,7 @@ export async function adjustCasePay(service: SettlementService, settlementId: st
       const period = payPeriod(b.period);
       check(period >= original.period, '调整月份不能早于原结算月份');
       const reason = text(b.reason, 300);
-      const routing = effectiveRouting(original.policy, access.firm);
+      const routing = effectiveRouting(original.policy, access.firmRouting);
       check(routing?.directorId && routing.exceptionReviewerId && routing.exceptionReviewerId !== userId &&
         !routing.financeIds.includes(routing.exceptionReviewerId) &&
         await tx.user.count({ where: { id: routing.exceptionReviewerId, status: 'ENABLED' } }),

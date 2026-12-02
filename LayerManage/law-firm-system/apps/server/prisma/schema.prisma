@@ -2968,6 +2968,16 @@ model CasePayPolicy {
   @@map("case_pay_policy")
 }
 
+model CasePayFirmRouting {
+  scopeId String @id
+  version Int
+  directorId String?
+  exceptionReviewerId String?
+  financeIds String[]
+
+  @@map("case_pay_firm_routing")
+}
+
 model CaseSettlement {
   id String @id @default(uuid())
   teamId String?
