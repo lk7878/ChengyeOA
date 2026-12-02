@@ -48,6 +48,8 @@ export type Settlement = {
   currentNetReceived?: string;
   needsReceiptRecheck?: boolean;
   pool: string;
+  allocatedAmount?: string;
+  remainingAmount?: string;
   payrollId: string | null;
   lines: Line[];
   snapshot: {
@@ -56,6 +58,7 @@ export type Settlement = {
     inputs: Record<string, string>;
     basis: string;
     policyVersion: number;
+    caseDistributionRate?: string;
     customMemberIds?: string[];
     calculation?: Pick<Policy, 'formula' | 'configuration'> & { fields: string[]; memberRules: { employeeId: string; rate: string; formula: string }[] };
     firmTerms?: PolicyTerms;

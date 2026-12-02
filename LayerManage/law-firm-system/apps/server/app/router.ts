@@ -28,6 +28,7 @@ export default (app: Application) => {
   router.post('/api/v1/case-performance/policy', casePayAccess, controller.casePerformance.policy);
   router.post('/api/v1/case-performance/routing', casePayAccess, controller.casePerformance.routing);
   router.post('/api/v1/case-performance/:id/adjustment', casePayAccess, controller.casePerformance.adjustment);
+  router.post('/api/v1/case-performance/preview', casePayAccess, controller.casePerformance.preview);
   router.post('/api/v1/case-performance/save', casePayAccess, controller.casePerformance.save);
   router.get('/api/v1/case-performance/:id/recipients', casePayAccess, controller.casePerformance.recipients);
   router.post('/api/v1/case-performance/:id/action', casePayAccess, controller.casePerformance.action);

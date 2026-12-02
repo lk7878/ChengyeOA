@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Checkbox, Form, Input, Select, Space, Table, Tag } from 'antd';
 import Modal from '@/components/DraggableModal';
 import { get, post } from '@/features/workspaces/api';
@@ -16,6 +16,7 @@ import {
 } from './case-pay-types';
 
 type Props = { view: PayView; period: string; row?: Settlement; close: () => void; saved: () => void };
+type Preview = { pool: string; allocatedAmount: string; remainingAmount: string; lines: { employeeId: string; amount: string }[] };
 type SourceOption = Source | { id: string; caseNo: string; unavailableReason: string };
 
 export function SettlementEditor({
@@ -41,6 +42,8 @@ export function SettlementEditor({
   const [query, setQuery] = useState('');
   const [basis, setBasis] = useState(row?.needsReceiptRecheck ? row.currentNetReceived ?? '' : row?.basisAmount ?? '');
   const [recalculate, setRecalculate] = useState(false);
+  const [enteredCaseRate, setEnteredCaseRate] = useState(row?.snapshot.caseDistributionRate);
+  const [preview, setPreview] = useState<{ key: string; value?: Preview; error?: string }>();
   const [responsible, setResponsible] = useState(row
     ? row.responsibleEmployeeId ?? row.ownerEmployeeId ?? (row.teamId && view.leads.includes(row.teamId) ? view.person?.id : undefined)
     : view.person?.id);
@@ -72,9 +75,11 @@ export function SettlementEditor({
       ...rule, inputFields: usedFields(calculation.fields, rule.formula),
     })),
   } : current;
+  const usesCaseRate = !row || row.snapshot.caseDistributionRate !== undefined || recalculate;
+  const caseRate = enteredCaseRate ?? p?.configuration?.distributionRate ?? '';
   const memberRule = (employeeId: string) => p?.memberRules?.find(rule => rule.employeeId === employeeId);
   const inputFields = new Set([
-    ...(p?.teamInputFields ?? []),
+    ...(!usesCaseRate ? p?.teamInputFields ?? [] : []),
     ...lines.flatMap(line => memberRule(line.employeeId)?.inputFields ?? []),
   ]);
   const termCodes = pinned ? row.snapshot.firmTerms?.deductionCodes : view.policies.find(rule => rule.scopeId === 'personal')?.configuration?.deductionCodes;
@@ -94,6 +99,7 @@ export function SettlementEditor({
     setInputs({});
     setQuery('');
     setBasis('');
+    setEnteredCaseRate(undefined);
     setError('');
     setMonthlyAmount('');
     setAllocatedCost('0');
@@ -113,6 +119,41 @@ export function SettlementEditor({
   }
   const update = (i: number, key: keyof (typeof lines)[number], value: string) =>
     setLines(lines.map((l, n) => (n === i ? { ...l, [key]: value } : l)));
+  const ready = !!p && !!source && !source.existing && (!staleLegacy || recalculate) &&
+    (!usesCaseRate || /^\d{1,3}(?:\.\d{1,4})?$/.test(caseRate) && Number(caseRate) <= 100) &&
+    [...inputFields].every(field => /^-?\d+(?:\.\d+)?$/.test(inputs[field] ?? '')) &&
+    /^\d+(?:\.\d{1,2})?$/.test(allocatedCost) &&
+    deductions.every(item => item.code && /^\d+(?:\.\d{1,2})?$/.test(item.amount) && item.reason.trim());
+  const payload = {
+    id: row?.id, version: row?.version, teamId: team, mode: team ? 'team' : 'personal',
+    policyId: p?.scopeId, caseId: source?.id, period, basisAmount: selectedBasis,
+    caseDistributionRate: usesCaseRate ? caseRate : undefined,
+    responsibleEmployeeId: responsible, allocatedCost, planReason, deductions, recalculate,
+    policyVersion: p?.version, inputs,
+    lines: lines.map(({ employeeId, rate, adjustment, reason }) => ({ employeeId, rate, adjustment, reason })),
+  };
+  const completeLines = payload.lines.filter(line => line.employeeId && line.rate !== '' &&
+    /^-?\d+(?:\.\d{1,2})?$/.test(line.adjustment));
+  const hasIncompleteLines = completeLines.length !== payload.lines.length;
+  const key = ready ? JSON.stringify({ ...payload, lines: completeLines }) : '';
+  useEffect(() => {
+    if (!key) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      post<Preview>(payUrl + '/preview', JSON.parse(key)).then(value => {
+        if (active) setPreview({ key, value });
+      }).catch(failure => {
+        if (active) setPreview({ key, error: payError(failure) });
+      });
+    }, 250);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [key]);
+  const currentPreview = preview?.key === key ? preview : undefined;
+  const balance = currentPreview?.value;
+  const exceeds = !!balance && amountInCents(balance.remainingAmount) < 0n;
   return (
     <Modal
       open
@@ -121,30 +162,11 @@ export function SettlementEditor({
       onCancel={close}
       confirmLoading={busy}
       okText={recalculate || row?.needsReceiptRecheck ? '重新计算并保存' : '保存草稿'}
-      okButtonProps={{ disabled: !p || !source || !!source.existing || staleLegacy && !recalculate }}
-      onOk={() =>
-        run(async () => {
-          await post(payUrl + '/save', {
-            id: row?.id,
-            version: row?.version,
-            teamId: team,
-            mode: team ? 'team' : 'personal',
-            policyId: p?.scopeId,
-            allocatedCost,
-            caseId: source?.id,
-            period,
-            basisAmount: selectedBasis,
-            responsibleEmployeeId: responsible,
-            planReason,
-            deductions,
-            recalculate,
-            policyVersion: p?.version,
-            inputs,
-            lines: lines.map(({employeeId, rate, adjustment, reason}) => ({employeeId, rate, adjustment, reason})),
-          });
-          saved();
-        })
-      }
+      okButtonProps={{ disabled: !ready || hasIncompleteLines || exceeds }}
+      onOk={() => run(async () => {
+        await post(payUrl + '/save', payload);
+        saved();
+      })}
     >
       {error && <Alert type="error" title={error} />}
       <Form layout="vertical">
@@ -249,15 +271,15 @@ export function SettlementEditor({
         )}
         {p && (
           <>
-            <p>
-              <Tag>规则 v{p.version}</Tag>{p.configuration && !p.configuration.advanced
-                ? '可分配比例 ' + (p.configuration.distributionRate ?? '100') + '%'
-                : '可分配金额 = ' + p.formula}
-            </p>
+            <p><Tag>规则 v{p.version}</Tag>{!usesCaseRate && '可分配金额 = ' + p.formula}</p>
             <Space wrap>
               <Form.Item label="本期基数（元，取自累计净到账）">
                 <Input aria-label="本期基数" value={selectedBasis} readOnly />
               </Form.Item>
+              {usesCaseRate && <Form.Item label="本案可分配比例（%）" required
+                extra="以累计净到账为基数。">
+                <Input aria-label="本案可分配比例" inputMode="decimal" value={caseRate} onChange={event => setEnteredCaseRate(event.target.value)} />
+              </Form.Item>}
               {p.fields
                 .filter((field) => inputFields.has(field))
                 .map((f) => (
@@ -351,7 +373,7 @@ export function SettlementEditor({
                     (m) => !lines.some((other, n) => n !== i && other.employeeId === m.value),
                   )}
                   onChange={employeeId => setLines(lines.map((item, index) => index === i
-                    ? { ...item, employeeId, rate: memberRule(employeeId)?.rate ?? '0' } : item))}
+                    ? { ...item, employeeId, rate: memberRule(employeeId)?.rate ?? '' } : item))}
                 />
               ),
             },
@@ -359,11 +381,12 @@ export function SettlementEditor({
               title: '提成比例（%）',
               render: (_, l, i) => {
                 const rule = memberRule(l.employeeId);
-                return rule && !p?.configuration ? (
+                return rule && !usesCaseRate && !p?.configuration ? (
                   <span>{rule.rate}% · 个人规则</span>
                 ) : (
                   <Input
                     aria-label="rate"
+                    placeholder="待填写"
                     title={rule && '默认比例 ' + rule.rate + '%，调整须填写原因'}
                     value={l.rate}
                     onChange={(e) => update(i, 'rate', e.target.value)}
@@ -371,6 +394,7 @@ export function SettlementEditor({
                 );
               },
             },
+            { title: '分配金额（元）', render: (_, line) => balance?.lines.find(item => item.employeeId === line.employeeId)?.amount ?? '—' },
             ...(['adjustment', 'reason'] as const).map((k, i) => ({
               title: ['调整额（元）', '调整原因'][i],
               render: (_: unknown, l: (typeof lines)[number], n: number) => (
@@ -388,10 +412,21 @@ export function SettlementEditor({
           ]}
         />
         <Button
-          onClick={() => setLines([...lines, { key: 'new-' + ++nextLine.current, employeeId: '', rate: '0', adjustment: '0', reason: '' }])}
+          onClick={() => setLines([...lines, { key: 'new-' + ++nextLine.current, employeeId: '', rate: '', adjustment: '0', reason: '' }])}
         >
           添加成员分配
         </Button>
+        {source && !source.existing && <>
+          {balance && <Alert showIcon type={exceeds ? 'error' : 'info'}
+            title={exceeds
+              ? '已超额分配 ' + displayCents(-amountInCents(balance.remainingAmount)) + ' 元'
+              : '剩余可分配 ' + balance.remainingAmount + ' 元'}
+            description={'可分配总额 ' + balance.pool + ' 元 · 已分配 ' + balance.allocatedAmount + ' 元' +
+              (hasIncompleteLines ? ' · 按已填写的成员计算' : '')}
+          />}
+          {currentPreview?.error && <Alert type="warning" showIcon title={currentPreview.error} />}
+          {hasIncompleteLines && <p>请填写各成员的分配比例，填入 0 可明确该成员的比例。</p>}
+        </>}
       </Form>
     </Modal>
   );
