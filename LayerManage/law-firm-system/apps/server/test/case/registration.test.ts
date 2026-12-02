@@ -166,8 +166,13 @@ test('lawyer registration freezes submitted content; designated manager rejects,
     await db.userRole.updateMany({where:{userId:sealer.userId},data:{revokedAt:new Date(),revokedByUserId:admin.userId,revokeReason:'隔离测试撤销印章管理员权限'}});
     await assert.rejects(seal.detail(task.id));
     await db.userRole.updateMany({where:{userId:sealer.userId},data:{revokedAt:null,revokedByUserId:null,revokeReason:null}});
-    await seal.stamp(task.id,{version,attachments:[{fileName:'盖章.txt',fileType:'text/plain',category:'合同附件',base64:Buffer.from('合成盖章合同').toString('base64')}]});
+    const sealedFile = { fileName: '盖章.txt', fileType: 'text/plain', category: '合同附件', base64: Buffer.from('合成盖章合同').toString('base64') };
+    await assert.rejects(seal.stamp(task.id, { version, attachments: [sealedFile] }), /填写签署合同/);
+    await assert.rejects(seal.stamp(task.id, { version, attachments: [sealedFile], signedAmount: '44000' }), /金额差异/);
+    await seal.stamp(task.id, { version, attachments: [sealedFile], signedAmount: '44000', amountReason: '核对最终签署金额' });
     const stamped=await seal.detail(task.id);
+    assert.equal(stamped.approvedAmount, '45000.00');
+    assert.equal(stamped.contractAmount, '44000.00');
     assert.equal(stamped.status,'STAMPED');
     assert.equal(stamped.stampedFiles.length,1);
     assert.equal(Buffer.from((await seal.file(task.id,stamped.stampedFiles[0].id)).base64,'base64').toString(),'合成盖章合同');
@@ -258,7 +263,8 @@ test('lawyer registration freezes submitted content; designated manager rejects,
     assert.equal(renewed.canCorrectNumber, false);
     assert.equal(renewed.contractNo, corrected);
     await assert.rejects(seal.correctNumber(task.id, { version: renewed.version, number: contract.contractNo, reason: '不能改已签署编号' }), /已签署/);
-    await seal.stamp(task.id, { version: renewed.version, attachments: upload.attachments });
+    await seal.stamp(task.id, { version: renewed.version, attachments: upload.attachments, signedAmount: '44000',
+      amountReason: '复核已签署合同金额' });
     assert.equal((await db.caseSealRequest.findUniqueOrThrow({ where: { caseId: row.id } })).status, 'STAMPED');
     await db.$transaction(tx => assertFinanceContractEligible(tx, contract.id));
     const renewedInfo = await registrationRecallInfo(db, manager, newReview.id);
@@ -270,6 +276,25 @@ test('lawyer registration freezes submitted content; designated manager rejects,
     await db.case.update({ where: { id: row.id }, data: { status: 'CLOSED' } });
     assert.equal((await seal.detail(task.id)).canChangeAttachments, false);
     await assert.rejects(seal.changeAttachments(task.id, { ...remove, version: (await seal.detail(task.id)).version, removeIds: [(await seal.detail(task.id)).stampedFiles[0].id] }), /状态/);
+    const free = await db.case.create({ data: { caseNo: key(), title: '合成免收费案件', caseType: '合同纠纷',
+      branchId: orgId, customerId: customer.id, createdBy: lawyer.userId, registrationRequired: true,
+      intakeData: { region: '已审核地区', signedDate: '2026-11-01', caseSource: '门市' },
+    } });
+    const freeInput = { ...sealInput, reviewerId: manager.userId, version: (await service.detail(table.id, free.id)).version };
+    await assert.rejects(service.submit(table.id, free.id, freeInput), /填写并保存约定收费金额/);
+    await db.case.update({ where: { id: free.id }, data: { intakeData: {
+      region: '已审核地区', signedDate: '2026-11-01', caseSource: '门市', fixedAgencyFee: '0.00',
+    } } });
+    await assert.rejects(service.submit(table.id, free.id, freeInput), /为零的原因/);
+    const freeSubmission = await service.submit(table.id, free.id, { ...freeInput, zeroAmountReason: '测试法律援助' });
+    const freeReview = await review.detail(freeSubmission.workflowInstanceId);
+    await review.act(freeReview.id, { action: 'APPROVE', version: freeReview.version }, key());
+    const freeSeal = await db.caseSealRequest.findUniqueOrThrow({ where: { caseId: free.id } });
+    const freeDetail = await seal.detail(freeSeal.id);
+    assert.equal(freeDetail.zeroAmountReason, '测试法律援助');
+    assert.equal(freeDetail.approvedAmount, '0.00');
+    await seal.stamp(freeSeal.id, { version: freeSeal.version, attachments: [sealedFile], signedAmount: '0.00' });
+    assert.equal((await db.contract.findUniqueOrThrow({ where: { id: freeSeal.contractId } })).amount.toFixed(2), '0.00');
     await db.case.update({ where: { id: row.id }, data: { status: 'ACCEPTED' } });
     const race = await Promise.allSettled([
       recall.recall(table.id, row.id, { registrationId: renewedInfo.registrationId, version: renewedInfo.version, reason: '并发撤销审批测试' }),
@@ -280,7 +305,7 @@ test('lawyer registration freezes submitted content; designated manager rejects,
     const finalPayment = await db.payment.findUniqueOrThrow({ where: { id: payment.id } });
     assert.equal(finalCase.status === 'PENDING', finalPayment.status === 'PENDING');
     assert.equal(finalCase.status === 'ACCEPTED', finalPayment.status === 'CONFIRMED');
-    for(const f of await db.caseFile.findMany({where:{caseId:row.id}})) await fs.rm(path.join(process.cwd(),'var/storage/case-files',f.filePath),{force:true});
+    for(const f of await db.caseFile.findMany({where:{caseId:{in:[row.id,free.id]}}})) await fs.rm(path.join(process.cwd(),'var/storage/case-files',f.filePath),{force:true});
 
   } finally {
     await clearTestApplicationData(db);

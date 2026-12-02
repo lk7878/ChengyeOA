@@ -28,7 +28,7 @@ test('no-contract registration can submit without a seal administrator and sends
   expect(changed).toHaveBeenCalledOnce();
 });
 test('linked contract registration cannot bypass contract processing', async () => {
-  mocks.get.mockResolvedValue({ caseNo: 'TEST-CASE', title: '合成案件', version: 3, canSubmit: true,
+  mocks.get.mockResolvedValue({ caseNo: 'TEST-CASE', title: '合成案件', version: 3, canSubmit: true, contractAmount: '3000.00',
     needsNumber: false, numberingOptions: [], sealReviewers: [{ id: 'sealer', label: '印章管理员甲' }],
     reviewers: [{ id: 'reviewer', label: '案件管理员甲' }], history: [] });
   render(<MemoryRouter><CaseRegistration tableId="table" caseId="case" onChanged={() => {}} /></MemoryRouter>);

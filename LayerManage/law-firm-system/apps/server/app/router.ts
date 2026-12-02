@@ -9,6 +9,7 @@ export default (app: Application) => {
   router.get('/api/v1/case-numbering', controller.case.numbering);
   router.post('/api/v1/case-numbering', controller.case.saveNumbering);
   router.get('/api/v1/finance-contracts', controller.caseFinance.contracts);
+  router.post('/api/v1/finance-contracts/:id/amount-correction', controller.caseFinance.correctContractAmount);
   router.get('/api/v1/finance-cases', controller.caseFinance.cases);
   router.get('/api/v1/case-finance', controller.caseFinance.index);
   router.get('/api/v1/case-finance/:id', controller.caseFinance.detail);
