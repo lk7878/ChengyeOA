@@ -5,7 +5,7 @@ import { useAuthStore } from '@/stores/authStore';
 import Modal from '@/components/DraggableModal';
 import Table from '@/components/ResizableTable';
 import { get, post } from '@/features/workspaces/api';
-import { SettlementRecipient } from './SettlementRecipient';
+import { SettlementSharing } from './SettlementSharing';
 import {
   newerRulesAvailable,
   amountInCents,
@@ -31,7 +31,8 @@ export default function CasePerformancePage() {
   const [params, setParams] = useSearchParams();
   const [period, setPeriod] = useState(month),
     [revision, setRevision] = useState(0),
-    [view, setView] = useState<PayView>();
+    [loadedView, setLoadedView] = useState<{ userId: typeof userId; period: string; data: PayView }>();
+  const view = loadedView && loadedView.userId === userId && loadedView.period === period ? loadedView.data : undefined;
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [notice, setNotice] = useState('');
@@ -45,6 +46,7 @@ export default function CasePerformancePage() {
     [q, setQ] = useState('');
   const [adjustment, setAdjustment] = useState<{ row: Settlement; entry?: AdjustmentEntry; action: string; title: string }>();
   const [adjustmentIds, setAdjustmentIds] = useState<string[]>([]);
+  const [sharingRow, setSharingRow] = useState<Settlement>();
   const tableWidthsKey = (table: string) => `case-performance:${userId ?? 'anonymous'}:${table}`;
 
   useEffect(() => {
@@ -52,21 +54,26 @@ export default function CasePerformancePage() {
     get<PayView>(payUrl + '?period=' + period)
       .then((v) => {
         if (active) {
-          setView(v);
+          setLoadedView({ userId, period, data: v });
           setError('');
         }
       })
       .catch((e) => {
         if (active) {
           setError(payError(e));
-          setView(undefined);
+          setLoadedView(undefined);
         }
       });
     return () => {
       active = false;
     };
-  }, [period, revision]);
-  const tab = params.get('tab') ?? 'settlements';
+  }, [period, revision, userId]);
+  useEffect(() => {
+    const refreshOnFocus = () => setRevision(value => value + 1);
+    window.addEventListener('focus', refreshOnFocus);
+    return () => window.removeEventListener('focus', refreshOnFocus);
+  }, []);
+  const tab = params.get('tab') ?? (view?.sharedLines?.length && !view.rows.length ? 'lines' : 'settlements');
   const refresh = () => {
     setRevision((n) => n + 1);
     setIds([]);
@@ -106,6 +113,13 @@ export default function CasePerformancePage() {
       ].some((s) => s.includes(q.trim())),
   );
   const filtered = matching.filter(row => row.period === period);
+  const ownSharedLines = (view?.sharedLines ?? []).filter(line =>
+    (!team || (team === 'personal' ? !line.teamId : line.teamId === team)) &&
+      [line.caseNo, line.name].some(value => value.includes(q.trim())));
+  const memberLines = [
+    ...filtered.flatMap(row => row.lines.map(line => ({ ...line, id: row.id + line.employeeId, row, status: row.status }))),
+    ...ownSharedLines.map(line => ({ ...line, id: line.settlementId + line.employeeId, row: undefined })),
+  ];
   const adjustments = matching.flatMap(row => (row.adjustments ?? []).filter(entry => entry.period === period).map(entry => ({ ...entry, row })));
   const financeAdjustments = adjustments.filter(entry => entry.row.canFinance &&
     ['APPROVED', 'IN_PAYROLL', 'RECORDED'].includes(entry.status));
@@ -180,7 +194,7 @@ export default function CasePerformancePage() {
           </>
         )}
         {row.canDeleteDraft && prompt(row, 'delete', '删除草稿')}
-        {manage && prompt(row, 'share', '共享设置')}
+        {manage && <Button size="small" onClick={() => setSharingRow(row)}>共享设置</Button>}
         {finance && row.status === 'SUBMITTED' && !row.needsReceiptRecheck && prompt(row, 'confirm', '确认金额')}
         {row.canReview && row.status === 'EXCEPTION_REVIEW' && !row.needsReceiptRecheck && prompt(row, 'review', '专项审核通过')}
         {row.canReview && row.status === 'EXCEPTION_REVIEW' && prompt(row, 'review-return', '专项审核退回')}
@@ -253,7 +267,7 @@ export default function CasePerformancePage() {
             onChange={(e) => {
               if (e.target.value) {
                 setPeriod(e.target.value);
-                setView(undefined);
+                setLoadedView(undefined);
                 setIds([]);
                 setAdjustmentIds([]);
                 setBatch(undefined);
@@ -314,7 +328,9 @@ export default function CasePerformancePage() {
                 size="small"
                 rowKey="id"
                 dataSource={filtered}
-                locale={{ emptyText: <Empty description="本月暂无可见结算" /> }}
+                locale={{ emptyText: <Empty description="本月暂无可见结算">
+                  {ownSharedLines.length > 0 && <Button type="link" onClick={() => setParams({ tab: 'lines' })}>查看共享给我的分配</Button>}
+                </Empty> }}
                 expandable={{
                   expandedRowRender: (r) => (
                     <p>
@@ -356,26 +372,24 @@ export default function CasePerformancePage() {
                 columnWidthsKey={tableWidthsKey('lines')}
                 rowKey="id"
                 size="small"
-                dataSource={filtered.flatMap((r) =>
-                  r.lines.map((l) => ({ ...l, id: r.id + l.employeeId, row: r })),
-                )}
+                dataSource={memberLines}
                 columns={[
                   { title: '成员', key: 'member', width: 144, minWidth: 96, render: (_, l) => l.name + ' · ' + l.employeeNo },
-                  { title: '案件', key: 'case', width: 260, minWidth: 152, render: (_, l) => sourceCell(l.row) },
+                  { title: '案件', key: 'case', width: 260, minWidth: 152, render: (_, l) => l.row ? sourceCell(l.row) : l.caseNo },
                   {
                     title: '比例（%）',
                     key: 'rate',
                     width: 132,
                     minWidth: 98,
-                    render: (_, l) =>
+                    render: (_, l) => l.row && (
                       l.row.snapshot.customMemberIds?.includes(l.employeeId)
                         ? l.rate + ' · 个人规则'
-                        : l.rate,
+                        : l.rate),
                   },
                   { title: '调整额（元）', dataIndex: 'adjustment', width: 128, minWidth: 112, align: 'right', className: 'ui-money' },
                   { title: '调整原因', dataIndex: 'reason', width: 180, minWidth: 110 },
                   { title: '分配金额（元）', dataIndex: 'amount', width: 144, minWidth: 126, align: 'right', className: 'ui-money ui-money-primary' },
-                  { title: '状态', key: 'status', width: 128, minWidth: 100, render: (_, l) => statusName[l.row.status] },
+                  { title: '状态', key: 'status', width: 128, minWidth: 100, render: (_, l) => statusName[l.status] },
                 ]}
               />
             ),
@@ -511,6 +525,9 @@ export default function CasePerformancePage() {
       {view && policy && <SettlementPolicy key={policy.kind + ':' + (policy.scopeId ?? '')} view={view}
         routing={policy.kind === 'routing'} initialScope={policy.scopeId} openRouting={view.admin ? openRouting : undefined}
         close={() => setPolicy(undefined)} saved={saved} />}
+      {sharingRow && view?.rows.some(row => row.id === sharingRow.id && row.canManage) &&
+        <SettlementSharing key={sharingRow.id} settlementId={sharingRow.id} caseNo={sharingRow.snapshot.source.caseNo}
+          close={() => setSharingRow(undefined)} changed={refresh} />}
       {view && adjustment && <AdjustmentDialog {...adjustment} view={view} period={period}
         close={() => setAdjustment(undefined)} saved={adjustmentPeriod => {
           setAdjustment(undefined);
@@ -538,42 +555,16 @@ export default function CasePerformancePage() {
                   : post(payUrl + '/' + action.row.id + (action.kind === 'paid' ? '/paid' : '/action'), {
                       ...v,
                       remainder: submitting && remainder > 0n ? displayCents(remainder) : undefined,
-                      expiresAt: v.expiresAt ? new Date(v.expiresAt).toISOString() : undefined,
-                      action: action.kind === 'share' ? (v.mode === 'unshare' ? 'unshare' : 'share') : action.kind,
-                      canEdit: v.mode === 'edit',
+                      action: action.kind,
                       version: action.row.version,
                     }),
               )
             }
             initialValues={{
-              mode: 'share',
               leaderId: leaders.length === 1 ? leaders[0].employee.id : undefined,
             }}
           >
             {error && <Alert type="error" title={error} />}
-            {action.kind === 'share' && (
-              <>
-                <Form.Item
-                  name="userId"
-                  label="接收账号"
-                  rules={[{ required: true, message: '请选择接收账号' }]}
-                >
-                  <SettlementRecipient settlementId={action.row.id} />
-                </Form.Item>
-                <Form.Item name="mode" label="共享方式">
-                  <Select
-                    options={[
-                      { value: 'share', label: '限时只读共享' },
-                      ...(action.row.status === 'DRAFT' ? [{ value: 'edit', label: '限时协作编辑草稿' }] : []),
-                      { value: 'unshare', label: '撤销共享' },
-                    ]}
-                  />
-                </Form.Item>
-                <Form.Item name="expiresAt" label="共享截止时间">
-                  <Input type="datetime-local" />
-                </Form.Item>
-              </>
-            )}
             {['return', 'review', 'review-return'].includes(action.kind) && (
               <Form.Item label="办理意见" name="reason" rules={[{ required: true }]}>
                 <Input.TextArea />

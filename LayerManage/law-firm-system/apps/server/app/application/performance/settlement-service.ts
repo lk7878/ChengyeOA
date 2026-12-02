@@ -125,19 +125,22 @@ export class SettlementService {
     const finance = allPolicies.filter(p => admin || effectiveRouting(p, firmRouting)?.financeIds.includes(userId)).map(p => p.scopeId);
     const policies = allPolicies.filter(p => admin || p.scopeId === FIRM_POLICY || finance.includes(p.scopeId) ||
       (p.teamId ? memberTeams.includes(p.teamId) : p.employeeId === employeeId));
+    const share = { userId, expiresAt: { gt: new Date() } };
     const visible: Prisma.CaseSettlementWhereInput = admin ? {} : {
       OR: [
         { teamId: { in: lead } },
         ...(employeeId ? [{ ownerEmployeeId: employeeId }, { responsibleEmployeeId: employeeId },
           { teamId: { in: memberTeams }, case: { lawyerId: employeeId } }] : []),
         { policyId: { in: finance }, status: { not: 'DRAFT' } },
-        { shares: { some: { userId, expiresAt: { gt: new Date() } } } },
         { status: { not: 'DRAFT' }, snapshot: { path: ['exceptionReviewerId'], equals: userId } },
         { adjustments: { some: { reviewerId: userId, status: { in: ['REVIEW', 'APPROVED', 'RECORDED'] } } } },
       ],
     };
+    const fullVisible: Prisma.CaseSettlementWhereInput = !admin && employeeId && this.actor.permissionCodes.includes('case.read')
+      ? { OR: [visible, { status: 'DRAFT', shares: { some: { ...share, canEdit: true } } }] }
+      : visible;
     const policiesByScope = new Map(allPolicies.map(policy => [policy.scopeId, policy]));
-    return { lead, memberTeams, finance, visible, admin, canFirm, canPersonal, policies, policiesByScope,
+    return { lead, memberTeams, finance, visible, fullVisible, share, admin, canFirm, canPersonal, policies, policiesByScope,
       firmRouting, firmRoutingVersion, person, employeeId };
   }
 
@@ -145,16 +148,25 @@ export class SettlementService {
     payPeriod(period);
     const r = await this.rights();
     const rows = await this.db.caseSettlement.findMany({
-      where: { AND: [{ OR: [{ period }, { adjustments: { some: { period } } }] }, r.visible] },
+      where: { AND: [{ OR: [{ period }, { adjustments: { some: { period } } }] }, r.fullVisible] },
       include: {
         lines: lineOrder, owner: employees, responsible: employees,
         payroll: { select: { workflow: { select: { status: true } }, instance: { select: { status: true } } } },
         case: { select: { lawyerId: true } },
-        shares: { where: { userId: this.actor.userId, canEdit: true, expiresAt: { gt: new Date() } }, select: { userId: true } },
+        shares: { where: { ...r.share, canEdit: true }, select: { userId: true } },
         adjustments: { orderBy: { createdAt: 'desc' } },
       },
       orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
     });
+    const sharedLines = r.employeeId && !r.admin ? await this.db.casePayLine.findMany({
+      where: { employeeId: r.employeeId, settlementId: { notIn: rows.map(row => row.id) },
+        settlement: { period, shares: { some: r.share } } },
+      select: {
+        employeeId: true, name: true, employeeNo: true, amount: true, settlementId: true,
+        settlement: { select: { status: true, teamId: true, case: { select: { caseNo: true } } } },
+      },
+      orderBy: { settlement: { updatedAt: 'desc' } },
+    }) : [];
     const teams = await this.db.professionalTeam.findMany({
       where: {
         ...activeTeam,
@@ -240,7 +252,7 @@ export class SettlementService {
             r.lead.includes(row.teamId ?? '') || row.ownerEmployeeId === r.employeeId ||
             !!r.employeeId && !!row.teamId && r.memberTeams.includes(row.teamId) && matter.lawyerId === r.employeeId))),
         mode: row.teamId ? 'team' : 'personal',
-        canSettle: !!r.employeeId && (shares.length > 0 ||
+        canSettle: !!r.employeeId && ((row.status === 'DRAFT' && shares.length > 0) ||
           (row.teamId ? r.lead.includes(row.teamId) || (r.memberTeams.includes(row.teamId) && matter.lawyerId === r.employeeId)
             : row.ownerEmployeeId === r.employeeId)),
         canSubmit: !!r.employeeId && (row.responsibleEmployeeId
@@ -266,6 +278,10 @@ export class SettlementService {
             canConfirm: r.finance.includes(row.policyId) && createdBy !== this.actor.userId && reviewerId !== this.actor.userId,
           })),
 
+      })),
+      sharedLines: sharedLines.map(({ settlement, amount, ...line }) => ({
+        ...line, amount: amount.toFixed(2), status: settlement.status, teamId: settlement.teamId,
+        caseNo: settlement.case.caseNo,
       })),
       teams,
       person: r.person || null,
@@ -326,26 +342,39 @@ export class SettlementService {
       (row.teamId ? r.lead.includes(row.teamId) : row.ownerEmployeeId === r.employeeId));
   }
 
-  async recipients(id: string, query: string) {
+  private async managedSharing(id: string) {
     const rights = await this.rights();
-    check(
-      await this.db.caseSettlement.count({
-        where: {
-          id,
-          ...(rights.admin
-            ? {}
-            : {
-                OR: [
-                  { teamId: { in: rights.lead } },
-                  ...(rights.employeeId ? [{ responsibleEmployeeId: rights.employeeId }] : []),
-                  ...(rights.employeeId ? [{ ownerEmployeeId: rights.employeeId }] : []),
-                ],
-              }),
-        },
-      }),
-      '无权管理此结算单的共享',
-      403,
-    );
+    const row = await this.db.caseSettlement.findUnique({ where: { id }, select: {
+      ownerEmployeeId: true, responsibleEmployeeId: true, teamId: true, status: true, version: true,
+    } });
+    check(row && this.managesRow(rights, row), '无权管理此结算单的共享', 403);
+    return row;
+  }
+
+  async shares(id: string) {
+    const { status, version } = await this.managedSharing(id);
+    const shares = await this.db.casePayShare.findMany({
+      where: { settlementId: id },
+      select: {
+        userId: true, expiresAt: true, canEdit: true,
+        user: { select: { username: true, status: true, employee: { select: { name: true } } } },
+      },
+      orderBy: [{ expiresAt: 'desc' }, { userId: 'asc' }],
+    });
+    const now = new Date();
+    return {
+      version,
+      canShareEdits: status === 'DRAFT',
+      shares: shares.map(({ userId, expiresAt, canEdit, user }) => ({
+        userId, username: user.username, name: user.employee?.name ?? null, expiresAt,
+        canEdit: canEdit && status === 'DRAFT',
+        status: expiresAt <= now ? 'EXPIRED' : user.status === 'ENABLED' ? 'ACTIVE' : 'DISABLED',
+      })),
+    };
+  }
+
+  async recipients(id: string, query: string) {
+    await this.managedSharing(id);
     return this.db.user.findMany({
       where: {
         status: 'ENABLED',
@@ -674,8 +703,9 @@ export class SettlementService {
       if (b.id) await tx.$queryRaw`SELECT id FROM case_settlement WHERE id=${text(b.id)} FOR UPDATE`;
       const r = await this.rights(tx);
       const old = await tx.caseSettlement.findUnique({ where: { caseId }, include: { lines: true } });
-      const shared = !!b.id && old?.id === b.id && !!await tx.casePayShare.count({
-        where: { settlementId: old.id, userId: this.actor.userId, canEdit: true, expiresAt: { gt: new Date() } },
+      const shared = !!b.id && old?.id === b.id && old.status === 'DRAFT' && this.actor.permissionCodes.includes('case.read') &&
+        !!await tx.casePayShare.count({
+        where: { settlementId: old.id, ...r.share, canEdit: true },
       });
       checkInitiator(r.employeeId, shared ? null : teamId, r.memberTeams);
       const ownerEmployeeId = teamId ? null : old?.ownerEmployeeId ?? r.employeeId;
@@ -863,7 +893,7 @@ export class SettlementService {
       await tx.$queryRaw`SELECT id FROM case_settlement WHERE id=${id} FOR UPDATE`;
       const r = await this.rights(tx);
       const row = await tx.caseSettlement.findFirst({
-        where: { AND: [{ id }, r.visible] },
+        where: { AND: [{ id }, r.fullVisible] },
         include: { lines: true },
       });
       check(row, '记录不可访问', 404);
@@ -888,22 +918,30 @@ export class SettlementService {
         const user = await tx.user.findFirst({
           where: {
             ...(b.userId !== undefined ? { id: text(b.userId) } : { username: text(b.username) }),
-            status: 'ENABLED',
+            ...(action === 'share' ? { status: 'ENABLED' } : {}),
           },
           select: { id: true },
         });
-        check(user, '未找到启用账号');
+        check(user, action === 'share' ? '未找到启用账号' : '未找到对应账号');
+        const key = { settlementId: id, userId: user.id };
+        const where = { settlementId_userId: key };
+        const prior = await tx.casePayShare.findUnique({ where });
+        let grant: { expiresAt: Date; canEdit: boolean } | null = null;
         if (action === 'share') {
           const expiresAt = new Date(text(b.expiresAt));
           check(expiresAt.getTime() > Date.now(), '共享截止时间无效');
           const canEdit = b.canEdit === true;
           check(!canEdit || row.status === 'DRAFT', '仅草稿可以授权协作编辑', 409);
-          await tx.casePayShare.upsert({
-            where: { settlementId_userId: { settlementId: id, userId: user.id } },
-            create: { settlementId: id, userId: user.id, expiresAt, canEdit },
-            update: { expiresAt, canEdit },
-          });
-        } else await tx.casePayShare.deleteMany({ where: { settlementId: id, userId: user.id } });
+          grant = { expiresAt, canEdit };
+          await tx.casePayShare.upsert({ where, create: { ...key, ...grant }, update: grant });
+        } else {
+          check(prior, '当前共享已撤销，请刷新后重试', 409);
+          await tx.casePayShare.delete({ where });
+        }
+        await tx.caseSettlement.update({ where: { id }, data: { version: { increment: 1 } } });
+        await payLog(tx, this.actor, id, grant ? 'CASE_PAY_SHARE' : 'CASE_PAY_UNSHARE',
+          { recipientId: user.id, ...grant, version: row.version + 1 }, prior);
+        return;
       } else if (action === 'submit') {
         const responsible = r.employeeId && (row.responsibleEmployeeId
           ? row.responsibleEmployeeId === r.employeeId
@@ -988,11 +1026,7 @@ export class SettlementService {
       await payLog(tx, this.actor, id, 'CASE_PAY_' + action.toUpperCase(), {
         status,
         remark,
-        username: b.username,
-        recipientId: b.userId,
         leaderRemainder: snapshot?.leaderRemainder,
-        expiresAt: b.expiresAt,
-        canEdit: b.canEdit,
         snapshot,
         version: row.version + 1,
       }, { status: row.status, remark: row.remark, version: row.version });

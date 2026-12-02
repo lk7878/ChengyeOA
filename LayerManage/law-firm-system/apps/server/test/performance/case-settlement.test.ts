@@ -62,7 +62,7 @@ test('team and personal case selection, unique master, allocation, sharing and a
     );
     const a = await person('A', ['case.read', 'contract.read']),
       b = await person('B', ['case.read']),
-      member = await person('M', []);
+      member = await person('M', ['performance.read']);
     const reviewer = await person('主任', ['approval.read', 'approval.process', 'performance.read']);
     const f = await person('财务', [
       'performance.read',
@@ -236,14 +236,28 @@ test('team and personal case selection, unique master, allocation, sharing and a
     assert.deepEqual((await b.view(period)).rows, []);
     assert.deepEqual((await f.view(period)).rows, []);
     await succeed(a, 'share', { username: 'B', expiresAt: '2099-01-01' });
-    assert.equal((await b.view(period)).rows.length, 1);
-    await assert.rejects(succeed(b, 'submit'), /无法提交/);
+    assert.deepEqual((await b.view(period)).sharedLines, []);
+    await assert.rejects(succeed(b, 'submit'), /记录不可访问/);
+    await db.casePayShare.update({ where: { settlementId_userId: { settlementId: id, userId: b.actor.userId } },
+      data: { expiresAt: new Date(0) } });
+    assert.equal((await a.shares(id)).shares[0].status, 'EXPIRED');
     await succeed(a, 'unshare', { username: 'B' });
-    assert.equal((await b.view(period)).rows.length, 0);
     assert.deepEqual((await a.recipients(id, 'B')).map((u) => u.id), [b.actor.userId]);
     await assert.rejects(b.recipients(id, 'A'), /无权/);
-    await succeed(a, 'share', { userId: b.actor.userId, expiresAt: '2099-01-01' });
-    await succeed(a, 'unshare', { userId: b.actor.userId });
+    await succeed(a, 'share', { userId: member.actor.userId, expiresAt: '2099-01-01' });
+    const readerView = await member.view(period);
+    assert.deepEqual(readerView.rows, []);
+    assert.deepEqual(readerView.sharedLines, [{
+      settlementId: id, employeeId: member.actor.employeeId, name: 'M', employeeNo: 'M', amount: '3600.00',
+      teamId: ta, caseNo: c.caseNo, status: 'DRAFT',
+    }]);
+    await assert.rejects(member.shares(id), /无权管理/);
+    await assert.rejects(succeed(member, 'unshare', { userId: member.actor.userId }), /记录不可访问/);
+    const sharing = await a.shares(id);
+    assert.equal(sharing.canShareEdits, true);
+    assert.deepEqual(sharing.shares, [{
+      userId: member.actor.userId, username: 'M', name: 'M', expiresAt: new Date('2099-01-01'), canEdit: false, status: 'ACTIVE',
+    }]);
     assert.deepEqual((await a.view(period)).policies.find((p) => p.teamId === ta)?.teamInputFields, ['成本', '比例']);
     const over = { ...body, period: '2026-09', caseId: (await matter(a)).id,
       lines: [{ ...body.lines[1], rate: 100, adjustment: 1, reason: '调整' }] };
@@ -269,6 +283,15 @@ test('team and personal case selection, unique master, allocation, sharing and a
       await assert.rejects(a.action(scratch, { action: 'delete', version: 3 }), /已提交过/);
     }
     await succeed(a, 'submit');
+    assert.equal((await member.view(period)).sharedLines[0]?.status, 'SUBMITTED');
+    await a.action(id, { action: 'unshare', userId: member.actor.userId, version: (await a.shares(id)).version });
+    assert.deepEqual((await member.view(period)).sharedLines, []);
+    assert.deepEqual((await a.shares(id)).shares, []);
+    const revoked = await db.operationLog.findFirstOrThrow({ where: {
+      targetId: id, action: 'CASE_PAY_UNSHARE', userId: a.actor.userId,
+      newValues: { contains: member.actor.userId },
+    } });
+    assert.equal(JSON.parse(revoked.newValues!).recipientId, member.actor.userId);
     assert.deepEqual(
       (await f.view(period)).rows[0].lines.map((l) => l.amount.toString()),
       ['8400', '3600'],
@@ -536,6 +559,7 @@ test('team and personal case selection, unique master, allocation, sharing and a
     const scopedRow = await db.caseSettlement.findUniqueOrThrow({ where: { id: scoped } });
     assert.equal(scopedRow.responsibleEmployeeId, solo.actor.employeeId);
     await solo.action(scoped, { action: 'share', userId: assistant.actor.userId, canEdit: true, expiresAt: '2099-01-01', version: 1 });
+    assert.equal((await assistant.view(newPlan.period)).rows[0]?.canSettle, true);
     await assert.rejects(assistant.action(scoped, { action: 'submit', version: 2 }), /负责人/);
     await solo.policy({ ...structured, employeeId: solo.actor.employeeId, version: 3, configuration: { distributionRate: '90' } });
     const edit = { ...newPlan, policyVersion: 3, id: scoped, version: 2, planReason: '保持草稿规则' };
@@ -546,7 +570,9 @@ test('team and personal case selection, unique master, allocation, sharing and a
     assert.equal(pinned.pool.toFixed(2), '950.00');
     assert.ok(await db.operationLog.count({ where: { targetId: scoped, action: 'CASE_PAY_SAVE', oldValues: { not: null } } }));
     await solo.action(scoped, { action: 'submit', version: 3 });
-    await assert.rejects(assistant.save({ ...edit, version: 4 }), /草稿已变更/);
+    assert.deepEqual((await assistant.view(newPlan.period)).rows, []);
+    assert.equal((await solo.shares(scoped)).shares[0].canEdit, false);
+    await assert.rejects(assistant.save({ ...edit, version: 4 }), /案件或关联合同不可访问/);
     await f.action(scoped, { action: 'confirm', version: 4 });
     assert.equal((await reviewer.view(newPlan.period)).rows.find(r => r.id === scoped)?.status, 'EXCEPTION_REVIEW');
     await assert.rejects(f.action(scoped, { action: 'review', version: 5, reason: '越权' }), /独立专项审核人/);
