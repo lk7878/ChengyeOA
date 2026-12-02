@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Alert, Button, Form, Input, Select, Space, Table, Tag } from 'antd';
+import { Alert, Button, Form, Input, Select, Space, Tag } from 'antd';
 import Modal from '@/components/DraggableModal';
+import Table from '@/components/ResizableTable';
 import { post } from '@/features/workspaces/api';
 import { amountInCents, displayCents, payError, payUrl, type PayAdjustment, type PayView, type Settlement } from './case-pay-types';
 
@@ -15,22 +16,23 @@ export function adjustmentAmount(row: PayAdjustment) {
   return displayCents(row.changes.reduce((amount, line) => amount + amountInCents(line.amount), 0n));
 }
 
-export function AdjustmentRecords({ entries, view, onAction }: {
+export function AdjustmentRecords({ entries, view, onAction, columnWidthsKey }: {
   entries: AdjustmentEntry[];
   view: PayView;
   onAction: (entry: AdjustmentEntry, action: string, title: string) => void;
+  columnWidthsKey: string;
 }) {
-  return <Table size="small" rowKey="id" dataSource={entries}
+  return <Table size="small" rowKey="id" dataSource={entries} columnWidthsKey={columnWidthsKey}
     expandable={{ expandedRowRender: entry => <>
       <p>{entry.reason}</p>
       {entry.changes.map(line => <p key={line.employeeId}>{line.name} · {line.amount} 元 · {line.reason}</p>)}
     </> }}
     columns={[
-      { title: '案件', render: (_, entry) => entry.row.snapshot.source.caseNo },
-      { title: '调整月份', dataIndex: 'period' },
-      { title: '调整合计（元）', render: (_, entry) => adjustmentAmount(entry) },
-      { title: '状态', render: (_, entry) => <Tag>{adjustmentStatus[entry.status]}</Tag> },
-      { title: '操作', render: (_, entry) => {
+      { title: '案件', key: 'case', width: 210, minWidth: 144, render: (_, entry) => entry.row.snapshot.source.caseNo },
+      { title: '调整月份', dataIndex: 'period', width: 124, minWidth: 104 },
+      { title: '调整合计（元）', key: 'amount', width: 145, minWidth: 126, render: (_, entry) => adjustmentAmount(entry) },
+      { title: '状态', key: 'status', width: 128, minWidth: 100, render: (_, entry) => <Tag>{adjustmentStatus[entry.status]}</Tag> },
+      { title: '操作', key: 'actions', width: 200, minWidth: 112, render: (_, entry) => {
         const batch = view.batches.find(item => item.id === entry.payrollId);
         const button = (action: string, title: string) =>
           <Button size="small" onClick={() => onAction(entry, action, title)}>{title}</Button>;
