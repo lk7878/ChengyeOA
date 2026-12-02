@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, test, vi } from 'vitest';
-import { SettlementEditor, SettlementPolicy } from '../SettlementEditor';
+import { SettlementEditor } from '../SettlementEditor';
+import { SettlementPolicy } from '../SettlementPolicy';
 import type { PayView, Policy } from '../case-pay-types';
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
@@ -71,10 +72,11 @@ test.each([true, false])('搜索按当前办案方式请求案件并支持多行
   fireEvent.click(screen.getByRole('button', { name: '添加成员分配' }));
   expect(screen.getAllByRole('combobox', { name: '分配成员' })).toHaveLength(2);
 });
-test('无团队时可独立配置个人办案规则与财务授权', async () => {
-  render(<SettlementPolicy view={{ ...view, admin: true }} close={vi.fn()} saved={vi.fn()} />);
-  await waitFor(() => expect(screen.getByText('个人办案默认规则')).toBeVisible());
+test('主办律师可维护个人默认规则，财务与审批授权为独立入口', async () => {
+  render(<SettlementPolicy view={{ ...view, canPersonal: true }} close={vi.fn()} saved={vi.fn()} />);
+  await waitFor(() => expect(screen.getByText('个人默认 · 个人律师')).toBeVisible());
   expect(screen.getByText('保存结算规则')).toBeVisible();
+  expect(screen.queryByText('既定工资审批主任')).not.toBeInTheDocument();
 });
 
 test('choosing a case defaults the settlement basis to its net receipts', async () => {
@@ -86,4 +88,5 @@ test('choosing a case defaults the settlement basis to its net receipts', async 
   fireEvent.mouseDown(screen.getByRole('combobox', { name: '选择案件' }));
   fireEvent.click(await screen.findByText('合成案件 · 退费后结算'));
   expect(screen.getByRole('textbox', { name: '本期基数' })).toHaveValue('25000.00');
+  expect(screen.getByRole('textbox', { name: '本期基数' })).toHaveAttribute('readonly');
 });

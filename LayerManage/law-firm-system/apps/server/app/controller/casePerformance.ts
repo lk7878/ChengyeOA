@@ -1,5 +1,6 @@
 import { Controller } from 'egg';
 import { SettlementService } from '../application/performance/settlement-service';
+import { adjustCasePay } from '../application/performance/settlement-adjustment';
 import { bindEarnings, markPaid, releaseEarnings } from '../application/performance/settlement-payroll';
 
 export default class CasePerformanceController extends Controller {
@@ -30,6 +31,12 @@ export default class CasePerformanceController extends Controller {
   }
   async policy() {
     this.ok(await this.settlements().policy(this.ctx.request.body));
+  }
+  async routing() {
+    this.ok(await this.settlements().routing(this.ctx.request.body));
+  }
+  async adjustment() {
+    this.ok(await adjustCasePay(this.settlements(), this.ctx.params.id, this.ctx.request.body));
   }
   async save() {
     this.ok(await this.settlements().save(this.ctx.request.body));

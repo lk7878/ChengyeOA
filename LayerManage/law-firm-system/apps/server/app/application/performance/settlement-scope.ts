@@ -34,6 +34,20 @@ export function caseAssignment(employeeId: string, teamId: string | null): Prism
   };
 }
 
+export function teamAssignment(teamId: string): Prisma.CaseWhereInput {
+  return {
+    OR: [
+      { contract: { professionalTeamId: teamId } },
+      {
+        AND: [
+          { OR: [{ contractId: null }, { contract: { professionalTeamId: null } }] },
+          { teamIds: { contains: JSON.stringify(teamId) } },
+        ],
+      },
+    ],
+  };
+}
+
 export async function lockCost(tx: Prisma.TransactionClient, scope: string, period: string) {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${scope + '/' + period},1))`;
 }

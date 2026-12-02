@@ -1,3 +1,5 @@
+import { requireCurrentAdjustmentReceipts } from '../performance/settlement-adjustment';
+import { lockCaseReceiptLedger } from '../finance/case-net-receipts';
 import { requireCurrentSettlementReceipts } from '../performance/settlement-receipt-basis';
 import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
@@ -44,7 +46,13 @@ export async function preparePayroll(
       ),
     '工资审批必须人工处理，不能自动通过或跳过审核',
   );
-  await requireCurrentSettlementReceipts(tx, await tx.caseSettlement.findMany({ where: { payrollId: id } }));
+  const settlements = await tx.caseSettlement.findMany({ where: { payrollId: id } });
+  const adjustments = await tx.casePayAdjustment.findMany({
+    where: { payrollId: id }, include: { settlement: { select: { caseId: true } } },
+  });
+  await lockCaseReceiptLedger(tx, [...settlements.map(entry => entry.caseId), ...adjustments.map(entry => entry.settlement.caseId)]);
+  await requireCurrentSettlementReceipts(tx, settlements);
+  await requireCurrentAdjustmentReceipts(tx, adjustments);
   return row;
 }
 

@@ -1,3 +1,5 @@
+import { adjustmentLines } from './settlement-adjustment';
+import { readCaseReceiptTotals } from '../finance/case-net-receipts';
 import { SettlementService } from './settlement-service';
 import { crmTransaction } from '../crm/crm-transaction';
 // SPEC-037 Task 2: performance-service —— 绩效生命周期（create/list/get/confirm）。
@@ -263,11 +265,27 @@ export class PerformanceService {
     const first = Math.floor(start.getUTCMonth() / width) * width;
     const month = (n: number) => record.period.slice(0,4) + '-' + String(n).padStart(2,'0');
     const visible = this.authorizationContext.employeeId === record.employeeId ? {} : rights.visible;
-    const earnings = await this.prisma.casePayLine.aggregate({
-      where:{employeeId:record.employeeId,settlement:{AND:[visible,{status:{in:['CONFIRMED','IN_PAYROLL','PAID']},period:{gte:month(first+1),lte:month(first+width)}}]}},
-      _sum:{amount:true},
-    });
-    return { ...(earnings._sum.amount ? { caseEarnings: earnings._sum.amount.toFixed(2) } : {}), closedCases, confirmedRevenue: amount?.toFixed(2) ?? null, autoScore };
+    const periodRange = { gte: month(first + 1), lte: month(first + width) };
+    const [earnings, adjustments] = await Promise.all([
+      this.prisma.casePayLine.aggregate({
+        where: { employeeId: record.employeeId,
+          settlement: { AND: [visible, { status: { in: ['CONFIRMED', 'IN_PAYROLL', 'PAID'] }, period: periodRange }] } },
+        _sum: { amount: true },
+      }),
+      this.prisma.casePayAdjustment.findMany({
+        where: { settlement: visible, status: { in: ['APPROVED', 'IN_PAYROLL', 'RECORDED'] },
+          period: periodRange, changes: { array_contains: [{ employeeId: record.employeeId }] } },
+        include: { settlement: { select: { caseId: true } } },
+      }),
+    ]);
+    const receipts = await readCaseReceiptTotals(this.prisma, adjustments.filter(row => row.status !== 'RECORDED')
+      .map(row => row.settlement.caseId));
+    const deltas = adjustments
+      .filter(row => row.status === 'RECORDED' || receipts.get(row.settlement.caseId)?.net.eq(row.netAmount))
+      .flatMap(adjustmentLines).filter(line => line.employeeId === record.employeeId);
+    const caseEarnings = deltas.reduce((total, line) => total.add(line.amount), earnings._sum.amount ?? new Prisma.Decimal(0));
+    return { ...(earnings._sum.amount || deltas.length ? { caseEarnings: caseEarnings.toFixed(2) } : {}),
+      closedCases, confirmedRevenue: amount?.toFixed(2) ?? null, autoScore };
   }
 
   /** 确认绩效：performance.confirm → PENDING → CONFIRMED（终态，重复确认 409）+ 审计。 */

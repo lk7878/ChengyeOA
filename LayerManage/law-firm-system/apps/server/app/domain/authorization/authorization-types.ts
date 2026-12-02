@@ -283,6 +283,7 @@ export const PERMISSION_CODES = [
 
   // SPEC-043 追加（绩效考核流程一码——目标设定/自评自助动作；计数 134→135）
   'performance.update',
+  'performance.casePolicy.manage',
 ] as const;
 
 export type PermissionCode = (typeof PERMISSION_CODES)[number];

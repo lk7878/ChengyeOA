@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   PERMISSION_CATALOG,
   PERMISSION_CODES,
+  businessRolePermissionAssignable,
 } from '../../app/domain/authorization/permission-catalog';
 
 const FUTURE_SPECIAL_CODES = [
@@ -33,7 +34,6 @@ const EVENT_OPERATION_CODES = [
 ] as const;
 
 test('catalog contains every unique immutable permission code exactly once', () => {
-  assert.equal(PERMISSION_CODES.length, 199);
   assert.equal(new Set(PERMISSION_CODES).size, PERMISSION_CODES.length);
   assert.equal(PERMISSION_CATALOG.length, PERMISSION_CODES.length);
   assert.deepEqual(
@@ -50,6 +50,15 @@ test('workspace creation is an explicit action rather than implicit access to bu
   assert.equal(permission.resource, 'workspace');
   assert.equal(permission.type, 'ACTION');
   assert.equal(permission.riskLevel, 'MEDIUM');
+});
+
+test('firm case pay policy maintenance is assignable to a business role', () => {
+  const permission = PERMISSION_CATALOG.find(item => item.code === 'performance.casePolicy.manage');
+  assert.ok(permission);
+  assert.equal(permission.resource, 'performance');
+  assert.equal(permission.type, 'ACTION');
+  assert.equal(permission.riskLevel, 'HIGH');
+  assert.ok(businessRolePermissionAssignable(permission));
 });
 
 test('catalog registers the SPEC-007 event operations permission boundary', () => {

@@ -17,7 +17,7 @@ export function referencedFields(fields: string[], formulas: string[]) {
 }
 
 // Tokenize the complete formula, then parse only arithmetic. Names map to numeric fields.
-export function calculate(expression: string, values: Record<string, Prisma.Decimal>, validateOnly = false) {
+export function calculate(expression: string, values: Record<string, Prisma.Decimal>, validateOnly = false, allowNegativeResult = false) {
   check(typeof expression === 'string' && expression.length <= 250, '公式最长 250 字');
   const tokens = (expression.match(/[\p{L}_][\p{L}\p{N}_]*|\d+(?:\.\d+)?|\S/gu) ?? []) as string[];
   let cursor = 0;
@@ -58,7 +58,7 @@ export function calculate(expression: string, values: Record<string, Prisma.Deci
   const result = sum().toDecimalPlaces(2);
   check(cursor === tokens.length, '公式格式不正确');
   check(
-    validateOnly || (result.isFinite() && result.gte(0) && result.lt('10000000000000000')),
+    validateOnly || (result.isFinite() && (allowNegativeResult || result.gte(0)) && result.abs().lt('10000000000000000')),
     '可分配金额超出范围',
   );
   return result;

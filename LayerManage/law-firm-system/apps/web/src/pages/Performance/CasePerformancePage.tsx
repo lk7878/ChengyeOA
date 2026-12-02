@@ -6,7 +6,7 @@ import Modal from '@/components/DraggableModal';
 import { get, post } from '@/features/workspaces/api';
 import { SettlementRecipient } from './SettlementRecipient';
 import {
-  applicablePolicy,
+  newerRulesAvailable,
   amountInCents,
   displayCents,
   payError,
@@ -15,7 +15,9 @@ import {
   type PayView,
   type Settlement,
 } from './case-pay-types';
-import { SettlementEditor, SettlementPolicy } from './SettlementEditor';
+import { SettlementEditor } from './SettlementEditor';
+import { SettlementPolicy } from './SettlementPolicy';
+import { AdjustmentDialog, AdjustmentRecords, adjustmentAmount, adjustmentStatus, type AdjustmentEntry } from './SettlementAdjustments';
 
 const month = () => {
   const d = new Date();
@@ -32,13 +34,16 @@ export default function CasePerformancePage() {
     [error, setError] = useState(''),
     [notice, setNotice] = useState('');
   const [edit, setEdit] = useState<Settlement | 'new'>(),
-    [policy, setPolicy] = useState(false);
+    [policy, setPolicy] = useState<'rules' | 'routing'>();
   const [action, setAction] = useState<{ row: Settlement; kind: string; title: string }>(),
     [batch, setBatch] = useState<string>(),
     [ids, setIds] = useState<string[]>([]),
     [importing, setImporting] = useState(false);
   const [team, setTeam] = useState<string>(),
     [q, setQ] = useState('');
+  const [adjustment, setAdjustment] = useState<{ row: Settlement; entry?: AdjustmentEntry; action: string; title: string }>();
+  const [adjustmentIds, setAdjustmentIds] = useState<string[]>([]);
+
   useEffect(() => {
     let active = true;
     get<PayView>(payUrl + '?period=' + period)
@@ -62,11 +67,12 @@ export default function CasePerformancePage() {
   const refresh = () => {
     setRevision((n) => n + 1);
     setIds([]);
+    setAdjustmentIds([]);
     setBatch(undefined);
   };
   const saved = () => {
     setEdit(undefined);
-    setPolicy(false);
+    setPolicy(undefined);
     setNotice('已保存');
     refresh();
   };
@@ -86,7 +92,7 @@ export default function CasePerformancePage() {
       setBusy(false);
     }
   }
-  const filtered = (view?.rows ?? []).filter(
+  const matching = (view?.rows ?? []).filter(
     (r) =>
       (!team || (team === 'personal' ? !r.teamId : r.teamId === team)) &&
       [
@@ -96,18 +102,22 @@ export default function CasePerformancePage() {
         ...r.lines.map((l) => l.name),
       ].some((s) => s.includes(q.trim())),
   );
+  const filtered = matching.filter(row => row.period === period);
+  const adjustments = matching.flatMap(row => (row.adjustments ?? []).filter(entry => entry.period === period).map(entry => ({ ...entry, row })));
+  const financeAdjustments = adjustments.filter(entry => entry.row.canFinance &&
+    ['APPROVED', 'IN_PAYROLL', 'RECORDED'].includes(entry.status));
   const staleDrafts = filtered.filter((r) => {
     if (!view || !r.canSettle || r.status !== 'DRAFT') return false;
-    const p = applicablePolicy(view, r.teamId, r.ownerEmployeeId ?? undefined);
-    return r.needsReceiptRecheck || (p && (p.scopeId !== r.policyId || p.version !== r.snapshot.policyVersion));
+    return r.needsReceiptRecheck || newerRulesAvailable(view, r);
   });
   const submitting = action?.kind === 'submit' ? action.row : undefined;
   const remainder = submitting
     ? amountInCents(submitting.pool) -
       submitting.lines.reduce((sum, line) => sum + amountInCents(line.amount), 0n)
     : 0n;
-  const leaders = submitting?.owner
-    ? [{ employee: submitting.owner }]
+  const responsible = submitting?.responsible ?? submitting?.owner;
+  const leaders = responsible
+    ? [{ employee: responsible }]
     : (view?.members ?? []).filter(
         (m) => m.professionalTeamId === submitting?.teamId && m.memberRole === 'LEAD',
       );
@@ -149,10 +159,8 @@ export default function CasePerformancePage() {
   const buttons = (row: Settlement) => {
     const linked = view?.batches.find((b) => b.id === row.payrollId);
     const editor = row.canSettle && canReadCase;
-    const manage =
-      view?.admin ||
-      (row.teamId ? view?.leads.includes(row.teamId) : row.ownerEmployeeId === view?.person?.id);
-    const finance = view?.finance.includes(row.policyId);
+    const manage = row.canManage;
+    const finance = row.canFinance;
     return (
       <Space wrap>
         {editor && row.status === 'DRAFT' && (
@@ -160,17 +168,21 @@ export default function CasePerformancePage() {
             <Button size="small" onClick={() => setEdit(row)}>
               编辑
             </Button>
-            {!row.needsReceiptRecheck && prompt(row, 'submit', '提交财务')}
+            {row.canSubmit && !row.needsReceiptRecheck && prompt(row, 'submit', '提交财务')}
           </>
         )}
-        {manage && row.status === 'DRAFT' && prompt(row, 'delete', '删除草稿')}
+        {row.canDeleteDraft && prompt(row, 'delete', '删除草稿')}
         {manage && prompt(row, 'share', '共享设置')}
         {finance && row.status === 'SUBMITTED' && !row.needsReceiptRecheck && prompt(row, 'confirm', '确认金额')}
-        {finance && ['SUBMITTED', 'CONFIRMED'].includes(row.status) && prompt(row, 'return', '退回修改')}
+        {row.canReview && row.status === 'EXCEPTION_REVIEW' && !row.needsReceiptRecheck && prompt(row, 'review', '专项审核通过')}
+        {row.canReview && row.status === 'EXCEPTION_REVIEW' && prompt(row, 'review-return', '专项审核退回')}
+        {finance && ['SUBMITTED', 'EXCEPTION_REVIEW', 'CONFIRMED'].includes(row.status) && prompt(row, 'return', '退回修改')}
         {finance &&
           linked?.status === 'APPROVED' &&
           row.status === 'IN_PAYROLL' && !row.needsReceiptRecheck &&
           prompt(row, 'paid', '登记已发放')}
+        {row.canAdjust && row.canStartAdjustment &&
+          <Button size="small" onClick={() => setAdjustment({ row, action: 'create', title: '发起绩效调整' })}>发起绩效调整</Button>}
         {finance &&
           linked?.owner &&
           ['DRAFT', 'REJECTED', 'WITHDRAWN'].includes(linked.status) &&
@@ -179,11 +191,11 @@ export default function CasePerformancePage() {
     );
   };
   const financeRows = filtered.filter(
-    (r) => view?.finance.includes(r.policyId) && ['CONFIRMED', 'IN_PAYROLL', 'PAID'].includes(r.status),
+    (r) => r.canFinance && ['CONFIRMED', 'IN_PAYROLL', 'PAID'].includes(r.status),
   );
   const totals = new Map<
     string,
-    { id: string; name: string; no: string; amount: bigint; cases: Settlement[] }
+    { id: string; name: string; no: string; amount: bigint; cases: Settlement[]; changes: AdjustmentEntry[] }
   >();
   for (const r of financeRows.filter(row => !row.needsReceiptRecheck || row.status === 'PAID'))
     for (const l of r.lines) {
@@ -193,18 +205,31 @@ export default function CasePerformancePage() {
         no: l.employeeNo,
         amount: 0n,
         cases: [],
+        changes: [],
       };
       item.amount += amountInCents(l.amount);
       item.cases.push(r);
       totals.set(l.employeeId, item);
     }
+  for (const entry of financeAdjustments.filter(item => item.status === 'RECORDED' || item.netAmount === item.row.currentNetReceived)) {
+    for (const line of entry.changes) {
+      const item = totals.get(line.employeeId) ?? {
+        id: line.employeeId, name: line.name, no: line.employeeNo, amount: 0n, cases: [], changes: [],
+      };
+      item.amount += amountInCents(line.amount);
+      item.changes.push(entry);
+      totals.set(line.employeeId, item);
+    }
+  }
   return (
     <main className="unified-area-page">
       <div className="unified-area-heading">
         <h1>案件绩效</h1>
         <Space wrap>
-          {view?.admin && <Button onClick={() => setPolicy(true)}>规则与授权</Button>}
-          {view?.person && canReadCase && (
+          {view && (view.admin || view.canFirm || view.canPersonal || view.leads.length > 0) &&
+            <Button onClick={() => setPolicy('rules')}>规则与授权</Button>}
+          {view?.admin && <Button onClick={() => setPolicy('routing')}>财务与审批授权</Button>}
+          {view?.person && canReadCase && (view.canPersonal || !!view.memberTeams?.length) && (
             <Button type="primary" onClick={() => setEdit('new')}>
               新建结算
             </Button>
@@ -222,6 +247,7 @@ export default function CasePerformancePage() {
                 setPeriod(e.target.value);
                 setView(undefined);
                 setIds([]);
+                setAdjustmentIds([]);
                 setBatch(undefined);
               }
             }}
@@ -254,7 +280,7 @@ export default function CasePerformancePage() {
           key={r.id}
           type="warning"
           showIcon
-          title={r.snapshot.source.caseNo + (r.needsReceiptRecheck ? ' 的草稿须按当前净到账重算。' : ' 的草稿按旧规则计算，请核对后更新分配明细。')}
+          title={r.snapshot.source.caseNo + (r.needsReceiptRecheck ? ' 的草稿须按当前净到账重算。' : ' 的草稿保留原规则，可选择按最新默认规则重算。')}
           action={
             <Button size="small" onClick={() => setEdit(r)}>
               重算草稿
@@ -292,12 +318,16 @@ export default function CasePerformancePage() {
                         .map(([k, v]) => k + ' ' + v)
                         .join('，')}{' '}
                       · {r.remark}
+                      {r.snapshot.exceptionReasons?.length ? ' · 专项条件 ' + r.snapshot.exceptionReasons.join('、') : ''}
+                      {r.snapshot.planReason ? ' · 方案调整 ' + r.snapshot.planReason : ''}
+                      {r.snapshot.deductions?.map(item => ' · ' + item.code + ' 扣款 ' + item.amount + ' 元（' + item.reason + '）')}
                     </p>
                   ),
                 }}
                 columns={[
                   { title: '案件 / 合同编号', render: (_, r) => sourceCell(r) },
                   { title: '团队 / 个人', render: (_, r) => teamName(r) },
+                  { title: '结算负责人', render: (_, r) => r.responsible?.name ?? r.owner?.name ?? '团队负责人' },
                   { title: '本期基数（元）', dataIndex: 'basisAmount', align: 'right', className: 'ui-money' },
                   { title: '可分配（元）', dataIndex: 'pool', align: 'right', className: 'ui-money ui-money-primary' },
                   { title: '状态', render: (_, r) => <Space wrap><Tag>{statusName[r.status]}</Tag>
@@ -337,6 +367,11 @@ export default function CasePerformancePage() {
               />
             ),
           },
+          ...(view && (adjustments.length || tab === 'adjustments') ? [{
+            key: 'adjustments', label: '绩效调整记录',
+            children: <AdjustmentRecords entries={adjustments} view={view}
+              onAction={(entry, action, title) => setAdjustment({ row: entry.row, entry, action, title })} />,
+          }] : []),
           ...(view?.finance.length
             ? [
                 {
@@ -350,18 +385,22 @@ export default function CasePerformancePage() {
                         dataSource={[...totals.values()]}
                         expandable={{
                           expandedRowRender: (t) =>
-                            t.cases.map((r) => (
+                            <>
+                            {t.cases.map((r) => (
                               <div key={r.id}>
                                 {r.snapshot.source.caseNo} · {teamName(r)} ·{' '}
                                 {r.lines.find((l) => l.employeeId === t.id)?.amount} 元 ·{' '}
                                 {statusName[r.status]}
                               </div>
-                            )),
+                            ))}
+                            {t.changes.map(entry => <div key={entry.id}>{entry.row.snapshot.source.caseNo} · 绩效调整 ·{' '}
+                              {entry.changes.find(line => line.employeeId === t.id)?.amount} 元 · {adjustmentStatus[entry.status]}</div>)}
+                            </>,
                         }}
                         columns={[
                           { title: '员工编号', dataIndex: 'no' },
                           { title: '姓名', dataIndex: 'name' },
-                          { title: '案件数', render: (_, t) => t.cases.length },
+                          { title: '案件数', render: (_, t) => new Set([...t.cases.map(row => row.caseId), ...t.changes.map(entry => entry.row.caseId)]).size },
                           {
                             title: '已确认可入薪及已发放合计（元）',
                             render: (_, t) => displayCents(t.amount),
@@ -397,6 +436,18 @@ export default function CasePerformancePage() {
                             : statusName[r.status] },
                         ]}
                       />
+                      {financeAdjustments.length > 0 && <>
+                        <h3>入薪调整记录</h3>
+                        <Table size="small" rowKey="id" dataSource={financeAdjustments}
+                          rowSelection={{ selectedRowKeys: adjustmentIds, onChange: keys => setAdjustmentIds(keys.map(String)),
+                            getCheckboxProps: entry => ({ disabled: entry.status !== 'APPROVED' ||
+                              entry.netAmount !== entry.row.currentNetReceived }) }}
+                          columns={[
+                            { title: '案件', render: (_, entry) => sourceCell(entry.row) },
+                            { title: '调整金额（元）', render: (_, entry) => adjustmentAmount(entry) },
+                            { title: '状态', render: (_, entry) => adjustmentStatus[entry.status] },
+                          ]} />
+                      </>}
                       <Space wrap>
                         <Link to="/payroll">工资表与审批</Link>
                         <Select
@@ -407,8 +458,8 @@ export default function CasePerformancePage() {
                           options={view.drafts.map((d) => ({ value: d.id, label: d.title }))}
                           onChange={setBatch}
                         />
-                        <Button disabled={!batch || !ids.length} onClick={() => setImporting(true)}>
-                          导入所选结算单
+                        <Button disabled={!batch || !ids.length && !adjustmentIds.length} onClick={() => setImporting(true)}>
+                          导入所选记录
                         </Button>
                       </Space>
                     </>
@@ -435,7 +486,16 @@ export default function CasePerformancePage() {
           saved={saved}
         />
       )}
-      {view && policy && <SettlementPolicy view={view} close={() => setPolicy(false)} saved={saved} />}
+      {view && policy && <SettlementPolicy view={view} routing={policy === 'routing'} close={() => setPolicy(undefined)} saved={saved} />}
+      {view && adjustment && <AdjustmentDialog {...adjustment} view={view} period={period}
+        close={() => setAdjustment(undefined)} saved={adjustmentPeriod => {
+          setAdjustment(undefined);
+          if (adjustmentPeriod) {
+            setPeriod(adjustmentPeriod);
+            setParams({ tab: 'adjustments' });
+          }
+          refresh();
+        }} />}
       {action && (
         <Modal
           open
@@ -455,7 +515,8 @@ export default function CasePerformancePage() {
                       ...v,
                       remainder: submitting && remainder > 0n ? displayCents(remainder) : undefined,
                       expiresAt: v.expiresAt ? new Date(v.expiresAt).toISOString() : undefined,
-                      action: action.kind === 'share' ? v.mode : action.kind,
+                      action: action.kind === 'share' ? (v.mode === 'unshare' ? 'unshare' : 'share') : action.kind,
+                      canEdit: v.mode === 'edit',
                       version: action.row.version,
                     }),
               )
@@ -479,6 +540,7 @@ export default function CasePerformancePage() {
                   <Select
                     options={[
                       { value: 'share', label: '限时只读共享' },
+                      ...(action.row.status === 'DRAFT' ? [{ value: 'edit', label: '限时协作编辑草稿' }] : []),
                       { value: 'unshare', label: '撤销共享' },
                     ]}
                   />
@@ -488,8 +550,8 @@ export default function CasePerformancePage() {
                 </Form.Item>
               </>
             )}
-            {action.kind === 'return' && (
-              <Form.Item label="退回原因" name="reason" rules={[{ required: true }]}>
+            {['return', 'review', 'review-return'].includes(action.kind) && (
+              <Form.Item label="办理意见" name="reason" rules={[{ required: true }]}>
                 <Input.TextArea />
               </Form.Item>
             )}
@@ -550,13 +612,13 @@ export default function CasePerformancePage() {
             run(() =>
               post(payUrl + '/payroll/' + batch, {
                 version: view?.drafts.find((d) => d.id === batch)?.version,
-                ids,
+                ids, adjustmentIds,
               }),
             )
           }
         >
-          {error && <Alert type="error" title={error} />}已选 {ids.length}{' '}
-          张结算单。将按“员工编号”填写“案件绩效”列。请先完成工资草稿的其他编辑，导入后该版本将用于审批。
+          {error && <Alert type="error" title={error} />}已选 {ids.length + adjustmentIds.length}{' '}
+          条绩效记录。将按“员工编号”填写“案件绩效”列。请先完成工资草稿的其他编辑，导入后该版本将用于审批。
         </Modal>
       )}
     </main>

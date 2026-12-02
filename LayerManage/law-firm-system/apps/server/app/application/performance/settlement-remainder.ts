@@ -14,12 +14,15 @@ export async function allocateRemainder(tx: Prisma.TransactionClient, row: Row, 
   }
   check(typeof request.leaderId === 'string' && request.remainder === remainder.toFixed(2),
     '请核对差额及接收负责人后再提交', 409);
+  if (row.responsibleEmployeeId) {
+    check(request.leaderId === row.responsibleEmployeeId, '差额须归入本单结算负责人', 409);
+  }
   const member = row.teamId
     ? await tx.professionalTeamMember.findFirst({
         where: {
           professionalTeamId: row.teamId,
           employeeId: request.leaderId,
-          memberRole: 'LEAD',
+          ...(row.responsibleEmployeeId ? {} : { memberRole: 'LEAD' }),
           startedAt: { lte: new Date() },
           endedAt: null,
           professionalTeam: { deletedAt: null, status: 'ENABLED' },

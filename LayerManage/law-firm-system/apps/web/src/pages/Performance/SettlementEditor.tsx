@@ -1,13 +1,15 @@
 import { useRef, useState } from 'react';
-import { Alert, Button, Form, Input, Select, Space, Table, Tag } from 'antd';
+import { Alert, Button, Checkbox, Form, Input, Select, Space, Table, Tag } from 'antd';
 import Modal from '@/components/DraggableModal';
 import { get, post } from '@/features/workspaces/api';
 import {
   applicablePolicy,
   amountInCents,
   displayCents,
+  newerRulesAvailable,
   payError,
   payUrl,
+  type Deduction,
   type PayView,
   type Settlement,
   type Source,
@@ -25,7 +27,8 @@ export function SettlementEditor({
   refresh,
   openExisting,
 }: Props & { refresh: () => void; openExisting: (period: string, caseNo: string) => void }) {
-  const [team, setTeam] = useState<string | null>(row ? row.teamId : (view.leads[0] ?? null));
+  const memberTeams = view.memberTeams ?? view.leads;
+  const [team, setTeam] = useState<string | null>(row ? row.teamId : (view.leads[0] ?? (view.canPersonal === false ? memberTeams[0] : undefined) ?? null));
   const [allocatedCost, setAllocatedCost] = useState(row?.allocatedCost ?? '0');
   const [monthlyAmount, setMonthlyAmount] = useState('');
   const scope = team ?? 'personal:' + view.person?.id;
@@ -37,6 +40,12 @@ export function SettlementEditor({
   const [options, setOptions] = useState<SourceOption[]>([]);
   const [query, setQuery] = useState('');
   const [basis, setBasis] = useState(row?.needsReceiptRecheck ? row.currentNetReceived ?? '' : row?.basisAmount ?? '');
+  const [recalculate, setRecalculate] = useState(false);
+  const [responsible, setResponsible] = useState(row
+    ? row.responsibleEmployeeId ?? row.ownerEmployeeId ?? (row.teamId && view.leads.includes(row.teamId) ? view.person?.id : undefined)
+    : view.person?.id);
+  const [planReason, setPlanReason] = useState(row?.snapshot.planReason ?? '');
+  const [deductions, setDeductions] = useState<Deduction[]>(row?.snapshot.deductions ?? []);
   const [inputs, setInputs] = useState<Record<string, string>>(row?.snapshot.inputs ?? {});
   const nextLine = useRef(0);
   const [lines, setLines] = useState(
@@ -50,13 +59,32 @@ export function SettlementEditor({
   );
   const [busy, setBusy] = useState(false),
     [error, setError] = useState('');
-  const p = applicablePolicy(view, team);
-  const memberRule = (employeeId: string) => p?.memberRules?.find((rule) => rule.employeeId === employeeId);
+  const current = applicablePolicy(view, team, row?.ownerEmployeeId ?? undefined);
+  const calculation = row?.snapshot.calculation;
+  const pinned = !!row && !recalculate;
+  const changedDefault = !!row && newerRulesAvailable(view, row);
+  const staleLegacy = !!row && !calculation && !!current &&
+    (row.snapshot.policyVersion !== current.version || row.policyId !== current.scopeId);
+  const p = pinned && calculation ? {
+    ...calculation, scopeId: row.policyId, version: row.snapshot.policyVersion,
+    teamInputFields: usedFields(calculation.fields, calculation.formula),
+    memberRules: calculation.memberRules.map(rule => ({
+      ...rule, inputFields: usedFields(calculation.fields, rule.formula),
+    })),
+  } : current;
+  const memberRule = (employeeId: string) => p?.memberRules?.find(rule => rule.employeeId === employeeId);
   const inputFields = new Set([
     ...(p?.teamInputFields ?? []),
-    ...lines.flatMap((line) => memberRule(line.employeeId)?.inputFields ?? []),
+    ...lines.flatMap(line => memberRule(line.employeeId)?.inputFields ?? []),
   ]);
-  const stale = !!row && (!!row.needsReceiptRecheck || !!p && (row.snapshot.policyVersion !== p.version || row.policyId !== p.scopeId));
+  const termCodes = pinned ? row.snapshot.firmTerms?.deductionCodes : view.policies.find(rule => rule.scopeId === 'personal')?.configuration?.deductionCodes;
+  const deductionCodes = [...new Set([...termCodes ?? [], ...p?.configuration?.deductionCodes ?? []])];
+  const responsibleOptions = view.members.filter(m => m.professionalTeamId === team && m.memberRole === 'LEAD')
+    .map(m => ({ value: m.employee.id, label: m.employee.name }));
+  if (responsible && !responsibleOptions.some(item => item.value === responsible)) {
+    responsibleOptions.unshift({ value: responsible, label: row?.responsible?.name ?? view.person?.name ?? '原负责人' });
+  }
+  const selectedBasis = row?.needsReceiptRecheck || recalculate ? row?.currentNetReceived ?? basis : basis;
   const members = employeeOptions(view, team);
   function changeScope(id: string | null) {
     setTeam(id);
@@ -69,6 +97,8 @@ export function SettlementEditor({
     setError('');
     setMonthlyAmount('');
     setAllocatedCost('0');
+    setDeductions([]);
+    setResponsible(view.person?.id);
   }
   async function run(fn: () => Promise<void>) {
     setError('');
@@ -90,8 +120,8 @@ export function SettlementEditor({
       title={row ? '编辑案件结算' : '新建案件结算'}
       onCancel={close}
       confirmLoading={busy}
-      okText={stale ? '按最新净到账重算并保存' : '保存草稿'}
-      okButtonProps={{ disabled: !p || !source || !!source.existing }}
+      okText={recalculate || row?.needsReceiptRecheck ? '重新计算并保存' : '保存草稿'}
+      okButtonProps={{ disabled: !p || !source || !!source.existing || staleLegacy && !recalculate }}
       onOk={() =>
         run(async () => {
           await post(payUrl + '/save', {
@@ -103,7 +133,11 @@ export function SettlementEditor({
             allocatedCost,
             caseId: source?.id,
             period,
-            basisAmount: basis,
+            basisAmount: selectedBasis,
+            responsibleEmployeeId: responsible,
+            planReason,
+            deductions,
+            recalculate,
             policyVersion: p?.version,
             inputs,
             lines: lines.map(({employeeId, rate, adjustment, reason}) => ({employeeId, rate, adjustment, reason})),
@@ -114,11 +148,11 @@ export function SettlementEditor({
     >
       {error && <Alert type="error" title={error} />}
       <Form layout="vertical">
-        {stale && (
-          <Alert type="info" title={row.needsReceiptRecheck
-            ? '净到账已变化或结算口径已更新，请核对并重新分配。'
-            : '结算规则已更新，请核对并重新分配。'} />
-        )}
+        {row?.needsReceiptRecheck && <Alert type="info" title="净到账已变化，保存时将按当前净到账重新计算。" />}
+        {row && current && <Checkbox checked={recalculate} onChange={event => setRecalculate(event.target.checked)}>
+          改用最新默认规则重新计算{changedDefault ? '（有新版本）' : ''}
+        </Checkbox>}
+        {recalculate && <Alert type="info" title="请核对成员输入和扣款项目后保存新版本。" />}
         <Space wrap>
           <Form.Item label="结算月份">{period}</Form.Item>
           <Form.Item label="办案方式">
@@ -126,10 +160,10 @@ export function SettlementEditor({
               value={team ? 'team' : 'personal'}
               disabled={!!row || busy}
               options={[
-                { value: 'team', label: '团队办案', disabled: !view.leads.length },
-                { value: 'personal', label: '个人办案' },
+                { value: 'team', label: '团队办案', disabled: !memberTeams.length },
+                { value: 'personal', label: '个人办案', disabled: view.canPersonal === false },
               ]}
-              onChange={(v) => changeScope(v === 'team' ? view.leads[0] : null)}
+              onChange={(v) => changeScope(v === 'team' ? memberTeams[0] : null)}
             />
           </Form.Item>
           {team && (
@@ -139,14 +173,17 @@ export function SettlementEditor({
                 value={team}
                 disabled={!!row || busy}
                 options={view.teams
-                  .filter((t) => view.leads.includes(t.id))
+                  .filter(t => memberTeams.includes(t.id))
                   .map((t) => ({ value: t.id, label: t.name }))}
                 onChange={changeScope}
               />
             </Form.Item>
           )}
         </Space>
-        {!p && <Alert type="info" title="请先由超级管理员配置当前办案方式的结算规则和财务授权。" />}
+        {!p && <Alert type="info" title="请在「规则与授权」保存适用范围的默认规则。" />}
+        {team && <Form.Item label="本单结算负责人">
+          <Select value={responsible} options={responsibleOptions} onChange={setResponsible} disabled={!view.leads.includes(team)} />
+        </Form.Item>}
         {!row && (
           <Form.Item label="查找关联案件">
             <Space.Compact block>
@@ -166,7 +203,7 @@ export function SettlementEditor({
                         (team ? '&teamId=' + encodeURIComponent(team) : ''),
                     );
                     setOptions(found);
-                    if (!found.length) setError('未找到符合当前办案方式、由本人主办或承办的可读案件');
+                    if (!found.length) setError('未找到符合本人或所负责团队范围的可读案件');
                   })
                 }
               >
@@ -213,11 +250,13 @@ export function SettlementEditor({
         {p && (
           <>
             <p>
-              <Tag>规则 v{p.version}</Tag>可分配金额 = {p.formula}
+              <Tag>规则 v{p.version}</Tag>{p.configuration && !p.configuration.advanced
+                ? '可分配比例 ' + (p.configuration.distributionRate ?? '100') + '%'
+                : '可分配金额 = ' + p.formula}
             </p>
             <Space wrap>
-              <Form.Item label="本期基数（元，最高为累计净到账）">
-                <Input aria-label="本期基数" value={basis} onChange={(e) => setBasis(e.target.value)} />
+              <Form.Item label="本期基数（元，取自累计净到账）">
+                <Input aria-label="本期基数" value={selectedBasis} readOnly />
               </Form.Item>
               {p.fields
                 .filter((field) => inputFields.has(field))
@@ -232,6 +271,23 @@ export function SettlementEditor({
             </Space>
           </>
         )}
+        {p && deductionCodes.length > 0 && <fieldset>
+          <legend>扣款项目</legend>
+          {deductions.map((deduction, index) => <Space key={index} wrap>
+            <Select aria-label="扣款项目" value={deduction.code || undefined}
+              options={deductionCodes.filter(code => code === deduction.code || !deductions.some(d => d.code === code))
+                .map(code => ({ value: code, label: code }))}
+              style={{ minWidth: 140 }}
+              onChange={code => setDeductions(deductions.map((item, i) => i === index ? { ...item, code } : item))} />
+            <Input aria-label="扣款金额" placeholder="金额" value={deduction.amount}
+              onChange={event => setDeductions(deductions.map((item, i) => i === index ? { ...item, amount: event.target.value } : item))} />
+            <Input aria-label="扣款原因" placeholder="原因" value={deduction.reason}
+              onChange={event => setDeductions(deductions.map((item, i) => i === index ? { ...item, reason: event.target.value } : item))} />
+            <Button type="link" danger onClick={() => setDeductions(deductions.filter((_, i) => i !== index))}>移除</Button>
+          </Space>)}
+          <Button disabled={deductions.length >= deductionCodes.length}
+            onClick={() => setDeductions([...deductions, { code: '', amount: '', reason: '' }])}>添加扣款</Button>
+        </fieldset>}
         {p && (
           <details>
             <summary>月度成本分摊</summary>
@@ -239,7 +295,7 @@ export function SettlementEditor({
               本月成本 {budget?.amount ?? '0'} 元，其他结算已分摊 {displayCents(usedCost)} 元。
             </p>
             <Space wrap>
-              <Form.Item label="本月成本总额（元）">
+              {(!team && (!row || row.ownerEmployeeId === view.person?.id) || team && view.leads.includes(team)) && <Form.Item label="本月成本总额（元）">
                 <Space.Compact>
                   <Input
                     value={monthlyAmount}
@@ -265,13 +321,16 @@ export function SettlementEditor({
                     保存月度成本
                   </Button>
                 </Space.Compact>
-              </Form.Item>
+              </Form.Item>}
               <Form.Item label="从本案扣除的成本（元）">
                 <Input value={allocatedCost} onChange={(e) => setAllocatedCost(e.target.value)} />
               </Form.Item>
             </Space>
           </details>
         )}
+        <Form.Item label="方案调整说明">
+          <Input.TextArea value={planReason} onChange={event => setPlanReason(event.target.value)} maxLength={300} />
+        </Form.Item>
         <Table
           rowKey="key"
           size="small"
@@ -291,7 +350,8 @@ export function SettlementEditor({
                   options={members.filter(
                     (m) => !lines.some((other, n) => n !== i && other.employeeId === m.value),
                   )}
-                  onChange={(v) => update(i, 'employeeId', v)}
+                  onChange={employeeId => setLines(lines.map((item, index) => index === i
+                    ? { ...item, employeeId, rate: memberRule(employeeId)?.rate ?? '0' } : item))}
                 />
               ),
             },
@@ -299,11 +359,12 @@ export function SettlementEditor({
               title: '提成比例（%）',
               render: (_, l, i) => {
                 const rule = memberRule(l.employeeId);
-                return rule ? (
+                return rule && !p?.configuration ? (
                   <span>{rule.rate}% · 个人规则</span>
                 ) : (
                   <Input
                     aria-label="rate"
+                    title={rule && '默认比例 ' + rule.rate + '%，调整须填写原因'}
                     value={l.rate}
                     onChange={(e) => update(i, 'rate', e.target.value)}
                   />
@@ -336,195 +397,14 @@ export function SettlementEditor({
   );
 }
 
-function employeeOptions(view: PayView, team: string | null) {
+export function employeeOptions(view: PayView, team: string | null) {
   const people = team
     ? view.members.filter((m) => m.professionalTeamId === team).map((m) => m.employee)
     : view.directory;
   return people.map((p) => ({ value: p.id, label: p.name + ' · ' + p.employeeNo }));
 }
 
-export function SettlementPolicy({ view, close, saved }: Omit<Props, 'period' | 'row'>) {
-  const [team, setTeam] = useState(view.teams[0]?.id);
-  const [personal, setPersonal] = useState(!team);
-  const [employeeId, setEmployeeId] = useState<string>();
-  return (
-    <Modal
-      open
-      width={600}
-      styles={{ body: { maxHeight: '75vh', overflowY: 'auto' } }}
-      footer={null}
-      title="案件结算规则与授权"
-      onCancel={close}
-    >
-      <Form layout="vertical">
-        <Form.Item label="办案方式">
-          <Select
-            value={personal ? 'personal' : 'team'}
-            options={[
-              { value: 'team', label: '团队办案' },
-              { value: 'personal', label: '个人办案' },
-            ]}
-            onChange={(v) => setPersonal(v === 'personal')}
-          />
-        </Form.Item>
-        {personal ? (
-          <Form.Item label="规则适用人员">
-            <Select
-              showSearch
-              optionFilterProp="label"
-              value={employeeId ?? 'personal'}
-              onChange={(v) => setEmployeeId(v === 'personal' ? undefined : v)}
-              options={[{ value: 'personal', label: '个人办案默认规则' }, ...employeeOptions(view, null)]}
-            />
-          </Form.Item>
-        ) : (
-          <Form.Item label="专业团队">
-            <Select
-              value={team}
-              onChange={setTeam}
-              options={view.teams.map((t) => ({ label: t.name, value: t.id }))}
-            />
-          </Form.Item>
-        )}
-      </Form>
-      {team || personal ? (
-        <PolicyForm
-          key={personal ? (employeeId ?? 'personal') : team}
-          employeeId={personal ? employeeId : undefined}
-          team={personal ? null : team}
-          view={view}
-          saved={saved}
-        />
-      ) : (
-        <Alert type="info" title="请先在组织与人员中建立专业团队" />
-      )}
-    </Modal>
-  );
-}
-function PolicyForm({
-  view,
-  team,
-  employeeId,
-  saved,
-}: {
-  view: PayView;
-  team: string | null;
-  employeeId?: string;
-  saved: () => void;
-}) {
-  const p = view.policies.find(
-      (p) => p.scopeId === (team ?? (employeeId ? 'personal:' + employeeId : 'personal')),
-    ),
-    accounts = view.accounts.map((u) => ({
-      value: u.id,
-      label: (u.employee?.name ?? u.username) + '（' + u.username + '）',
-    }));
-  const [busy, setBusy] = useState(false),
-    [error, setError] = useState('');
-  return (
-    <Form
-      layout="vertical"
-      initialValues={{
-        basis: 'received',
-        formula: p?.formula ?? '基数',
-        fields: p?.fields.join('，') ?? '',
-        financeIds: p?.financeIds ?? [],
-        directorId: p?.directorId,
-        memberRules: p?.memberRules ?? [],
-      }}
-      onFinish={async (values) => {
-        setBusy(true);
-        setError('');
-        try {
-          await post(payUrl + '/policy', {
-            ...values,
-            teamId: team,
-            mode: team ? 'team' : 'personal',
-            employeeId,
-            version: p?.version ?? 0,
-            fields: (values.fields ?? '')
-              .split(/[，,]/)
-              .map((s: string) => s.trim())
-              .filter(Boolean),
-          });
-          saved();
-        } catch (e) {
-          setError(payError(e));
-        } finally {
-          setBusy(false);
-        }
-      }}
-    >
-      {error && <Alert type="error" title={error} />}
-      <Form.Item name="basis" label="结算基数来源">
-        <Select disabled options={[{ value: 'received', label: '累计净到账' }]} />
-      </Form.Item>
-      <Form.Item name="fields" label="自定义数值字段（逗号分隔）">
-        <Input placeholder="成本，提成比例" />
-      </Form.Item>
-      <Form.Item
-        name="formula"
-        label="可分配金额公式"
-        extra="支持字段名、基数、括号和 + − × ÷（输入 + - * /）。"
-      >
-        <Input placeholder="(基数 - 成本) * 提成比例 / 100" />
-      </Form.Item>
-      <fieldset>
-        <legend>成员自定义绩效规则</legend>
-        <p>可为指定成员设置案件提成，其余成员按结算明细填写的比例分配。</p>
-        <Form.List name="memberRules">
-          {(rules, { add, remove }) => (
-            <>
-              {rules.map(({ key, name }) => (
-                <div key={key}>
-                  <Form.Item
-                    label="分配成员"
-                    name={[name, 'employeeId']}
-                    rules={[{ required: true, message: '请选择成员' }]}
-                  >
-                    <Select
-                      showSearch
-                      optionFilterProp="label"
-                      placeholder="按姓名或员工编号查找"
-                      options={employeeOptions(view, team)}
-                    />
-                  </Form.Item>
-                  <Form.Item
-                    label="个人提成比例（%）"
-                    name={[name, 'rate']}
-                    rules={[{ required: true, message: '请输入提成比例' }]}
-                  >
-                    <Input inputMode="decimal" />
-                  </Form.Item>
-                  <Form.Item
-                    label="个人案件提成公式"
-                    name={[name, 'formula']}
-                    rules={[{ required: true, message: '请输入公式' }]}
-                    extra="可引用基数、可分配金额、个人提成比例和团队自定义数值字段。比例按百分数填写。"
-                  >
-                    <Input maxLength={250} />
-                  </Form.Item>
-                  <Button type="link" danger onClick={() => remove(name)}>
-                    移除个人规则
-                  </Button>
-                </div>
-              ))}
-              <Button onClick={() => add({ rate: '0', formula: '可分配金额 * 个人提成比例 / 100' })}>
-                添加成员规则
-              </Button>
-            </>
-          )}
-        </Form.List>
-      </fieldset>
-      <Form.Item name="financeIds" label="可汇总、确认和入薪的财务账号">
-        <Select mode="multiple" showSearch optionFilterProp="label" options={accounts} />
-      </Form.Item>
-      <Form.Item name="directorId" label="工资审批主任" rules={[{ required: true }]}>
-        <Select showSearch optionFilterProp="label" options={accounts} />
-      </Form.Item>
-      <Button type="primary" htmlType="submit" loading={busy}>
-        保存结算规则
-      </Button>
-    </Form>
-  );
+function usedFields(fields: string[], formula: string) {
+  const references = new Set(formula.match(/[\p{L}_][\p{L}\p{N}_]*/gu) ?? []);
+  return fields.filter(field => references.has(field));
 }
