@@ -13,6 +13,8 @@ import { createOnce } from './domain-mutation';
 import { notifyDeliveryChange } from '../collaboration/delivery-change';
 import { prepareAttachments, persistAttachments, cleanAttachments } from '../case/case-intake';
 import { PermissionCode } from '../../domain/authorization/authorization-types';
+import { caseFinancePage } from './case-finance-progress';
+import { lockCaseReceiptLedger } from './case-net-receipts';
 
 export async function createFinanceHandoff(tx: Prisma.TransactionClient, caseId: string, registrationId: string, submittedBy: string) {
   const row = await tx.case.findUniqueOrThrow({ where: { id: caseId }, include: { customer: true, lawyer: true, contract: true } });
@@ -28,7 +30,11 @@ export async function createFinanceHandoff(tx: Prisma.TransactionClient, caseId:
     createdBy: submittedBy, amount, snapshot };
   const previous = await tx.caseFinanceTask.findUnique({ where: { caseId }, include: { registration: true } });
   const reissued = previous?.registration.status === 'REVOKED';
-  const task = await tx.caseFinanceTask.upsert({ where: { caseId }, update: reissued ? data : {}, create: { caseId, ...data } });
+  const task = await tx.caseFinanceTask.upsert({
+    where: { caseId },
+    update: reissued ? { ...data, collectionNotRequiredReason: null, invoiceNotRequiredReason: null, invoiceNotRequiredThrough: null } : {},
+    create: { caseId, ...data },
+  });
   if (reissued) await tx.operationLog.create({ data: { userId: submittedBy, action: 'CASE_FINANCE_REISSUED', targetType: 'CASE_FINANCE', targetId: task.id,
     oldValues: JSON.stringify(previous), newValues: JSON.stringify(data) } });
   // Deliver only to currently authorized finance readers; no case narrative in notifications.
@@ -55,23 +61,63 @@ export class CaseFinanceService {
     check(row, '财务待办不存在或无权访问', 404);
     return row;
   }
-  async list(query: { page?: unknown; keyword?: unknown }) {
+  async list(query: { page?: unknown; keyword?: unknown; view?: unknown }) {
     const fresh = await new AuthorizationContextLoader(this.db).load(this.actor.userId);
     const page = Number(query.page ?? 1), keyword = String(query.keyword || '').trim().slice(0, 100);
-    check(Number.isSafeInteger(page) && page > 0, '页码无效');
+    const view = query.view ?? 'pending';
+    check(Number.isSafeInteger(page) && page > 0 && page <= 100000, '页码无效');
+    check(view === 'pending' || view === 'completed', '财务待办视图无效');
     const where: Prisma.CaseFinanceTaskWhereInput = { AND: [await caseFinanceScope(this.db, fresh, 'payment.read'),
       ...(keyword ? [{ OR: [{ case: { OR: caseNumberSearch(keyword) } }, { customerName: { contains: keyword } }, { case: { contract: { contractNo: { contains: keyword } } } }] }] : [])] };
-    const [total, rows] = await Promise.all([this.db.caseFinanceTask.count({ where }), this.db.caseFinanceTask.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20, skip: (page - 1) * 20,
-      select: { id: true, caseId: true, caseNo: true, customerName: true, amount: true, createdAt: true, case: { select: { caseNo: true, contract: { select: { contractNo: true } } } } } })]);
-    return { total, items: rows.map(r => ({ id: r.id, caseId: r.caseId, caseNo: r.case.caseNo, customerName: r.customerName, amount: r.amount.toFixed(2), contractNo: r.case.contract?.contractNo ?? null, createdAt: r.createdAt })) };
+    const scoped = await this.db.caseFinanceTask.findMany({ where, select: { id: true } });
+    return caseFinancePage(this.db, scoped.map(row => row.id), view, (page - 1) * 20);
   }
   async detail(id: string) {
     const row = await this.access(id, 'payment.read');
-    const receipts = await this.db.payment.findMany({ where: { deletedAt: null, financeTaskId: id }, orderBy: { createdAt: 'desc' },
-      select: { id: true, paymentNo: true, amount: true, payerName: true, method: true, account: true, paidAt: true, status: true, version: true, invoiceNo: true, invoiceStatus: true, invoiceFiles: true } });
+    const [{ items }, receipts] = await Promise.all([
+      caseFinancePage(this.db, [id], 'all'),
+      this.db.payment.findMany({ where: { deletedAt: null, financeTaskId: id }, orderBy: { createdAt: 'desc' },
+        select: { id: true, paymentNo: true, amount: true, payerName: true, method: true, account: true, paidAt: true, status: true, version: true, invoiceNo: true, invoiceStatus: true, invoiceFiles: true } }),
+    ]);
+    check(items[0], '财务待办不存在或无权访问', 404);
     return { id, caseId: row.caseId, caseNo: row.case.caseNo, amount: row.amount.toFixed(2), snapshot: row.snapshot, contractId: row.case.contractId,
-      contractNo: row.case.contract?.contractNo ?? null, contractStatus: row.case.contract?.status ?? null,
-      receipts: receipts.map(r => ({ ...r, amount: r.amount.toFixed(2), invoiceFiles: (r.invoiceFiles as { filePath: string; fileName: string }[]).map(f => ({ id: f.filePath, name: f.fileName })) })) };
+      contractNo: row.case.contract?.contractNo ?? null, contractStatus: row.case.contract?.status ?? null, progress: items[0].progress,
+      receipts: receipts.map(r => ({ ...r, amount: r.amount.toFixed(2),
+        invoiceFiles: invoiceFiles(r.invoiceFiles).map(f => ({ id: f.filePath, name: f.fileName })) })) };
+  }
+  async changeRequirement(id: string, input: { item?: unknown; required?: unknown; reason?: unknown }) {
+    assertExactKeys(input, ['item', 'required', 'reason']);
+    const { item, required } = input;
+    check((item === 'collection' || item === 'invoice') && typeof required === 'boolean', '财务事项无效');
+    const reason = normalizeRequiredText(input.reason, 1, 300);
+    const permission = item === 'collection' ? 'payment.confirm' : 'invoice.complete';
+    const probe = await this.access(id, permission);
+    return this.db.$transaction(async tx => {
+      await lockCaseReceiptLedger(tx, [probe.caseId]);
+      const row = await this.access(id, permission, tx);
+      const { items } = await caseFinancePage(tx, [id], 'all');
+      const progress = items[0]?.progress;
+      check(progress, '财务待办不存在或无权访问', 404);
+      const previousReason = item === 'collection' ? row.collectionNotRequiredReason : row.invoiceNotRequiredReason;
+      if (required) {
+        check(previousReason, '此事项已经处于正常办理状态', 409);
+      } else if (item === 'collection') {
+        check(progress.needsCollection && !progress.pendingReceipt && new Prisma.Decimal(progress.collectionTarget).isZero() &&
+          new Prisma.Decimal(progress.confirmed).isZero(), '仅应收为零且无待确认收款的案件可以确认无需收款', 409);
+      } else {
+        check(progress.needsInvoice && !progress.pendingInvoice, '请先处理进行中的开票申请，或刷新核对开票状态', 409);
+      }
+      await tx.caseFinanceTask.update({ where: { id }, data: item === 'collection'
+        ? { collectionNotRequiredReason: required ? null : reason }
+        : { invoiceNotRequiredReason: required ? null : reason, invoiceNotRequiredThrough: required ? null : progress.invoiceTarget } });
+      await tx.operationLog.create({ data: {
+        userId: this.actor.userId, action: 'CASE_FINANCE_REQUIREMENT', targetType: 'CASE_FINANCE', targetId: id,
+        oldValues: JSON.stringify({ reason: previousReason, invoiceThrough: row.invoiceNotRequiredThrough }),
+        newValues: JSON.stringify({ item, required, reason, registrationId: row.registrationId,
+          collectionTarget: progress.collectionTarget, invoiceTarget: progress.invoiceTarget }),
+      } });
+      return { saved: true };
+    });
   }
   async createPayment(id: string, input: { amount: string; payerName: string; method?: string; account?: string; paidAt: string; remark?: string; idempotencyKey: string }) {
     assertExactKeys(input, ['amount', 'payerName', 'method', 'account', 'paidAt', 'remark', 'idempotencyKey']);
@@ -130,9 +176,16 @@ export class CaseFinanceService {
         await tx.$queryRaw`SELECT id FROM case_finance_task WHERE id=${probe.financeTaskId} FOR UPDATE`;
         await this.access(probe.financeTaskId!, 'invoice.complete', tx);
         const row = await tx.payment.findUniqueOrThrow({ where: { id: paymentId } });
-        check(!row.deletedAt && row.status === 'CONFIRMED' && row.version === input.version && row.invoiceStatus === 'NOT_ISSUED', '仅可为已确认到账且尚未开票的收款登记发票，请刷新', 409);
-        await tx.payment.update({ where: { id: paymentId }, data: { invoiceNo, invoiceStatus: 'ISSUED', invoiceFiles: files.map(f => ({ fileName: f.fileName, filePath: f.filePath, size: f.buffer.length })), version: { increment: 1 }, updatedBy: this.actor.userId } });
-        await this.log(tx, paymentId, 'PAYMENT_INVOICE_RECORDED', { financeTaskId: probe.financeTaskId, fileCount: files.length });
+        const supplement = row.invoiceStatus === 'ISSUED' && (!invoiceFiles(row.invoiceFiles).length || !row.invoiceNo?.trim());
+        check(!row.deletedAt && row.version === input.version &&
+          (row.status === 'CONFIRMED' && row.invoiceStatus === 'NOT_ISSUED' ||
+           supplement && ['CONFIRMED', 'REFUNDED'].includes(row.status)), '收款状态或发票资料已变化，请刷新', 409);
+        check(!supplement || !row.invoiceNo?.trim() || row.invoiceNo.trim() === invoiceNo, '补传附件时请使用原发票号码', 409);
+        const newFiles = files.map(f => ({ fileName: f.fileName, filePath: f.filePath, size: f.buffer.length }));
+        await tx.payment.update({ where: { id: paymentId }, data: { invoiceNo, invoiceStatus: 'ISSUED',
+          invoiceFiles: [...invoiceFiles(row.invoiceFiles), ...newFiles], version: { increment: 1 }, updatedBy: this.actor.userId } });
+        await this.log(tx, paymentId, supplement ? 'PAYMENT_INVOICE_FILES_SUPPLEMENTED' : 'PAYMENT_INVOICE_RECORDED',
+          { financeTaskId: probe.financeTaskId, fileCount: files.length });
         return { saved: true };
       });
     } catch (e) { cleanAttachments(files); throw e; }
@@ -141,7 +194,7 @@ export class CaseFinanceService {
     const row = await this.db.payment.findUnique({ where: { id: paymentId } });
     check(row?.financeTaskId && !row.deletedAt, '文件不存在', 404);
     await this.access(row.financeTaskId, 'payment.read');
-    const file = (row.invoiceFiles as { filePath: string; fileName: string }[]).find(f => f.filePath === fileId);
+    const file = invoiceFiles(row.invoiceFiles).find(f => f.filePath === fileId);
     check(file && path.basename(file.filePath) === file.filePath, '文件不存在', 404);
     return { name: file.fileName, buffer: await fs.readFile(path.join(process.cwd(), 'var/storage/case-files', file.filePath)) };
   }
@@ -149,4 +202,10 @@ export class CaseFinanceService {
     await tx.operationLog.create({ data: { userId: this.actor.userId, action, targetType: 'PAYMENT', targetId: id, newValues: JSON.stringify(values) } });
     await notifyDeliveryChange(tx, this.actor.userId, id);
   }
+}
+
+function invoiceFiles(value: Prisma.JsonValue) {
+  return Array.isArray(value) ? value.filter((file): file is { filePath: string; fileName: string; size?: number } =>
+    !!file && typeof file === 'object' && !Array.isArray(file) && typeof file.filePath === 'string' && !!file.filePath &&
+    typeof file.fileName === 'string' && !!file.fileName) : [];
 }

@@ -3179,6 +3179,9 @@ model CaseFinanceTask {
   professionalTeamId String?
   createdBy String
   amount Decimal @db.Decimal(18,2)
+  collectionNotRequiredReason String?
+  invoiceNotRequiredReason String?
+  invoiceNotRequiredThrough Decimal? @db.Decimal(18,2)
   snapshot Json
   createdAt DateTime @default(now())
   case Case @relation(fields: [caseId], references: [id], onDelete: Restrict)

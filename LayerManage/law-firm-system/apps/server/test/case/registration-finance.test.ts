@@ -13,6 +13,9 @@ import { WorkflowService } from '../../app/application/workflow/workflow-service
 
 import { CaseFinanceService, createFinanceHandoff } from '../../app/application/finance/case-finance-service';
 import { ReceivableService } from '../../app/application/contract/receivable-service';
+import { caseFinancePage } from '../../app/application/finance/case-finance-progress';
+import { InvoiceService } from '../../app/application/finance/invoice-service';
+import { createInvoiceReviewerFixture, issuedInvoiceFixture } from '../helpers/invoice-reviewer';
 
 for (const grantMode of ['direct', 'worksheet'] as const) test(`no-contract registration hands off only finance fields with ${grantMode} authorization, preserving scope and receipt/invoice actions`, async () => {
   const db = createTestPrisma();
@@ -120,6 +123,9 @@ for (const grantMode of ['direct', 'worksheet'] as const) test(`no-contract regi
     const input = { amount: '600', payerName: '合成付款人', paidAt: '2026-11-29', idempotencyKey: key() };
     await assert.rejects(denied.createPayment(task.id, input));
     const receipt = await financial.createPayment(task.id, input);
+    assert.equal((await financial.detail(task.id)).progress.pendingReceipt, true);
+    await assert.rejects(financial.changeRequirement(task.id, { item: 'collection', required: false, reason: '测试部分收款' }), /仅应收为零/);
+    await assert.rejects(denied.changeRequirement(task.id, { item: 'invoice', required: false, reason: '范围外' }));
     assert.equal((await db.payment.findUniqueOrThrow({ where: { id: receipt.id } })).caseId, row.id);
     assert.equal((await financial.createPayment(task.id, input)).id, receipt.id);
     assert.equal((await db.payment.findUniqueOrThrow({ where: { id: receipt.id } })).status, 'PENDING');
@@ -138,6 +144,9 @@ for (const grantMode of ['direct', 'worksheet'] as const) test(`no-contract regi
     await assert.rejects(denied.invoice(receipt.id, data));
     await financial.invoice(receipt.id, data);
     const issued = await financial.detail(task.id), invoice = issued.receipts.find(r => r.id === receipt.id)!;
+    assert.equal(issued.progress.needsCollection, true);
+    assert.equal(issued.progress.needsInvoice, false);
+    assert.equal(issued.progress.completed, false);
     filePaths.push(...invoice.invoiceFiles.map(f => f.id));
     assert.equal(invoice.invoiceStatus, 'ISSUED');
     assert.equal((await financial.file(receipt.id, invoice.invoiceFiles[0].id)).buffer.toString(), '合成测试发票');
@@ -160,12 +169,128 @@ for (const grantMode of ['direct', 'worksheet'] as const) test(`no-contract regi
       await db.worksheetRolePolicy.update({ where: { tableId: paymentTable.id }, data: { rules: policy.rules! } });
       assert.equal((await financial.list({})).total, 1);
     }
+    const outstanding = issued.receipts.find(r => r.status === 'PENDING')!;
+    await financial.changePayment(outstanding.id, 'confirm');
+    const finalReceipt = await financial.createPayment(task.id, { ...input, amount: '100', idempotencyKey: key() });
+    await financial.changePayment(finalReceipt.id, 'confirm');
+    const ready = (await financial.detail(task.id)).progress;
+    assert.equal(ready.needsCollection, false);
+    assert.equal(ready.needsInvoice, true);
+    await financial.changeRequirement(task.id, { item: 'invoice', required: false, reason: '测试确认剩余部分无需开票' });
+    assert.equal((await financial.list({})).total, 0);
+    assert.equal((await financial.list({ view: 'completed', keyword: row.caseNo })).total, 1);
+    assert.equal((await financial.list({ view: 'completed', page: 2 })).total, 1);
+    assert.equal((await denied.list({ view: 'completed' })).total, 0);
+    assert.equal((await financial.detail(task.id)).receipts.length, 3);
+    await financial.changeRequirement(task.id, { item: 'invoice', required: true, reason: '测试客户需要发票' });
+    assert.equal((await financial.list({})).total, 1);
+    for (const id of [outstanding.id, finalReceipt.id]) {
+      const saved = await db.payment.findUniqueOrThrow({ where: { id } });
+      await financial.invoice(id, { ...data, version: saved.version, invoiceNo: key() });
+    }
+    filePaths.push(...(await financial.detail(task.id)).receipts.filter(r => r.id !== receipt.id).flatMap(r => r.invoiceFiles.map(f => f.id)));
+    assert.equal((await financial.list({})).total, 0);
+    await db.payment.update({ where: { id: receipt.id }, data: { invoiceFiles: [] } });
+    const historical = await financial.detail(task.id);
+    assert.equal(historical.progress.missingInvoiceFiles, true);
+    assert.equal(historical.progress.needsInvoice, false);
+    assert.equal((await financial.list({})).total, 1);
+    const version = historical.receipts.find(r => r.id === receipt.id)!.version;
+    await assert.rejects(financial.invoice(receipt.id, { ...data, version, invoiceNo: 'OTHER' }), /原发票号码/);
+    await financial.invoice(receipt.id, { ...data, version });
+    filePaths.push(...(await financial.detail(task.id)).receipts.find(r => r.id === receipt.id)!.invoiceFiles.map(f => f.id));
+    assert.equal((await financial.list({})).total, 0);
+    assert.equal(await db.operationLog.count({ where: { targetId: task.id, action: 'CASE_FINANCE_REQUIREMENT' } }), 2);
     await db.userRole.updateMany({ where: { userId: finance.userId }, data: { revokedAt: new Date(), revokedByUserId: admin.userId, revokeReason: '隔离测试撤销财务人员读取权限' } });
     await assert.rejects(financial.detail(task.id));
     await assert.rejects(financial.file(receipt.id, invoice.invoiceFiles[0].id));
     assert.equal(await db.contract.count(), 0);
   } finally {
     for (const file of filePaths) await fs.rm(path.join(process.cwd(), 'var/storage/case-files', file), { force: true });
+    await clearTestApplicationData(db); await db.$disconnect();
+  }
+});
+
+test('contract progress accounts for legacy invoices, executed refunds and an explicit zero-fee decision', async () => {
+  const db = createTestPrisma();
+  try {
+    await clearTestApplicationData(db);
+    const actor = await db.user.create({ data: { username: 'case-finance-progress', password: 'unused' } });
+    const role = await db.role.create({ data: { name: '财务测试管理员', code: 'SYSTEM_SUPER_ADMIN', type: 'SYSTEM',
+      permissions: { create: PERMISSION_CATALOG.filter(p =>
+        ['payment.read', 'payment.create', 'payment.confirm', 'invoice.create', 'invoice.complete'].includes(p.code))
+        .map(p => ({ permissionId: p.id })) } } });
+    await db.userRole.create({ data: { userId: actor.id, roleId: role.id, validFrom: new Date(0) } });
+    const financeActor = await new AuthorizationContextLoader(db).load(actor.id);
+    const finance = new CaseFinanceService(db, financeActor);
+    const customer = await db.customer.create({ data: { customerNo: key(), name: '合成客户', phone: '0', phoneHash: key(), createdBy: actor.id } });
+    const contract = await db.contract.create({ data: { contractNo: key(), contractType: 'FORMAL',
+      title: '合成合同', customerId: customer.id, amount: 45000, createdBy: actor.id } });
+    async function task(amount: number, contractId?: string) {
+      const row = await db.case.create({ data: { caseNo: key(), title: '合成案件', caseType: '民事',
+        status: 'ACCEPTED', customerId: customer.id, contractId } });
+      const registration = await db.caseRegistration.create({ data: { caseId: row.id, tableId: key(),
+        caseVersion: 1, recordVersion: 1, submittedBy: actor.id, reviewerId: actor.id, status: 'APPROVED' } });
+      return db.caseFinanceTask.create({ data: { caseId: row.id, registrationId: registration.id, caseNo: row.caseNo,
+        customerId: customer.id, customerName: customer.name, createdBy: actor.id, amount, snapshot: {} } });
+    }
+    const contracted = await task(45000, contract.id);
+    const payment = await db.payment.create({ data: { paymentNo: key(), contractId: contract.id, customerId: customer.id,
+      caseId: contracted.caseId, createdBy: actor.id, status: 'CONFIRMED', amount: 45000 } });
+    const invoice = await db.invoiceRequest.create({ data: { requestNo: key(), contractId: contract.id,
+      customerId: customer.id, createdBy: actor.id, status: 'COMPLETED', amount: 45000, invoiceNo: key() } });
+    await db.refundRequest.create({ data: { requestNo: key(), type: 'REFUND', contractId: contract.id,
+      paymentId: payment.id, customerId: customer.id, amount: 20000, actualAmount: 20000,
+      reason: '合成退款', status: 'EXECUTED', createdBy: actor.id } });
+    const [pending] = (await caseFinancePage(db, [contracted.id], 'pending')).items;
+    assert.equal(pending.progress.confirmed, '45000.00');
+    assert.equal(pending.progress.invoiceTarget, '25000.00');
+    assert.equal(pending.progress.issued, '45000.00');
+    assert.equal(pending.progress.needsCollection, false);
+    assert.equal(pending.progress.missingInvoiceFiles, true);
+    await db.invoiceFile.create({ data: { invoiceRequestId: invoice.id, fileName: '合成发票.pdf', sha256: key(),
+      bytes: Buffer.from('synthetic') } });
+    assert.equal((await caseFinancePage(db, [contracted.id], 'completed')).total, 1);
+    await db.payment.update({ where: { id: payment.id }, data: { status: 'VOIDED' } });
+    assert.equal((await caseFinancePage(db, [contracted.id], 'pending')).total, 1);
+
+    const signed = await db.contract.create({ data: { contractNo: key(), contractType: 'FORMAL',
+      title: '合成三千元合同', customerId: customer.id, amount: 3000, status: 'SIGNED', createdBy: actor.id } });
+    const handoff = await task(3000, signed.id);
+    const query = { keyword: handoff.caseNo };
+    assert.equal((await finance.list(query)).items[0]?.progress.needsCollection, true);
+    assert.equal((await finance.list({ ...query, view: 'completed' })).total, 0);
+    const receivables = new ReceivableService(db, { actorUserId: actor.id }, financeActor);
+    const receipt = await receivables.createPayment({
+      contractId: signed.id, amount: '3000.00', paidAt: '2026-11-30T00:00:00.000Z',
+    });
+    assert.equal((await finance.list(query)).items[0]?.progress.pendingReceipt, true);
+    await receivables.confirmPayment(receipt.id, {});
+    assert.equal((await finance.list(query)).items[0]?.progress.needsInvoice, true);
+    const reviewer = await createInvoiceReviewerFixture(db);
+    const issuer = new InvoiceService(db, { actorUserId: actor.id }, financeActor);
+    const approver = new InvoiceService(db, { actorUserId: reviewer.id }, {
+      ...financeActor, userId: reviewer.id, isSystemAdmin: false, isSystemSuperAdmin: false,
+      permissionCodes: [], grants: [],
+    });
+    const request = await issuer.createInvoice({ reviewerId: reviewer.id, contractId: signed.id, amount: '3000.00' });
+    await approver.approveInvoice(request.id, {});
+    assert.equal((await finance.list(query)).items[0]?.progress.pendingInvoice, true);
+    await issuer.completeInvoice(request.id, { invoiceNo: key(), attachments: [issuedInvoiceFixture] });
+    assert.equal((await finance.list(query)).total, 0);
+    assert.equal((await finance.list({ ...query, view: 'completed' })).items[0]?.id, handoff.id);
+
+    const free = await task(0);
+    assert.equal((await finance.detail(free.id)).progress.completed, false);
+    await finance.changeRequirement(free.id, { item: 'collection', required: false, reason: '测试公益案件免收费' });
+    await finance.changeRequirement(free.id, { item: 'invoice', required: false, reason: '测试无需开票' });
+    assert.equal((await finance.list({ view: 'completed', keyword: free.caseNo })).total, 1);
+    await db.caseFinanceTask.update({ where: { id: free.id }, data: { amount: 300 } });
+    assert.equal((await finance.detail(free.id)).progress.needsCollection, true);
+    await db.payment.create({ data: { paymentNo: key(), customerId: customer.id, caseId: free.caseId, financeTaskId: free.id,
+      createdBy: actor.id, status: 'CONFIRMED', amount: 300 } });
+    assert.equal((await finance.detail(free.id)).progress.needsInvoice, true);
+  } finally {
     await clearTestApplicationData(db); await db.$disconnect();
   }
 });

@@ -14,6 +14,7 @@ export default (app: Application) => {
   router.get('/api/v1/case-finance', controller.caseFinance.index);
   router.get('/api/v1/case-finance/:id', controller.caseFinance.detail);
   router.post('/api/v1/case-finance/:id/payments', controller.caseFinance.payment);
+  router.post('/api/v1/case-finance/:id/requirement', controller.caseFinance.requirement);
   router.post('/api/v1/case-finance-payments/:id/invoice', controller.caseFinance.invoice);
   router.get('/api/v1/case-finance-payments/:id/files/:fileId', controller.caseFinance.file);
   router.get('/api/v1/case-seals', controller.caseSeal.index);
