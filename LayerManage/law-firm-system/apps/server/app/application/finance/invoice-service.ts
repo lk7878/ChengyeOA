@@ -1,4 +1,4 @@
-import { assertFinanceContractEligible } from '../contract/finance-contract-eligibility';
+import { assertFinanceContractAmount, assertFinanceContractEligible } from '../contract/finance-contract-eligibility';
 import { notifyDeliveryChange } from '../collaboration/delivery-change';
 import { createOnce } from './domain-mutation';
 import { buildFinancialRecordScopeWhere, FinancialRecordScope } from './financial-record-scope';
@@ -771,6 +771,7 @@ export class InvoiceService {
           // 额度不变量：合同行 FOR UPDATE 内校验（并发超开防线）；持锁后重读合同取新鲜 amount。
           const contract = await this.lockContract(tx, data.contractId);
           await assertFinanceContractEligible(tx, contract.id);
+          assertFinanceContractAmount(contract);
           const occupied = await this.sumOccupyingAmount(tx, contract.id);
           if (occupied.plus(data.amount).greaterThan(contract.amount)) {
             throw new FinanceError(

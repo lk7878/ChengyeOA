@@ -24,7 +24,8 @@ import { caseApi } from '@/api/business';
 import request from '@/api/request';
 import { requestErrorMessage } from '@/api/errors';
 import { useAuthStore } from '@/stores/authStore';
-import { get } from '@/features/workspaces/api';
+import { get, post } from '@/features/workspaces/api';
+import Modal from '@/components/DraggableModal';
 import type { Directory, Workspace } from '@/features/workspaces/types';
 import { moneyBalance, moneyMinor } from '@/features/workspaces/money';
 import FinanceChoicePicker, { type ChoiceLoader, type FinanceChoice } from './FinanceChoicePicker';
@@ -84,6 +85,12 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
   const [directory, setDirectory] = useState<{ workspaceId: string; data: Directory }>();
   const [selectedFinanceCase, setSelectedFinanceCase] = useState<FinanceChoice>();
   const [paymentContract, setPaymentContract] = useState<FinanceChoice>();
+  const [correction, setCorrection] = useState<FinanceChoice>();
+  const [correctedAmount, setCorrectedAmount] = useState('');
+  const [correctionReason, setCorrectionReason] = useState('');
+  const [correctionError, setCorrectionError] = useState('');
+  const [correcting, setCorrecting] = useState(false);
+  const validCorrectionAmount = /^\d{1,16}(\.\d{1,2})?$/.test(correctedAmount.trim()) && moneyMinor(correctedAmount.trim()) > 0n;
   const [boundContract, setBoundContract] = useState<ContractView>();
   const [boundCase, setBoundCase] = useState<{
     id: string;
@@ -99,6 +106,8 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
   const workspaceId = Form.useWatch('workspaceId', form) || params.get('workspace') || '';
   const branchId = Form.useWatch('branchId', form);
   const contractId = Form.useWatch('contractId', form) || '';
+  const amountBlocked = financial && paymentContract?.id === contractId &&
+    paymentContract.amount !== undefined && Number(paymentContract.amount) <= 0;
   const refundType = Form.useWatch('type', form) || 'REFUND';
   const category = Form.useWatch('category', form) || (params.get('case') ? 'CASE_HANDLING' : 'OFFICE');
   const boundContractId = params.get('contract');
@@ -302,8 +311,25 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
       paymentPlanId: undefined,
       amount: undefined,
     });
+  async function saveCorrection() {
+    if (!correction || correcting || !correctionReason.trim() || !validCorrectionAmount) return;
+    setCorrecting(true);
+    setCorrectionError('');
+    try {
+      await post('/finance-contracts/' + encodeURIComponent(correction.id) + '/amount-correction', {
+        version: correction.version, amount: correctedAmount.trim(), reason: correctionReason.trim(),
+      });
+      setCorrection(undefined);
+      setRevision(value => value + 1);
+      message.success('已补正合同金额');
+    } catch (e) {
+      setCorrectionError(requestErrorMessage(e));
+    } finally {
+      setCorrecting(false);
+    }
+  }
   const submit = async () => {
-    if (busy || !hasPermission(`${kind}.create`)) return;
+    if (busy || amountBlocked || !hasPermission(`${kind}.create`)) return;
     let values: Values;
     try {
       values = await form.validateFields();
@@ -332,6 +358,10 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
         if (!available.total) throw new Error(financial ? financeUnavailableMessage(available.unavailableReason) : '合同当前不可登记：请核对合同状态与授权后重新选择。');
         const currentFinanceContract = financial ? available.list?.find(row => row.id === target.id) : undefined;
         if (financial && !currentFinanceContract) throw new Error('未能读取当前关联合同，请重新选择。');
+        if (currentFinanceContract?.amount !== undefined && Number(currentFinanceContract.amount) <= 0) {
+          setPaymentContract(currentFinanceContract);
+          throw new Error('正式合同可办理金额为零，请先核对合同金额。');
+        }
         if (financial && values.caseId && values.caseId !== currentFinanceContract?.caseId) {
           setRevision(value => value + 1);
           throw new Error('关联合同的案件已变化，请核对后重新提交。');
@@ -514,7 +544,15 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
           )}
           {financial && canCreate && paymentContract?.id === contractId && (
             <>
-            {paymentContract.amountMismatch && <Alert type="warning" showIcon title={`合同金额 ${paymentContract.amount} 元与${paymentContract.registeredAmountSource === 'CONTRACT_SNAPSHOT' ? '合同留存登记收费' : '案件登记收费'} ${paymentContract.registeredAmount} 元不一致，请核对合同金额。待收及开票额度仍按合同金额计算。`} />}
+            {paymentContract.amountMismatch && <Alert type={amountBlocked ? 'error' : 'warning'} showIcon
+              title={`合同金额 ${paymentContract.amount} 元与${paymentContract.registeredAmountSource === 'CONTRACT_SNAPSHOT' ? '合同留存登记收费' : '案件登记收费'} ${paymentContract.registeredAmount} 元不一致，请核对合同金额。`}
+              description={amountBlocked ? '合同金额待核对。请依据签署原件联系超级管理员补正，再办理收款或开票。' : '收款和开票额度以正式合同金额为准。'}
+              action={paymentContract.canCorrectAmount && <Button onClick={() => {
+                setCorrectedAmount(''); setCorrectionReason(''); setCorrectionError(''); setCorrection(paymentContract);
+              }}>核对并补正合同金额</Button>}
+            />}
+            {amountBlocked && !paymentContract.amountMismatch && <Alert type="info" showIcon
+              title="正式合同金额为零，可办理额度为零。" />}
             <Descriptions size="small" column={2} items={[
               { key: 'number', label: '合同编号', children: paymentContract.contractNo },
               { key: 'customer', label: '客户', children: paymentContract.customerName },
@@ -523,6 +561,9 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
               { key: 'pending', label: '待确认收款', children: `${paymentContract.pendingAmount ?? '0.00'} 元（未计入已确认到账）` },
               { key: 'received', label: '已确认到账', children: `${paymentContract.receivedAmount} 元` },
               { key: 'outstanding', label: '合同待收（未扣待确认）', children: `${paymentContract.outstandingAmount} 元` },
+              ...(kind === 'invoice' && paymentContract.remainingInvoiceAmount !== undefined ? [{
+                key: 'remainingInvoice', label: '剩余可开票金额', children: `${paymentContract.remainingInvoiceAmount} 元`,
+              }] : []),
               { key: 'terms', label: '付款约定', children: paymentContract.paymentTerms || '未设置' },
               { key: 'amount', label: '合同金额', children: `${paymentContract.amount} 元` },
               ...(paymentContract.caseId || paymentContract.registeredAmount !== undefined ? [{
@@ -677,7 +718,7 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
               type="primary"
               loading={busy}
               disabled={
-                !hasPermission(`${kind}.create`) ||
+                !hasPermission(`${kind}.create`) || amountBlocked ||
                 (financial && !!selectedFinanceCase && !selectedFinanceCase.contractId) ||
                 (!financial && kind !== 'cost' && !canReadContract) ||
                 (kind === 'refund' && !canReadPayment)
@@ -690,6 +731,20 @@ export default function FinanceCreatePage({ kind }: { kind: FinanceKind }) {
           </Space>
         </Form>
       </Card>
+      <Modal open={!!correction} title="补正历史合同金额" okText="确认补正" cancelText="取消"
+        onCancel={() => !correcting && setCorrection(undefined)} onOk={() => void saveCorrection()}
+        confirmLoading={correcting} okButtonProps={{ disabled: !validCorrectionAmount || !correctionReason.trim() }}>
+        {correctionError && <Alert type="error" title={correctionError} />}
+        <p>{correction?.contractNo} · 请核对签署原件。案件登记收费 {correction?.registeredAmount} 元。</p>
+        <Form layout="vertical">
+          <Form.Item label="签署合同金额（元）" required>
+            <Input aria-label="签署合同金额（元）" inputMode="decimal" value={correctedAmount} onChange={e => setCorrectedAmount(e.target.value)} />
+          </Form.Item>
+          <Form.Item label="核对依据" required>
+            <Input.TextArea aria-label="核对依据" maxLength={300} value={correctionReason} onChange={e => setCorrectionReason(e.target.value)} />
+          </Form.Item>
+        </Form>
+      </Modal>
     </div>
   );
 }

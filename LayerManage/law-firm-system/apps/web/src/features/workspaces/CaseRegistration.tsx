@@ -1,6 +1,6 @@
 import RegistrationRecallAction, { type RecallInfo } from './RegistrationRecallAction';
 import { useState } from 'react';
-import { Alert, Button, Checkbox, List, Select, Space, Spin, Tag, Typography } from 'antd';
+import { Alert, Button, Checkbox, Input, List, Select, Space, Spin, Tag, Typography } from 'antd';
 import { useNavigate } from 'react-router';
 import Modal from '@/components/DraggableModal';
 import { get, post } from './api';
@@ -8,6 +8,7 @@ import { requestErrorMessage as errorMessage } from '@/api/errors';
 interface Detail {
   recall?: RecallInfo | null;
   caseNo: string; title: string; version: number; canSubmit: boolean;
+  contractAmount: string | null;
   needsNumber: boolean; numberingOptions: {value:string;label:string}[]; sealReviewers: {id:string;label:string}[];
   reviewers: { id: string; label: string }[];
   history: { id: string; status: string; createdAt: string; workflowInstanceId: string | null }[];
@@ -20,15 +21,19 @@ export default function CaseRegistration({ tableId, caseId, disabled, onChanged 
   const [open, setOpen] = useState(false), [busy, setBusy] = useState(false);
   const [detail, setDetail] = useState<Detail>(), [reviewer, setReviewer] = useState<string>();
   const [contractRequired, setContractRequired] = useState(true);
+  const [zeroAmountReason, setZeroAmountReason] = useState('');
   const [numberCode,setNumberCode] = useState<string>();
   const [sealReviewer,setSealReviewer] = useState<string>();
   const [error, setError] = useState('');
   const [resubmitting, setResubmitting] = useState(false);
   const revoked = detail?.history[0]?.status === 'REVOKED';
   const showSubmitForm = !!detail?.canSubmit && (!revoked || resubmitting);
+  const zeroAmount = detail?.contractAmount === '0.00';
+  const contractIncomplete = contractRequired &&
+    (!sealReviewer || (detail?.needsNumber && !numberCode) || !detail?.contractAmount || (zeroAmount && !zeroAmountReason.trim()));
   const url = `/tables/${tableId}/records/${caseId}/case-registration`;
   async function load() {
-    setBusy(true); setError(''); setDetail(undefined); setReviewer(undefined); setResubmitting(false);
+    setBusy(true); setError(''); setDetail(undefined); setReviewer(undefined); setResubmitting(false); setZeroAmountReason('');
     try {
       const data = await get<Detail>(url);
       setDetail(data); setContractRequired(true); setNumberCode(undefined); setSealReviewer(data.sealReviewers.length === 1 ? data.sealReviewers[0].id : undefined);
@@ -36,10 +41,13 @@ export default function CaseRegistration({ tableId, caseId, disabled, onChanged 
     } catch (e) { setError(errorMessage(e)); } finally { setBusy(false); }
   }
   async function submit() {
-    if (!showSubmitForm || !detail || !reviewer || (contractRequired && (!sealReviewer || (detail.needsNumber && !numberCode)))) return;
+    if (!showSubmitForm || !detail || !reviewer || contractIncomplete) return;
     setBusy(true); setError('');
     try {
-      const result = await post<{ workflowInstanceId: string }>(url, { version: detail.version, reviewerId: reviewer, contractRequired, ...(contractRequired ? { sealReviewerId: sealReviewer, ...(detail.needsNumber ? { numberCode } : {}) } : {}) });
+      const result = await post<{ workflowInstanceId: string }>(url, { version: detail.version, reviewerId: reviewer, contractRequired,
+        ...(contractRequired ? { sealReviewerId: sealReviewer, ...(detail.needsNumber ? { numberCode } : {}),
+          ...(zeroAmount ? { zeroAmountReason: zeroAmountReason.trim() } : {}) } : {}),
+      });
       onChanged(); setOpen(false);
       navigate(`/approvals?instance=${result.workflowInstanceId}`);
     } catch (e) { setError(errorMessage(e)); } finally { setBusy(false); }
@@ -48,7 +56,7 @@ export default function CaseRegistration({ tableId, caseId, disabled, onChanged 
     <Button size="small" disabled={disabled} onClick={() => { setOpen(true); void load(); }}>登记审批</Button>
     <Modal title="案件登记审批" open={open} onCancel={() => !busy && setOpen(false)} footer={<Space>
       <Button disabled={busy} onClick={() => setOpen(false)}>关闭</Button>
-      {showSubmitForm && <Button type="primary" loading={busy} disabled={!detail?.canSubmit || !reviewer || (contractRequired && (!sealReviewer || (detail.needsNumber && !numberCode)))} onClick={() => void submit()}>确认提交案件管理员</Button>}
+      {showSubmitForm && <Button type="primary" loading={busy} disabled={!detail?.canSubmit || !reviewer || contractIncomplete} onClick={() => void submit()}>确认提交案件管理员</Button>}
     </Space>}>
       {error && <Alert type="error" showIcon title={error} />}
       <Spin spinning={busy}>
@@ -63,6 +71,12 @@ export default function CaseRegistration({ tableId, caseId, disabled, onChanged 
             <Select id={`case-reviewer-${caseId}`} aria-label="案件管理员" style={{ width: '100%' }} value={reviewer} onChange={setReviewer} options={detail.reviewers.map(u => ({ value: u.id, label: u.label }))} placeholder="选择案件管理员" />
             {detail.needsNumber && <Checkbox checked={!contractRequired} onChange={e => setContractRequired(!e.target.checked)}>无需合同</Checkbox>}
             {contractRequired && <>
+            {detail.contractAmount
+              ? <Typography.Paragraph>提交审核的合同金额 {detail.contractAmount} 元</Typography.Paragraph>
+              : <Alert type="warning" showIcon title="请先在案件管理表填写并保存约定收费金额" />}
+            {zeroAmount && <label>零元合同说明
+              <Input.TextArea value={zeroAmountReason} onChange={e => setZeroAmountReason(e.target.value)} maxLength={300} />
+            </label>}
             {detail.needsNumber && <><label>合同编号类别</label><Select aria-label="合同编号类别" style={{width:'100%'}} value={numberCode} onChange={setNumberCode} options={detail.numberingOptions} placeholder="选择合同编号类别" /></>}
             <label>印章管理员</label><Select aria-label="印章管理员" style={{width:'100%'}} showSearch optionFilterProp="label" value={sealReviewer} onChange={setSealReviewer} options={detail.sealReviewers.map(u=>({value:u.id,label:u.label}))} placeholder="选择核对编号及盖章的人员" />
             {!detail.sealReviewers.length && <Alert type="warning" title="暂无印章管理员，请联系超级管理员授予案件合同编号核对与盖章权限。" />}

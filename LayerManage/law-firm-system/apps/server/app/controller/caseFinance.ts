@@ -4,9 +4,19 @@ import { financeContractChoices, FinanceContractPermission } from '../applicatio
 import { check } from '../domain/workflow/schema';
 import { assertExactKeys } from '../domain/master-data/master-data-validation';
 import { CaseFinanceService } from '../application/finance/case-finance-service';
+import { AuthorizationContextLoader } from '../application/authorization/authorization-context-loader';
+import { correctLegacyCaseContractAmount } from '../application/contract/contract-amount-correction';
 export default class CaseFinanceController extends Controller {
   private finance() { return new CaseFinanceService(this.ctx.prisma, this.ctx.state.authorization); }
   private respond(data: unknown) { this.ctx.body = { code: 200, message: 'success', data }; }
+  async correctContractAmount() {
+    const actor = await new AuthorizationContextLoader(this.ctx.prisma).load(this.ctx.state.authorization.userId);
+    check(actor.isSystemSuperAdmin, '仅超级管理员可以补正历史合同金额', 403);
+    const input = this.ctx.request.body;
+    assertExactKeys(input, ['version', 'amount', 'reason']);
+    this.respond(await correctLegacyCaseContractAmount(this.ctx.prisma, this.ctx.params.id, input,
+      { origin: 'ADMIN', userId: actor.userId }));
+  }
   async contracts() {
     const query = this.ctx.query;
     assertExactKeys(query, ['page', 'keyword', 'id', 'permission']);

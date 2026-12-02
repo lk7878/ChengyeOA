@@ -1,4 +1,4 @@
-import { assertFinanceContractEligible } from './finance-contract-eligibility';
+import { assertFinanceContractAmount, assertFinanceContractEligible } from './finance-contract-eligibility';
 import { CaseFinanceService } from '../finance/case-finance-service';
 import { paymentSourceActive } from '../finance/case-finance-scope';
 import { paymentContractScope } from './payment-contract-choices';
@@ -428,9 +428,7 @@ export class ReceivableService {
       }
 
       if (payment.status === 'PENDING') await assertFinanceContractEligible(tx, contract.id);
-      if (payment.status === 'PENDING' && contract.amount.lessThanOrEqualTo(0)) {
-        throw new ContractError(CONTRACT_ERROR_CODES.PAYMENT_CONTRACT_AMOUNT_INVALID, 409, 'contract amount must be verified against the signed contract before confirming receipt');
-      }
+      if (payment.status === 'PENDING') assertFinanceContractAmount(contract);
 
       // 幂等翻转：where 含 status:'PENDING'（+version 钉住探查读）。败者 count=0 → 重读：
       // 已 CONFIRMED → 返回现状投影零重冲（零事件零审计）；其他 → VERSION_CONFLICT 409。
@@ -743,6 +741,7 @@ export class ReceivableService {
           // 合同）。锁序 Contract→Payment 与 confirmPayment/void/refund 同序，无交叉持锁路径。
           await tx.$queryRaw`SELECT id FROM contract WHERE id = ${data.contractId} FOR UPDATE`;
           await assertFinanceContractEligible(tx, data.contractId);
+          assertFinanceContractAmount(await tx.contract.findUniqueOrThrow({ where: { id: data.contractId }, select: { amount: true } }));
           const payment = await tx.payment.create({
             data: { ...data, caseId: await canonicalFinanceCase(tx, data.contractId, requestedCaseId), paymentNo: nextPaymentNo() },
           });

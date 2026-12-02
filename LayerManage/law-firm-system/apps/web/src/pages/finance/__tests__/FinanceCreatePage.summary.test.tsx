@@ -103,6 +103,7 @@ test('pending receipt is separate from confirmed cash and a legacy amount mismat
   expect(screen.getByText('已确认到账')).toBeInTheDocument();
   expect(screen.getByText('合同待收（未扣待确认）')).toBeInTheDocument();
   expect(screen.getByText('案件登记收费')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '提交审核' })).toBeDisabled();
   expect(mocks.create).not.toHaveBeenCalled();
 });
 

@@ -9,6 +9,7 @@ import { financeContractChoices } from '../../app/application/contract/payment-c
 import { ReceivableService } from '../../app/application/contract/receivable-service';
 import { InvoiceService } from '../../app/application/finance/invoice-service';
 import { WorksheetFinance } from '../../app/application/finance/worksheet-finance';
+import { correctLegacyCaseContractAmount } from '../../app/application/contract/contract-amount-correction';
 
 test('approved case permits finance before signature, with scope, state, confirmation and amount safeguards', async () => {
   const db = createTestPrisma();
@@ -35,6 +36,12 @@ test('approved case permits finance before signature, with scope, state, confirm
     await assert.rejects(payment.createPayment(input), { code: 'CONTRACT_STATE_TRANSITION_INVALID' });
     await assert.rejects(invoice.createInvoice({ reviewerId, contractId: contract.id, amount: '100' }), { code: 'CONTRACT_STATE_TRANSITION_INVALID' });
     await db.caseRegistration.update({ where: { id: registration.id }, data: { status: 'APPROVED' } });
+    await db.contract.update({ where: { id: contract.id }, data: { amount: 0 } });
+    await assert.rejects(payment.createPayment(input), { code: 'PAYMENT_CONTRACT_AMOUNT_INVALID' });
+    await assert.rejects(invoice.createInvoice({ reviewerId, contractId: contract.id, amount: '100' }), { code: 'PAYMENT_CONTRACT_AMOUNT_INVALID' });
+    assert.equal(await db.payment.count(), 0);
+    assert.equal(await db.invoiceRequest.count(), 0);
+    await db.contract.update({ where: { id: contract.id }, data: { amount: 1000 } });
     for (const permission of ['payment.create', 'invoice.create'] as const) {
       const available = await choices(actor, permission);
       assert.equal(available.total, 1);
@@ -82,5 +89,57 @@ test('approved case permits finance before signature, with scope, state, confirm
     await assert.rejects(payment.createPayment(input), { code: 'CONTRACT_STATE_TRANSITION_INVALID' });
     await db.case.update({ where: { id: row.id }, data: { deletedAt: null, status: 'PENDING' } });
     assert.equal((await choices()).total, 0);
+  } finally { await clearTestApplicationData(db); await db.$disconnect(); }
+});
+
+test('legacy correction repairs a verified 3000 contract once and preserves financial source records', async () => {
+  const db = createTestPrisma();
+  try {
+    await clearTestApplicationData(db);
+    const user = await db.user.create({ data: { username: 'amount-correction-test', password: 'unused' } });
+    const customer = await db.customer.create({ data: { customerNo: randomUUID(), name: '合成客户', phone: '0',
+      phoneHash: randomUUID(), createdBy: user.id } });
+    const intake = { fixedAgencyFee: '3000.00', baseAgencyFee: '3000.00' };
+    const matter = await db.case.create({ data: { caseNo: randomUUID(), title: '合成案件', caseType: '民事',
+      status: 'ACCEPTED', intakeData: intake, customerId: customer.id } });
+    const contract = await db.contract.create({ data: { contractNo: randomUUID(), title: '合成合同', contractType: 'FORMAL',
+      status: 'SIGNED', sourceType: 'CASE', sourceId: matter.id, amount: 0, terms: JSON.stringify(intake),
+      customerId: customer.id, createdBy: user.id } });
+    await db.case.update({ where: { id: matter.id }, data: { contractId: contract.id } });
+    const registration = await db.caseRegistration.create({ data: { caseId: matter.id, caseVersion: 1, recordVersion: 1,
+      tableId: randomUUID(), submittedBy: user.id, reviewerId: user.id, status: 'APPROVED' } });
+    const file = await db.caseFile.create({ data: { caseId: matter.id, category: '合同附件', fileName: '签署合同.pdf',
+      fileType: 'application/pdf', filePath: randomUUID(), fileSize: 10, uploadedBy: user.id } });
+    const seal = await db.caseSealRequest.create({ data: { contractId: contract.id, caseId: matter.id, registrationId: registration.id,
+      assigneeId: user.id, submittedBy: user.id, status: 'STAMPED', snapshot: { intake }, stampedFileIds: [file.id] } });
+    const operator = { origin: 'AUTHORIZED_MAINTENANCE' as const, userId: null };
+    const input = { version: contract.version, amount: '3000', reason: '测试核对签署原件' };
+    await assert.rejects(correctLegacyCaseContractAmount(db, contract.id, { ...input, amount: '4000' }, operator), /一致印证/);
+    const zeroVerification = await db.operationLog.create({ data: {
+      targetId: seal.id, targetType: 'CASE_SEAL', action: 'CASE_CONTRACT_STAMPED', newValues: JSON.stringify({ signedAmount: '0.00' }),
+    } });
+    await assert.rejects(correctLegacyCaseContractAmount(db, contract.id, input, operator), /盖章时已核对/);
+    await db.operationLog.delete({ where: { id: zeroVerification.id } });
+    const payment = await db.payment.create({ data: { paymentNo: randomUUID(), customerId: customer.id,
+      contractId: contract.id, createdBy: user.id, amount: 10 } });
+    await assert.rejects(correctLegacyCaseContractAmount(db, contract.id, input, operator), /已有收款/);
+    await db.payment.update({ where: { id: payment.id }, data: { status: 'CANCELLED' } });
+    const corrected = await correctLegacyCaseContractAmount(db, contract.id, input, operator);
+    assert.equal(corrected.amount, '3000.00');
+    assert.equal(corrected.changed, true);
+    assert.deepEqual(await correctLegacyCaseContractAmount(db, contract.id, input, operator), { ...corrected, changed: false });
+    const event = await db.operationLog.findUniqueOrThrow({ where: { id: corrected.auditId } });
+    assert.equal(JSON.parse(event.oldValues!).amount, '0.00');
+    assert.equal(JSON.parse(event.newValues!).amount, '3000.00');
+    assert.equal(JSON.parse(event.newValues!).reason, input.reason);
+    assert.equal((await db.payment.findUniqueOrThrow({ where: { id: payment.id } })).status, 'CANCELLED');
+    const permissions = ['payment.create', 'invoice.create'] as const;
+    const admin: AuthorizationContext = { userId: user.id, employeeId: null, isSystemAdmin: true, isSystemSuperAdmin: true,
+      permissionCodes: [...permissions], fieldRules: [], evaluatedAt: new Date(),
+      grants: permissions.map(permissionCode => ({ sourceType: 'ROLE', sourceId: 'test', permissionCode,
+        resource: permissionCode.split('.')[0], scopeIds: ['ALL'], validUntil: null })) };
+    const args = { id: contract.id, page: 1, keyword: '' };
+    assert.equal((await financeContractChoices(db, admin, args, 'payment.create')).list[0].outstandingAmount, '3000.00');
+    assert.equal((await financeContractChoices(db, admin, args, 'invoice.create')).list[0].remainingInvoiceAmount, '3000.00');
   } finally { await clearTestApplicationData(db); await db.$disconnect(); }
 });

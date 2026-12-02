@@ -2,7 +2,7 @@ import { registrationRecallInfo } from './registration-recall';
 import { assertNoCaseBusinessReferences } from './case-business-references';
 import { sealReviewers } from './seal-service';
 import { numberingOptions, numberPrefix } from './registration-number';
-import { PrismaClient, Prisma } from '@prisma/client';
+import { PrismaClient, Prisma, type Case } from '@prisma/client';
 import { AuthorizationContext } from '../authorization/authorization-service';
 import { AuthorizationContextLoader } from '../authorization/authorization-context-loader';
 import { CollaborationService } from '../collaboration/collaboration-service';
@@ -13,6 +13,7 @@ import { requireCaseAccess } from './case-scope';
 import { isCaseRegistrar } from './registration-policy';
 import { notifyDeliveryChange } from '../collaboration/delivery-change';
 import { ownRegistrationDraftWhere } from './own-registration-draft';
+import { registrationContractAmount } from './registration-fee';
 
 export class CaseRegistrationService {
   constructor(readonly db: PrismaClient, readonly actor: AuthorizationContext) {}
@@ -51,6 +52,13 @@ export class CaseRegistrationService {
     }
     return result;
   }
+  private async contractAmount(row: Pick<Case, 'intakeData' | 'fee' | 'contractId'>, tx: Prisma.TransactionClient = this.db) {
+    const amount = registrationContractAmount(row.intakeData, row.fee);
+    if (amount || !row.contractId) return amount;
+    const signed = await tx.contract.findFirst({ where: { id: row.contractId, deletedAt: null,
+      status: { in: ['SIGNED', 'EFFECTIVE'] } }, select: { amount: true } });
+    return signed?.amount ?? null;
+  }
   async detail(tableId: string, caseId: string) {
     const { actor, row, record } = await this.access(tableId, caseId);
     const history = await this.db.caseRegistration.findMany({ where: { caseId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20 });
@@ -61,6 +69,7 @@ export class CaseRegistrationService {
       history: history.map(r => ({ id: r.id, status: r.status, createdAt: r.createdAt, workflowInstanceId: r.workflowInstanceId })),
       reviewers: await this.reviewers(actor.userId, tableId, caseId),
       needsNumber: !row.contractId, numberingOptions, sealReviewers: await sealReviewers(this.db),
+      contractAmount: (await this.contractAmount(row))?.toFixed(2) ?? null,
     };
   }
   async deleteOwnDraft(tableId: string, caseId: string, input: { version: number }) {
@@ -81,8 +90,8 @@ export class CaseRegistrationService {
       return { id: caseId };
     });
   }
-  async submit(tableId: string, caseId: string, input: { version: number; reviewerId: string; numberCode?: string; sealReviewerId?: string; contractRequired?: boolean }) {
-    check(input && Object.keys(input).every(k => ['version', 'reviewerId', 'numberCode', 'sealReviewerId', 'contractRequired'].includes(k)) && Number.isInteger(input.version), '登记提交参数无效');
+  async submit(tableId: string, caseId: string, input: { version: number; reviewerId: string; numberCode?: string; sealReviewerId?: string; contractRequired?: boolean; zeroAmountReason?: string }) {
+    check(input && Object.keys(input).every(k => ['version', 'reviewerId', 'numberCode', 'sealReviewerId', 'contractRequired', 'zeroAmountReason'].includes(k)) && Number.isInteger(input.version), '登记提交参数无效');
     check(input.contractRequired === undefined || typeof input.contractRequired === 'boolean', '合同办理方式无效');
     const contractRequired = input.contractRequired !== false;
     return this.db.$transaction(async tx => {
@@ -96,6 +105,12 @@ export class CaseRegistrationService {
       check(contractRequired || (!input.numberCode && !input.sealReviewerId), '无需合同不应指定编号或印章管理员');
       if (contractRequired) check((await sealReviewers(tx)).some(u => u.id === input.sealReviewerId), '请选择有效的印章管理员', 403);
       if (contractRequired && !row.contractId) numberPrefix(input.numberCode || '', new Date().getFullYear());
+      const amount = contractRequired ? await this.contractAmount(row, tx) : null;
+      const zeroReason = typeof input.zeroAmountReason === 'string' ? input.zeroAmountReason.trim() : '';
+      if (contractRequired) {
+        check(amount, '请先在案件管理表填写并保存约定收费金额');
+        if (amount.isZero()) check(zeroReason && zeroReason.length <= 300, '请说明合同约定金额为零的原因');
+      }
       const values = record.record.values as Record<string, unknown>;
       const registration = fields.filter(f => f.id in values).map(f => `${f.name}：${typeof values[f.id] === 'object' ? JSON.stringify(values[f.id]) : String((record.record as { displayValues?: Record<string, unknown> }).displayValues?.[f.id] ?? values[f.id] ?? '')}`).join('\n');
       for (const field of fields.filter(f => f.required && f.id in values)) {
@@ -107,8 +122,14 @@ export class CaseRegistrationService {
       const workflowInstanceId = await new WorkflowService(this.db, actor).startManaged(tx, {
         businessType: 'CASE_REGISTRATION', sourceId: request.id,
         title: `案件登记审批 · ${row.caseNo}`, reviewerId: input.reviewerId,
-        content: { caseNo: row.caseNo, title: row.title, registration: registration + '\n合同编号类别：' + (!contractRequired ? '无需合同；审批通过后转财务待办' : row.contractId ? '沿用关联合同' : input.numberCode) },
-        fields: [{ key: 'caseNo', label: '案件编号', type: 'text' }, { key: 'title', label: '案件名称', type: 'text' }, { key: 'registration', label: '提交的案件登记信息', type: 'textarea', maxLength: 20000 }],
+        content: { caseNo: row.caseNo, title: row.title,
+          ...(amount ? { contractAmount: amount.toFixed(2) } : {}),
+          ...(amount?.isZero() ? { zeroAmountReason: zeroReason } : {}),
+          registration: registration + '\n合同编号类别：' + (!contractRequired ? '无需合同；审批通过后转财务待办' : row.contractId ? '沿用关联合同' : input.numberCode) },
+        fields: [{ key: 'caseNo', label: '案件编号', type: 'text' }, { key: 'title', label: '案件名称', type: 'text' },
+          ...(amount ? [{ key: 'contractAmount', label: '审批确认的合同金额（元）', type: 'text' as const, required: true }] : []),
+          ...(amount?.isZero() ? [{ key: 'zeroAmountReason', label: '零元合同说明', type: 'text' as const, maxLength: 300, required: true }] : []),
+          { key: 'registration', label: '提交的案件登记信息', type: 'textarea', maxLength: 20000 }],
       });
       await notifyDeliveryChange(tx, actor.userId, caseId);
       return { workflowInstanceId };

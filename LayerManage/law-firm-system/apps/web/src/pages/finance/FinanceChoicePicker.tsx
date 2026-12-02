@@ -17,6 +17,10 @@ export interface FinanceChoice {
   registeredAmount?: string;
   registeredAmountSource?: 'CASE_INTAKE' | 'CONTRACT_SNAPSHOT';
   amountMismatch?: boolean;
+  amountReviewRequired?: boolean;
+  canCorrectAmount?: boolean;
+  version?: number;
+  remainingInvoiceAmount?: string;
   receivedAmount?: string;
   outstandingAmount?: string;
   paymentTerms?: string | null;
