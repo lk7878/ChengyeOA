@@ -406,8 +406,8 @@ test('team and personal case selection, unique master, allocation, sharing and a
     const soloCase = await matter(solo, a, 1000);
     const handledCase = await matter(stranger, solo, 1000);
     const personalPolicy = { ...policy, mode:'personal', formula:'基数', fields:[] };
-    await admin.policy(personalPolicy);
-    await admin.policy({...personalPolicy, employeeId:solo.actor.employeeId});
+    await solo.policy({ basis: 'received', mode: 'personal', version: 0, employeeId: solo.actor.employeeId,
+      memberDefaultsOnly: true, memberRules: [] });
     const personalLines = [
       { employeeId:solo.actor.employeeId, rate:60, adjustment:0, reason:'' },
       { employeeId:member.actor.employeeId, rate:30, adjustment:5, reason:'奖励' },
@@ -437,7 +437,30 @@ test('team and personal case selection, unique master, allocation, sharing and a
     await assert.rejects(solo.save({...soloBody,caseId:handledCase.id}),/剩余可分摊成本/);
     await assert.rejects(solo.save({...soloBody,period:'2027-03',allocatedCost:0}),/已有结算主单/);
     await assert.rejects(a.save({...body,policyVersion:2,caseId:soloCase.id}),/已有结算主单/);
-    await solo.action(personalId,{action:'submit',version:1,remainder:'85.00',leaderId:solo.actor.employeeId});
+    const submitPersonal = () => solo.action(personalId, {
+      action: 'submit', version: 1, remainder: '85.00', leaderId: solo.actor.employeeId,
+    });
+    const beforeRouting = await solo.view(soloBody.period);
+    assert.equal(beforeRouting.firmAuthorization.config, null);
+    assert.match(beforeRouting.rows[0].routingStatus?.message ?? '', /律所基础授权缺少启用的财务账号及启用的工资审批主任/);
+    await assert.rejects(submitPersonal(), /律所基础授权缺少/);
+    const firmRouting = { scopeId: 'personal', version: 0, directorId: reviewer.actor.userId, financeIds: [f.actor.userId] };
+    assert.equal((await admin.view(soloBody.period)).firmAuthorization.config?.routingVersion, 0);
+    await assert.rejects(solo.routing(firmRouting), /仅超级管理员/);
+    await admin.routing({ ...firmRouting, financeIds: [] });
+    await assert.rejects(submitPersonal(), /律所基础授权缺少启用的财务账号。/);
+    await assert.rejects(admin.routing(firmRouting), /授权已变更/);
+    await admin.routing({ ...firmRouting, version: 1 });
+    assert.equal((await solo.view(soloBody.period)).rows[0].routingStatus?.message, null);
+    assert.equal(await db.casePayPolicy.findUnique({ where: { scopeId: 'personal' } }), null);
+    assert.deepEqual(await db.caseSettlement.findUniqueOrThrow({ where: { id: personalId }, include: { lines: true } }), personal);
+    assert.equal(await db.operationLog.count({ where: { targetId: 'personal', action: 'CASE_PAY_ROUTING' } }), 2);
+    await submitPersonal();
+    const submittedPersonal = (await f.view(soloBody.period)).rows.find(row => row.id === personalId);
+    assert.equal(submittedPersonal?.canFinance, true);
+    assert.equal(submittedPersonal?.snapshot['firmPolicyVersion'], 0);
+    await admin.policy({ basis: 'received', mode: 'personal', version: 0, formula: '基数', fields: [] });
+    assert.deepEqual((await admin.view(soloBody.period)).firmAuthorization.config?.financeIds, firmRouting.financeIds);
     await f.action(personalId,{action:'return',version:2,reason:'退回核对'});
     assert.deepEqual((await db.casePayLine.findMany({where:{settlementId:personalId}})).map(l=>l.adjustment.toString()).sort(),['0','5']);
     const raceCase = await matter(a,b);

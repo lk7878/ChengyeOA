@@ -31,8 +31,18 @@ export function policyTerms(raw: unknown, firm: boolean) {
     specialDeductionCodes: [...new Set(special as string[])] };
 }
 
-export function effectiveRouting(policy: CasePayPolicy, firm?: CasePayPolicy) {
-  return (policy.routingInherited ? firm : policy) ?? null;
+export type RoutingAccounts = Pick<CasePayPolicy, 'financeIds' | 'directorId' | 'exceptionReviewerId'>;
+
+export function effectiveRouting(policy: CasePayPolicy, firm: RoutingAccounts | null) {
+  return policy.scopeId === FIRM_POLICY || policy.routingInherited ? firm : policy;
+}
+
+export function routingStatus(scopeId: string, routing: RoutingAccounts | null, enabled: ReadonlySet<string>) {
+  const missing: string[] = [];
+  if (!routing?.financeIds.some(id => enabled.has(id))) missing.push('启用的财务账号');
+  if (!routing?.directorId || !enabled.has(routing.directorId)) missing.push('启用的工资审批主任');
+  const scope = scopeId === FIRM_POLICY ? '律所基础授权' : '本结算范围的财务与审批授权';
+  return { scopeId, message: missing.length ? scope + '缺少' + missing.join('及') + '。' : null };
 }
 
 export function planDeductions(raw: unknown, allowed: string[]) {

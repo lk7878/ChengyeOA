@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { expect, test, vi } from 'vitest';
 import CasePerformancePage from '../CasePerformancePage';
@@ -12,6 +12,7 @@ vi.mock('@/stores/authStore', () => ({
   useAuthStore: (select: (state: typeof auth) => unknown) => select(auth),
 }));
 
+const extraView = vi.hoisted(() => ({ data: {} as Partial<PayView> }));
 vi.mock('@/features/workspaces/api', () => ({
   get: async () => ({
     person: { id: 'employee', name: '测试律师', employeeNo: '001' },
@@ -21,6 +22,7 @@ vi.mock('@/features/workspaces/api', () => ({
     teams: [],
     finance: [],
     policies: [],
+    ...extraView.data,
   } satisfies Pick<PayView, 'person' | 'canPersonal' | 'leads' | 'rows' | 'teams' | 'finance' | 'policies'>),
   post: vi.fn(),
 }));
@@ -67,5 +69,28 @@ test('案件结算保留横向空间，拖拽列宽按账号和表格恢复', as
     expect(secondHandle).toHaveAttribute('aria-valuenow', '260');
   } finally {
     auth.authorization.userId = 'account-a';
+  }
+});
+
+test('超级管理员可以从未配置结算规则的律所范围打开基础授权', async () => {
+  extraView.data = {
+    admin: true, directory: [], accounts: [],
+    firmAuthorization: {
+      status: { scopeId: 'personal', message: '律所基础授权缺少启用的财务账号及启用的工资审批主任。' },
+      config: { scopeId: 'personal', routingVersion: 0, financeIds: [], directorId: null },
+    },
+  };
+  try {
+    render(<MemoryRouter initialEntries={['/case-performance']}><CasePerformancePage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: '规则与授权' }));
+    expect(await screen.findByText('律所基础授权缺少启用的财务账号及启用的工资审批主任。')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '配置律所财务与审批授权' }));
+    const modal = within(await screen.findByRole('dialog'));
+    expect(modal.getByText('财务与审批授权', { exact: true })).toBeInTheDocument();
+    expect(modal.getByText('律所基础授权', { exact: true })).toBeInTheDocument();
+    expect(modal.getByLabelText('既定工资审批主任')).toBeInTheDocument();
+    expect(modal.getByRole('button', { name: '保存财务与审批授权' })).toBeInTheDocument();
+  } finally {
+    extraView.data = {};
   }
 });

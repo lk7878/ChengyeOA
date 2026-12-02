@@ -26,6 +26,7 @@ export type Settlement = {
   responsible?: Person | null;
   responsibleEmployeeId?: string | null;
   canSubmit?: boolean;
+  routingStatus?: RoutingStatus;
   canReview?: boolean;
   canFinance?: boolean;
   canManage?: boolean;
@@ -101,6 +102,9 @@ export type Policy = {
   exceptionReviewerId?: string | null;
   routed?: boolean;
 };
+export type RoutingConfig = Pick<Policy, 'scopeId' | 'financeIds' | 'directorId' | 'routingInherited' |
+  'routingVersion' | 'exceptionReviewerId'>;
+export type RoutingStatus = { scopeId: string; message: string | null };
 export type PayView = {
   person: Person | null;
   leads: string[];
@@ -120,6 +124,7 @@ export type PayView = {
     employee: { id: string; name: string; employeeNo: string };
   }[];
   accounts: { id: string; username: string; employee: { name: string } | null }[];
+  firmAuthorization?: { status: RoutingStatus; config: RoutingConfig | null };
   policies: Policy[];
   drafts: { id: string; title: string; version: number }[];
   batches: { id: string; title: string; status: string; owner: boolean; version: number }[];

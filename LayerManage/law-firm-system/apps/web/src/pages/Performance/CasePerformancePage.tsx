@@ -36,7 +36,7 @@ export default function CasePerformancePage() {
     [error, setError] = useState(''),
     [notice, setNotice] = useState('');
   const [edit, setEdit] = useState<Settlement | 'new'>(),
-    [policy, setPolicy] = useState<'rules' | 'routing'>();
+    [policy, setPolicy] = useState<{ kind: 'rules' | 'routing'; scopeId?: string }>();
   const [action, setAction] = useState<{ row: Settlement; kind: string; title: string }>(),
     [batch, setBatch] = useState<string>(),
     [ids, setIds] = useState<string[]>([]),
@@ -114,6 +114,11 @@ export default function CasePerformancePage() {
     return r.needsReceiptRecheck || newerRulesAvailable(view, r);
   });
   const submitting = action?.kind === 'submit' ? action.row : undefined;
+  const submissionRouting = submitting?.routingStatus;
+  const openRouting = (scopeId: string) => {
+    setAction(undefined);
+    setPolicy({ kind: 'routing', scopeId });
+  };
   const remainder = submitting
     ? amountInCents(submitting.pool) -
       submitting.lines.reduce((sum, line) => sum + amountInCents(line.amount), 0n)
@@ -230,8 +235,8 @@ export default function CasePerformancePage() {
         <h1>案件绩效</h1>
         <Space wrap>
           {view && (view.admin || view.canFirm || view.canPersonal || view.leads.length > 0) &&
-            <Button onClick={() => setPolicy('rules')}>规则与授权</Button>}
-          {view?.admin && <Button onClick={() => setPolicy('routing')}>财务与审批授权</Button>}
+            <Button onClick={() => setPolicy({ kind: 'rules' })}>规则与授权</Button>}
+          {view?.admin && <Button onClick={() => openRouting('personal')}>财务与审批授权</Button>}
           {view?.person && canReadCase && (view.canPersonal || !!view.memberTeams?.length) && (
             <Button type="primary" onClick={() => setEdit('new')}>
               新建结算
@@ -503,7 +508,9 @@ export default function CasePerformancePage() {
           saved={saved}
         />
       )}
-      {view && policy && <SettlementPolicy view={view} routing={policy === 'routing'} close={() => setPolicy(undefined)} saved={saved} />}
+      {view && policy && <SettlementPolicy key={policy.kind + ':' + (policy.scopeId ?? '')} view={view}
+        routing={policy.kind === 'routing'} initialScope={policy.scopeId} openRouting={view.admin ? openRouting : undefined}
+        close={() => setPolicy(undefined)} saved={saved} />}
       {view && adjustment && <AdjustmentDialog {...adjustment} view={view} period={period}
         close={() => setAdjustment(undefined)} saved={adjustmentPeriod => {
           setAdjustment(undefined);
@@ -578,7 +585,11 @@ export default function CasePerformancePage() {
               </p>
             )}
             {action.kind === 'paid' && <p>请核对实际发放凭证后登记。系统将检查此工资批次的主任审批记录。</p>}
-            {action.kind === 'submit' && <p>确认将本期结算和成员分配提交给此结算规则指定的财务人员？</p>}
+            {submissionRouting?.message && <Alert showIcon type="warning" title={submissionRouting.message}
+              description={view?.admin ? undefined : '请联系超级管理员在案件绩效中配置财务与审批授权。'}
+              action={view?.admin && <Button size="small" onClick={() => openRouting(submissionRouting.scopeId)}>前往配置</Button>} />}
+            {action.kind === 'submit' && !submissionRouting?.message &&
+              <p>确认将本期结算和成员分配提交给授权的财务人员？</p>}
             {submitting && remainder < 0n && (
               <Alert type="error" title={'已超额分配 ' + displayCents(-remainder) + ' 元，请先修改草稿。'} />
             )}
@@ -609,7 +620,7 @@ export default function CasePerformancePage() {
             {action.kind === 'delete' && <p>确认删除此草稿和对应分配明细？</p>}
             <Button
               loading={busy}
-              disabled={!!submitting && (remainder < 0n || (remainder > 0n && !leaders.length))}
+              disabled={!!submitting && (!!submissionRouting?.message || remainder < 0n || (remainder > 0n && !leaders.length))}
               type="primary"
               htmlType="submit"
             >
