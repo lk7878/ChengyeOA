@@ -1,0 +1,71 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
+import { expect, test, vi } from 'vitest';
+import CasePerformancePage from '../CasePerformancePage';
+import type { PayView } from '../case-pay-types';
+
+const auth = vi.hoisted(() => ({
+  authorization: { userId: 'account-a' },
+  hasPermission: () => true,
+}));
+vi.mock('@/stores/authStore', () => ({
+  useAuthStore: (select: (state: typeof auth) => unknown) => select(auth),
+}));
+
+vi.mock('@/features/workspaces/api', () => ({
+  get: async () => ({
+    person: { id: 'employee', name: '测试律师', employeeNo: '001' },
+    canPersonal: true,
+    leads: [],
+    rows: [],
+    teams: [],
+    finance: [],
+    policies: [],
+  } satisfies Pick<PayView, 'person' | 'canPersonal' | 'leads' | 'rows' | 'teams' | 'finance' | 'policies'>),
+  post: vi.fn(),
+}));
+
+const storageKey = 'chengye:table-widths:v1:case-performance:account-a:settlements';
+
+test('案件结算保留横向空间，拖拽列宽按账号和表格恢复', async () => {
+  const openPage = () => render(<MemoryRouter initialEntries={['/case-performance']}><CasePerformancePage /></MemoryRouter>);
+  localStorage.removeItem(storageKey);
+  const firstVisit = openPage();
+  await screen.findByRole('button', { name: '新建结算' });
+
+  expect(screen.getByRole('separator', { name: '团队 / 个人列宽' })).toHaveAttribute('aria-valuenow', '160');
+  expect(screen.getByRole('separator', { name: '结算负责人列宽' })).toHaveAttribute('aria-valuenow', '128');
+  expect(screen.getByRole('table').parentElement).toHaveStyle({ overflowX: 'auto' });
+
+  const caseHandle = screen.getByRole('separator', { name: '案件 / 合同编号列宽' });
+  fireEvent.pointerDown(caseHandle, { button: 0, pointerId: 1, clientX: 260 });
+  fireEvent.pointerMove(caseHandle, { pointerId: 1, clientX: 318 });
+  fireEvent.pointerUp(caseHandle, { pointerId: 1 });
+  expect(caseHandle).toHaveAttribute('aria-valuenow', '318');
+  expect(JSON.parse(localStorage.getItem(storageKey)!)).toEqual({ case: 318 });
+
+  firstVisit.unmount();
+  const sameAccount = openPage();
+  await screen.findByRole('button', { name: '新建结算' });
+  expect(screen.getByRole('separator', { name: '案件 / 合同编号列宽' })).toHaveAttribute('aria-valuenow', '318');
+  fireEvent.click(screen.getByRole('tab', { name: '成员分配明细' }));
+  expect(screen.getByRole('separator', { name: '案件列宽' })).toHaveAttribute('aria-valuenow', '260');
+  sameAccount.unmount();
+
+  auth.authorization.userId = 'account-b';
+  try {
+    openPage();
+    await screen.findByRole('button', { name: '新建结算' });
+    const secondHandle = screen.getByRole('separator', { name: '案件 / 合同编号列宽' });
+    expect(secondHandle).toHaveAttribute('aria-valuenow', '260');
+    fireEvent.pointerDown(secondHandle, { button: 0, pointerId: 2, clientX: 260 });
+    fireEvent.pointerMove(secondHandle, { pointerId: 2, clientX: 0 });
+    fireEvent.pointerUp(secondHandle, { pointerId: 2 });
+    expect(secondHandle).toHaveAttribute('aria-valuenow', '152');
+    expect(secondHandle).toHaveAttribute('aria-valuemin', '152');
+    fireEvent.doubleClick(secondHandle);
+    expect(secondHandle).toHaveAttribute('aria-valuenow', '260');
+  } finally {
+    auth.authorization.userId = 'account-a';
+  }
+});

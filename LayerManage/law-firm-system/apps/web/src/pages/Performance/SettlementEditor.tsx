@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Checkbox, Form, Input, Select, Space, Table, Tag } from 'antd';
+import { Alert, Button, Checkbox, Form, Input, Select, Space, Tag } from 'antd';
 import Modal from '@/components/DraggableModal';
+import Table from '@/components/ResizableTable';
 import { get, post } from '@/features/workspaces/api';
 import {
   applicablePolicy,
@@ -15,7 +16,7 @@ import {
   type Source,
 } from './case-pay-types';
 
-type Props = { view: PayView; period: string; row?: Settlement; close: () => void; saved: () => void };
+type Props = { view: PayView; period: string; row?: Settlement; close: () => void; saved: () => void; columnWidthsKey?: string };
 type Preview = { pool: string; allocatedAmount: string; remainingAmount: string; lines: { employeeId: string; amount: string }[] };
 type SourceOption = Source | { id: string; caseNo: string; unavailableReason: string };
 type SourceSearchResult = { revision: number } & ({ options: SourceOption[] } | { error: string });
@@ -29,6 +30,7 @@ function sourceLabel(source: SourceOption) {
 export function SettlementEditor({
   view,
   period,
+  columnWidthsKey,
   row,
   close,
   saved,
@@ -387,20 +389,23 @@ export function SettlementEditor({
           <Input.TextArea value={planReason} onChange={event => setPlanReason(event.target.value)} maxLength={300} />
         </Form.Item>
         <Table
+          columnWidthsKey={columnWidthsKey}
           rowKey="key"
           size="small"
           pagination={false}
           dataSource={lines}
-          scroll={{ x: 650 }}
           columns={[
             {
               title: '分配成员',
+              key: 'member',
+              width: 170,
+              minWidth: 120,
               render: (_, l, i) => (
                 <Select
                   aria-label="分配成员"
                   showSearch
                   optionFilterProp="label"
-                  style={{ minWidth: 155 }}
+                  style={{ width: '100%' }}
                   value={l.employeeId || undefined}
                   options={members.filter(
                     (m) => !lines.some((other, n) => n !== i && other.employeeId === m.value),
@@ -412,6 +417,9 @@ export function SettlementEditor({
             },
             {
               title: '提成比例（%）',
+              key: 'rate',
+              width: 132,
+              minWidth: 112,
               render: (_, l, i) => {
                 const rule = memberRule(l.employeeId);
                 return rule && !usesCaseRate && !p?.configuration ? (
@@ -427,15 +435,20 @@ export function SettlementEditor({
                 );
               },
             },
-            { title: '分配金额（元）', render: (_, line) => balance?.lines.find(item => item.employeeId === line.employeeId)?.amount ?? '—' },
+            { title: '分配金额（元）', key: 'amount', width: 128, minWidth: 116, render: (_, line) => balance?.lines.find(item => item.employeeId === line.employeeId)?.amount ?? '—' },
             ...(['adjustment', 'reason'] as const).map((k, i) => ({
               title: ['调整额（元）', '调整原因'][i],
+              key: k,
+              width: k === 'adjustment' ? 120 : 150,
+              minWidth: k === 'adjustment' ? 106 : 96,
               render: (_: unknown, l: (typeof lines)[number], n: number) => (
                 <Input value={l[k]} aria-label={k} onChange={(e) => update(n, k, e.target.value)} />
               ),
             })),
             {
               title: '操作',
+              key: 'actions',
+              width: 82,
               render: (_, __, i) => (
                 <Button type="link" danger onClick={() => setLines(lines.filter((_, n) => i !== n))}>
                   移除

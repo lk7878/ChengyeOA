@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Alert, Button, Empty, Form, Input, Select, Space, Table, Tabs, Tag } from 'antd';
+import { Alert, Button, Empty, Form, Input, Select, Space, Tabs, Tag } from 'antd';
 import { Link, useSearchParams } from 'react-router';
 import { useAuthStore } from '@/stores/authStore';
 import Modal from '@/components/DraggableModal';
+import Table from '@/components/ResizableTable';
 import { get, post } from '@/features/workspaces/api';
 import { SettlementRecipient } from './SettlementRecipient';
 import {
@@ -24,6 +25,7 @@ const month = () => {
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
 };
 export default function CasePerformancePage() {
+  const userId = useAuthStore((s) => s.authorization?.userId);
   const canReadCase = useAuthStore((s) => s.hasPermission('case.read'));
   const canReadContract = useAuthStore((s) => s.hasPermission('contract.read'));
   const [params, setParams] = useSearchParams();
@@ -43,6 +45,7 @@ export default function CasePerformancePage() {
     [q, setQ] = useState('');
   const [adjustment, setAdjustment] = useState<{ row: Settlement; entry?: AdjustmentEntry; action: string; title: string }>();
   const [adjustmentIds, setAdjustmentIds] = useState<string[]>([]);
+  const tableWidthsKey = (table: string) => `case-performance:${userId ?? 'anonymous'}:${table}`;
 
   useEffect(() => {
     let active = true;
@@ -302,10 +305,10 @@ export default function CasePerformancePage() {
             label: '案件结算',
             children: (
               <Table
+                columnWidthsKey={tableWidthsKey('settlements')}
                 size="small"
                 rowKey="id"
                 dataSource={filtered}
-                scroll={{ x: 800 }}
                 locale={{ emptyText: <Empty description="本月暂无可见结算" /> }}
                 expandable={{
                   expandedRowRender: (r) => (
@@ -325,17 +328,17 @@ export default function CasePerformancePage() {
                   ),
                 }}
                 columns={[
-                  { title: '案件 / 合同编号', render: (_, r) => sourceCell(r) },
-                  { title: '团队 / 个人', render: (_, r) => teamName(r) },
-                  { title: '结算负责人', render: (_, r) => r.responsible?.name ?? r.owner?.name ?? '团队负责人' },
-                  { title: '本期基数（元）', dataIndex: 'basisAmount', align: 'right', className: 'ui-money' },
-                  { title: '可分配总额（元）', dataIndex: 'pool', align: 'right', className: 'ui-money' },
-                  { title: '已分配（元）', dataIndex: 'allocatedAmount', align: 'right', className: 'ui-money' },
-                  { title: '剩余可分配（元）', dataIndex: 'remainingAmount', align: 'right', className: 'ui-money ui-money-primary' },
-                  { title: '状态', render: (_, r) => <Space wrap><Tag>{statusName[r.status]}</Tag>
+                  { title: '案件 / 合同编号', key: 'case', width: 260, minWidth: 152, render: (_, r) => sourceCell(r) },
+                  { title: '团队 / 个人', key: 'team', width: 160, minWidth: 128, render: (_, r) => teamName(r) },
+                  { title: '结算负责人', key: 'responsible', width: 128, minWidth: 110, render: (_, r) => r.responsible?.name ?? r.owner?.name ?? '团队负责人' },
+                  { title: '本期基数（元）', dataIndex: 'basisAmount', width: 144, minWidth: 126, align: 'right', className: 'ui-money' },
+                  { title: '可分配总额（元）', dataIndex: 'pool', width: 156, minWidth: 140, align: 'right', className: 'ui-money' },
+                  { title: '已分配（元）', dataIndex: 'allocatedAmount', width: 128, minWidth: 112, align: 'right', className: 'ui-money' },
+                  { title: '剩余可分配（元）', dataIndex: 'remainingAmount', width: 156, minWidth: 140, align: 'right', className: 'ui-money ui-money-primary' },
+                  { title: '状态', key: 'status', width: 172, minWidth: 112, render: (_, r) => <Space wrap><Tag>{statusName[r.status]}</Tag>
                     {r.needsReceiptRecheck && <Tag color="orange">{r.status === 'PAID' ? '历史差额待复核' : '净到账待重算'}</Tag>}
                   </Space> },
-                  { title: '操作', render: (_, r) => buttons(r) },
+                  { title: '操作', key: 'actions', width: 200, minWidth: 110, render: (_, r) => buttons(r) },
                 ]}
               />
             ),
@@ -345,33 +348,36 @@ export default function CasePerformancePage() {
             label: '成员分配明细',
             children: (
               <Table
+                columnWidthsKey={tableWidthsKey('lines')}
                 rowKey="id"
                 size="small"
-                scroll={{ x: 750 }}
                 dataSource={filtered.flatMap((r) =>
                   r.lines.map((l) => ({ ...l, id: r.id + l.employeeId, row: r })),
                 )}
                 columns={[
-                  { title: '成员', render: (_, l) => l.name + ' · ' + l.employeeNo },
-                  { title: '案件', render: (_, l) => sourceCell(l.row) },
+                  { title: '成员', key: 'member', width: 144, minWidth: 96, render: (_, l) => l.name + ' · ' + l.employeeNo },
+                  { title: '案件', key: 'case', width: 260, minWidth: 152, render: (_, l) => sourceCell(l.row) },
                   {
                     title: '比例（%）',
+                    key: 'rate',
+                    width: 132,
+                    minWidth: 98,
                     render: (_, l) =>
                       l.row.snapshot.customMemberIds?.includes(l.employeeId)
                         ? l.rate + ' · 个人规则'
                         : l.rate,
                   },
-                  { title: '调整额（元）', dataIndex: 'adjustment', align: 'right', className: 'ui-money' },
-                  { title: '调整原因', dataIndex: 'reason' },
-                  { title: '分配金额（元）', dataIndex: 'amount', align: 'right', className: 'ui-money ui-money-primary' },
-                  { title: '状态', render: (_, l) => statusName[l.row.status] },
+                  { title: '调整额（元）', dataIndex: 'adjustment', width: 128, minWidth: 112, align: 'right', className: 'ui-money' },
+                  { title: '调整原因', dataIndex: 'reason', width: 180, minWidth: 110 },
+                  { title: '分配金额（元）', dataIndex: 'amount', width: 144, minWidth: 126, align: 'right', className: 'ui-money ui-money-primary' },
+                  { title: '状态', key: 'status', width: 128, minWidth: 100, render: (_, l) => statusName[l.row.status] },
                 ]}
               />
             ),
           },
           ...(view && (adjustments.length || tab === 'adjustments') ? [{
             key: 'adjustments', label: '绩效调整记录',
-            children: <AdjustmentRecords entries={adjustments} view={view}
+            children: <AdjustmentRecords entries={adjustments} view={view} columnWidthsKey={tableWidthsKey('adjustments')}
               onAction={(entry, action, title) => setAdjustment({ row: entry.row, entry, action, title })} />,
           }] : []),
           ...(view?.finance.length
@@ -382,6 +388,7 @@ export default function CasePerformancePage() {
                   children: (
                     <>
                       <Table
+                        columnWidthsKey={tableWidthsKey('finance-summary')}
                         size="small"
                         rowKey="id"
                         dataSource={[...totals.values()]}
@@ -400,17 +407,21 @@ export default function CasePerformancePage() {
                             </>,
                         }}
                         columns={[
-                          { title: '员工编号', dataIndex: 'no' },
-                          { title: '姓名', dataIndex: 'name' },
-                          { title: '案件数', render: (_, t) => new Set([...t.cases.map(row => row.caseId), ...t.changes.map(entry => entry.row.caseId)]).size },
+                          { title: '员工编号', dataIndex: 'no', width: 130, minWidth: 90 },
+                          { title: '姓名', dataIndex: 'name', width: 140, minWidth: 90 },
+                          { title: '案件数', key: 'caseCount', width: 112, minWidth: 90, render: (_, t) => new Set([...t.cases.map(row => row.caseId), ...t.changes.map(entry => entry.row.caseId)]).size },
                           {
                             title: '已确认可入薪及已发放合计（元）',
+                            key: 'total',
+                            width: 275,
+                            minWidth: 240,
                             render: (_, t) => displayCents(t.amount),
                           },
                         ]}
                       />
                       <h3>入薪结算单</h3>
                       <Table
+                        columnWidthsKey={tableWidthsKey('payroll-settlements')}
                         size="small"
                         rowKey="id"
                         dataSource={financeRows}
@@ -426,28 +437,31 @@ export default function CasePerformancePage() {
                           }),
                         }}
                         columns={[
-                          { title: '案件', render: (_, r) => sourceCell(r) },
-                          { title: '金额（元）', dataIndex: 'pool' },
+                          { title: '案件', key: 'case', width: 260, minWidth: 152, render: (_, r) => sourceCell(r) },
+                          { title: '金额（元）', dataIndex: 'pool', width: 128, minWidth: 112 },
                           {
                             title: '工资批次',
+                            key: 'batch',
+                            width: 160,
+                            minWidth: 110,
                             render: (_, r) =>
                               view.batches.find((b) => b.id === r.payrollId)?.title ?? '待导入',
                           },
-                          { title: '状态', render: (_, r) => r.needsReceiptRecheck
+                          { title: '状态', key: 'status', width: 152, minWidth: 112, render: (_, r) => r.needsReceiptRecheck
                             ? <Tag color="orange">{r.status === 'PAID' ? '历史差额待复核' : '净到账待重算'}</Tag>
                             : statusName[r.status] },
                         ]}
                       />
                       {financeAdjustments.length > 0 && <>
                         <h3>入薪调整记录</h3>
-                        <Table size="small" rowKey="id" dataSource={financeAdjustments}
+                        <Table size="small" rowKey="id" dataSource={financeAdjustments} columnWidthsKey={tableWidthsKey('payroll-adjustments')}
                           rowSelection={{ selectedRowKeys: adjustmentIds, onChange: keys => setAdjustmentIds(keys.map(String)),
                             getCheckboxProps: entry => ({ disabled: entry.status !== 'APPROVED' ||
                               entry.netAmount !== entry.row.currentNetReceived }) }}
                           columns={[
-                            { title: '案件', render: (_, entry) => sourceCell(entry.row) },
-                            { title: '调整金额（元）', render: (_, entry) => adjustmentAmount(entry) },
-                            { title: '状态', render: (_, entry) => adjustmentStatus[entry.status] },
+                            { title: '案件', key: 'case', width: 260, minWidth: 152, render: (_, entry) => sourceCell(entry.row) },
+                            { title: '调整金额（元）', key: 'amount', width: 145, minWidth: 126, render: (_, entry) => adjustmentAmount(entry) },
+                            { title: '状态', key: 'status', width: 128, minWidth: 100, render: (_, entry) => adjustmentStatus[entry.status] },
                           ]} />
                       </>}
                       <Space wrap>
@@ -475,6 +489,7 @@ export default function CasePerformancePage() {
         <SettlementEditor
           view={view}
           period={period}
+          columnWidthsKey={tableWidthsKey('editor')}
           refresh={refresh}
           openExisting={(p, caseNo) => {
             setEdit(undefined);
