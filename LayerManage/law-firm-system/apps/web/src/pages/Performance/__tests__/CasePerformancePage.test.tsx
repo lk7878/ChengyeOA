@@ -1,7 +1,9 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { expect, test, vi } from 'vitest';
+import { post } from '@/features/workspaces/api';
 import CasePerformancePage from '../CasePerformancePage';
+import { SettlementSharing } from '../SettlementSharing';
 import type { PayView } from '../case-pay-types';
 
 const auth = vi.hoisted(() => ({
@@ -12,9 +14,9 @@ vi.mock('@/stores/authStore', () => ({
   useAuthStore: (select: (state: typeof auth) => unknown) => select(auth),
 }));
 
-const extraView = vi.hoisted(() => ({ data: {} as Partial<PayView> }));
+const extraView = vi.hoisted(() => ({ data: {} as Partial<PayView>, sharing: {} as unknown }));
 vi.mock('@/features/workspaces/api', () => ({
-  get: async () => ({
+  get: async (path: string) => path.endsWith('/shares') ? extraView.sharing : ({
     person: { id: 'employee', name: '测试律师', employeeNo: '001' },
     canPersonal: true,
     leads: [],
@@ -70,6 +72,50 @@ test('案件结算保留横向空间，拖拽列宽按账号和表格恢复', as
   } finally {
     auth.authorization.userId = 'account-a';
   }
+});
+
+test('仅有个人共享明细时进入成员分配页，只展示案件编号、本人金额和状态', async () => {
+  extraView.data = {
+    sharedLines: [{
+      settlementId: 'settlement', employeeId: 'employee', caseNo: 'TEST-001', teamId: null,
+      name: '测试律师', employeeNo: '001', amount: '3600.00', status: 'SUBMITTED',
+    }],
+  };
+  try {
+    render(<MemoryRouter initialEntries={['/case-performance']}><CasePerformancePage /></MemoryRouter>);
+    expect(await screen.findByText('3600.00')).toBeInTheDocument();
+    expect(screen.getByText('TEST-001')).toBeInTheDocument();
+    expect(screen.getByText('待财务核对')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '成员分配明细' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('columnheader', { name: '可分配总额（元）' })).not.toBeInTheDocument();
+  } finally {
+    extraView.data = {};
+  }
+});
+
+test('共享设置按名单逐人撤销并重新读取授权', async () => {
+  extraView.sharing = { version: 7, canShareEdits: false, shares: [
+    { userId: 'member-a', name: '甲', username: 'reader-a', status: 'ACTIVE', canEdit: false, expiresAt: '2099-01-01' },
+    { userId: 'member-b', name: '乙', username: 'reader-b', status: 'EXPIRED', canEdit: false, expiresAt: '2001-01-01' },
+  ] };
+  const changed = vi.fn();
+  vi.mocked(post).mockImplementationOnce(async () => {
+    extraView.sharing = { version: 8, canShareEdits: false, shares: [
+      { userId: 'member-b', name: '乙', username: 'reader-b', status: 'EXPIRED', canEdit: false, expiresAt: '2001-01-01' },
+    ] };
+    return null as never;
+  });
+  render(<SettlementSharing settlementId="settlement" caseNo="TEST-001" close={vi.fn()} changed={changed} />);
+  const revoke = await screen.findByRole('button', { name: '撤销 甲（reader-a） 的共享' });
+  expect(screen.getByText('已到期')).toBeInTheDocument();
+  fireEvent.click(revoke);
+  fireEvent.click(await screen.findByRole('button', { name: '撤销共享' }));
+  await waitFor(() => expect(post).toHaveBeenCalledWith('/case-performance/settlement/action', {
+    action: 'unshare', userId: 'member-a', version: 7,
+  }));
+  await waitFor(() => expect(screen.queryByText('甲（reader-a）')).not.toBeInTheDocument());
+  expect(screen.getByText('乙（reader-b）')).toBeInTheDocument();
+  expect(changed).toHaveBeenCalledOnce();
 });
 
 test('超级管理员可以从未配置结算规则的律所范围打开基础授权', async () => {

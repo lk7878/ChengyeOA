@@ -21,6 +21,12 @@ export type Line = {
   reason: string;
   amount: string;
 };
+export type SharedPayLine = Pick<Line, 'employeeId' | 'name' | 'employeeNo' | 'amount'> & {
+  settlementId: string;
+  caseNo: string;
+  status: string;
+  teamId: string | null;
+};
 export type Settlement = {
   owner: Person | null;
   responsible?: Person | null;
@@ -114,6 +120,7 @@ export type PayView = {
   directory: Person[];
   costs: { scope: string; period: string; amount: string; version: number }[];
   rows: Settlement[];
+  sharedLines?: SharedPayLine[];
   teams: { id: string; name: string }[];
   editable: string[];
   finance: string[];
