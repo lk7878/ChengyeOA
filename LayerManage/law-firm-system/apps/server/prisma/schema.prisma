@@ -1677,6 +1677,8 @@ model ApprovalSyncRecord {
 }
 
 model PayrollBatch {
+  voidRequests PayrollVoidRequest[] @relation("PayrollVoidOriginal")
+  correctionOf PayrollVoidRequest? @relation("PayrollVoidReplacement")
   caseSettlements CaseSettlement[]
   casePayAdjustments CasePayAdjustment[]
   workflowInstanceId String? @unique
@@ -1695,6 +1697,28 @@ model PayrollBatch {
 
   @@index([ownerUserId, createdAt])
   @@map("payroll_batch")
+}
+
+model PayrollVoidRequest {
+  id              String       @id @default(uuid())
+  batchId         String
+  batch           PayrollBatch @relation("PayrollVoidOriginal", fields: [batchId], references: [id], onDelete: Restrict)
+  replacementId   String?      @unique
+  replacement     PayrollBatch? @relation("PayrollVoidReplacement", fields: [replacementId], references: [id], onDelete: Restrict)
+  requesterId     String
+  reviewerIds     String[]
+  approvedBy      String[]
+  reason          String
+  status          String       @default("PENDING")
+  decisionReason  String?
+  decidedBy       String?
+  decidedAt       DateTime?
+  version         Int          @default(1)
+  createdAt       DateTime     @default(now())
+
+  @@index([batchId, createdAt])
+  @@index([status])
+  @@map("payroll_void_request")
 }
 
 model InventoryItem {

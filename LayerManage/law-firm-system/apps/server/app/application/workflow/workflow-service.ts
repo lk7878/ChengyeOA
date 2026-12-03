@@ -1268,6 +1268,10 @@ export class WorkflowService {
     return {
       ...view,
       registrationRecall: i.businessType === 'CASE_REGISTRATION' ? await registrationRecallInfo(this.db, this.actor, i.id) : null,
+      payrollVoidStatus: i.businessType === 'PAYROLL' ? (await this.db.payrollVoidRequest.findFirst({
+        where: { batch: { workflowInstanceId: i.id }, status: { in: ['PENDING', 'APPROVED'] } },
+        select: { status: true },
+      }))?.status : undefined,
       nextApproverIds: isOffice(i.businessType) ? (i.selections as Values).followup ?? [] : undefined,
       businessLink:
         isOffice(i.businessType) ? '/office-operations' :

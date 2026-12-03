@@ -1,3 +1,4 @@
+import { lockPayrollBatch, payrollVoidBlocksPayment } from './payroll-batch-lock';
 import type { CasePayAdjustment, Prisma } from '@prisma/client';
 import { check } from '../../domain/workflow/schema';
 import { object, text } from '../collaboration/collaboration-policy';
@@ -29,6 +30,10 @@ export async function adjustCasePay(service: SettlementService, settlementId: st
   const action = text(b.action);
   const userId = service.actor.userId;
   return service.db.$transaction(async tx => {
+    if (action === 'record') {
+      check(typeof b.payrollId === 'string' && b.payrollId, '请刷新调整记录后重新登记发放', 409);
+      await lockPayrollBatch(tx, b.payrollId);
+    }
     await tx.$queryRaw`SELECT id FROM case_settlement WHERE id=${settlementId} FOR UPDATE`;
     const access = await service.rights(tx);
     const original = await tx.caseSettlement.findFirst({
@@ -46,6 +51,9 @@ export async function adjustCasePay(service: SettlementService, settlementId: st
         !!access.employeeId && original.teamId !== null && access.memberTeams.includes(original.teamId) && original.case.lawyerId === access.employeeId;
       check(finance || responsible, '仅结算负责人或获授权财务可发起调整', 403);
       check(original.status === 'PAID' || originalApproved, '仅工资已审批或已发放的结算可发起调整', 409);
+      if (original.payrollId) {
+        check(!await payrollVoidBlocksPayment(tx, original.payrollId), '原工资批次正在作废审核或已作废', 409);
+      }
       check(!original.adjustments.some(row => !['RETURNED', 'RECORDED'].includes(row.status)),
         '本案已有办理中的调整', 409);
       const period = payPeriod(b.period);
@@ -121,6 +129,8 @@ export async function adjustCasePay(service: SettlementService, settlementId: st
       status = 'RETURNED';
     } else if (action === 'record') {
       check(finance && row.status === 'IN_PAYROLL' && row.payrollId, '当前调整不可登记发放', 403);
+      check(row.payrollId === b.payrollId, '工资批次已变更，请刷新后核对', 409);
+      check(!await payrollVoidBlocksPayment(tx, row.payrollId), '该工资批次正在作废审核或已作废，不能登记发放', 409);
       await requireCurrentAdjustmentReceipts(tx, [{ ...row, settlement: original }]);
       const batch = await tx.payrollBatch.findUniqueOrThrow({ where: { id: row.payrollId }, include: { workflow: true, instance: true } });
       check((batch.workflow ?? batch.instance)?.status === 'APPROVED', '请先完成工资审批', 409);

@@ -74,7 +74,7 @@ export function AdjustmentDialog({ row, view, entry, action, title, period, clos
           });
         } else {
           await post(payUrl + '/' + row.id + '/adjustment',
-            { ...values, action, id: entry?.id, version: entry?.version });
+            { ...values, action, id: entry?.id, version: entry?.version, ...(action === 'record' ? { payrollId: entry?.payrollId } : {}) });
         }
         saved(action === 'create' ? values.period : undefined);
       } catch (failure) {

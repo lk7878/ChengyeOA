@@ -1,12 +1,46 @@
 import request from './request';
 import type { ApiResponse } from '@/types';
 import type { ApprovalAttachment } from './approval-materials';
+type PayrollBatchReference = { id: string; title: string; period: string };
+export interface PayrollVoidRecord {
+  id: string;
+  version: number;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'WITHDRAWN';
+  reason: string;
+  createdAt: string;
+  requesterName?: string;
+  decidedAt?: string;
+  deciderName?: string;
+  decisionReason?: string;
+  reviewerIds: string[];
+  approvedBy: string[];
+  replacement?: PayrollBatchReference;
+}
+export interface PayrollVoidReview {
+  id: string;
+  version: number;
+  title: string;
+  period: string;
+  reason: string;
+  originalApprovalId?: string;
+  requestedBy?: string;
+  createdAt: string;
+  canReview: boolean;
+  signed: number;
+  required: number;
+}
 export interface PayrollBatch {
   id: string;
   title: string;
   period: string;
   version: number;
   draftEditable: boolean;
+  canDeleteDraft?: boolean;
+  hasPayrollHistory?: boolean;
+  canRequestVoid?: boolean;
+  hasPayment?: boolean;
+  voidRequest?: PayrollVoidRecord | null;
+  correctionOf?: PayrollBatchReference | null;
   attachmentId: string;
   attachment: ApprovalAttachment;
   instance: { id: string; status: string } | null;
@@ -46,6 +80,11 @@ export const integrationApi = {
     request.patch<ApiResponse<PayrollBatch>>(`/v1/payroll-batches/${id}/period`, data),
   deletePayrollDraft: (id: string, version: number) =>
     request.delete<ApiResponse<{ id: string }>>(`/v1/payroll-batches/${id}`, { data: { version } }),
+  submitPayrollVoid: (id: string, data: { version: number; reason: string; confirmedUnpaid: boolean }) =>
+    request.post<ApiResponse<{ id: string }>>(`/v1/payroll-batches/${id}/void-requests`, data),
+  payrollVoidInbox: () => request.get<ApiResponse<PayrollVoidReview[]>>('/v1/payroll-void-requests'),
+  decidePayrollVoid: (id: string, data: { version: number; action: 'approve' | 'reject' | 'withdraw'; reason?: string; confirmedUnpaid?: boolean }) =>
+    request.post<ApiResponse<{ status: string; replacementId?: string }>>(`/v1/payroll-void-requests/${id}/decision`, data),
   ledger: (page = 1, target?: string) =>
     request.get<ApiResponse<{ list: LedgerRow[]; total: number }>>('/v1/approval-ledger', {
       params: { page, target },
