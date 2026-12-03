@@ -65,9 +65,10 @@ test('team and personal case selection, unique master, allocation, sharing and a
       member = await person('M', ['performance.read']);
     const reviewer = await person('主任', ['approval.read', 'approval.process', 'performance.read']);
     const f = await person('财务', [
-      'performance.read',
-      'performance.create',
-      'performance.update',
+      'case.read',
+      'payroll.read',
+      'payroll.create',
+      'payroll.update',
       'approval.read',
       'approval.apply',
       'approval.process',
@@ -353,7 +354,12 @@ test('team and personal case selection, unique master, allocation, sharing and a
     });
     const payroll = new PayrollService(db, { actorUserId: f.actor.userId }, f.actor);
     const batch = await payroll.save({ period, title: '工资验收', attachmentId: file.id });
-    await assert.rejects(bindEarnings(b, batch.id, { ids: [id, idB], version: 1 }));
+    assert.equal((await f.view(period)).canImportPayroll, true);
+    const unassigned = new SettlementService(db, {
+      ...b.actor, permissionCodes: [...b.actor.permissionCodes, 'payroll.read', 'payroll.update', 'approval.apply'],
+    });
+    assert.equal((await unassigned.view(period)).canImportPayroll, false);
+    await assert.rejects(bindEarnings(unassigned, batch.id, { ids: [id, idB], version: 1 }));
     await db.refundAllocation.updateMany({ where: { refundId: originalRefund.id }, data: { amount: 5000 } });
     await assert.rejects(bindEarnings(f, batch.id, { ids: [id, idB], version: 1 }), /净到账已变化/);
     await db.refundAllocation.updateMany({ where: { refundId: originalRefund.id }, data: { amount: 3000 } });

@@ -3,6 +3,7 @@ import { requireCurrentSettlementReceipts, settlementReceiptIsCurrent } from './
 import { handlingLawyers } from '../case/handling-lawyer';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { AuthorizationContextLoader } from '../authorization/authorization-context-loader';
+import { canManagePayroll } from './payroll-access';
 import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
 import { DataScopeService } from '../authorization/data-scope-service';
 import { buildContractScopeWhere } from '../contract/contract-scope';
@@ -203,12 +204,9 @@ export class SettlementService {
           orderBy: { username: 'asc' },
         })
       : [];
-    const canPayroll =
-      this.actor.permissionCodes.includes('performance.update') &&
-      this.actor.permissionCodes.includes('approval.apply') &&
-      this.actor.permissionCodes.includes('performance.read');
+    const canImportPayroll = r.finance.length > 0 && canManagePayroll(this.actor);
     const drafts =
-      canPayroll && r.finance.length
+      canImportPayroll
         ? await this.db.payrollBatch.findMany({
             where: { ownerUserId: this.actor.userId, period, instanceId: null, workflowInstanceId: null },
             select: { id: true, title: true, version: true },
@@ -306,6 +304,7 @@ export class SettlementService {
           scopeId: FIRM_POLICY, routingVersion: r.firmRoutingVersion, ...routingFields(r.firmRouting),
         } : null,
       },
+      canImportPayroll,
       drafts,
       batches: batches.map((b) => ({
         id: b.id,

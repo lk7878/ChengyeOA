@@ -390,6 +390,9 @@ export const PERMISSION_CATALOG = Object.freeze([
   permission('case.communication.create', '记录案件沟通', 'ACTION', 'case', 'communication.create', 'MEDIUM'),
   // resource 'performance' 新增——绩效为业务资源（员工考核记录，create=PENDING→confirm=CONFIRMED）。
   permission('performance.read', '查看绩效', 'ACTION', 'performance', 'read', 'MEDIUM'),
+  permission('payroll.read', '查看工资表与审批', 'ACTION', 'payroll', 'read', 'HIGH'),
+  permission('payroll.create', '上传并创建工资草稿', 'ACTION', 'payroll', 'create', 'HIGH'),
+  permission('payroll.update', '编辑工资草稿及导入案件绩效', 'ACTION', 'payroll', 'update', 'HIGH'),
   permission('performance.create', '录入绩效', 'ACTION', 'performance', 'create', 'MEDIUM'),
   permission('performance.confirm', '确认绩效', 'ACTION', 'performance', 'confirm', 'MEDIUM'),
   // SPEC-042：案件文件/证据——resource 沿用 'case'，action file.read/file.manage。

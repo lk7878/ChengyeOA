@@ -3,7 +3,8 @@ import { lockCaseReceiptLedger } from '../finance/case-net-receipts';
 import { requireCurrentSettlementReceipts } from '../performance/settlement-receipt-basis';
 import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
-import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
+import { AuthorizationContext } from '../authorization/authorization-service';
+import { requirePayrollPermission } from '../performance/payroll-access';
 import { check, WorkflowSchema } from '../../domain/workflow/schema';
 
 export async function preparePayroll(
@@ -13,8 +14,8 @@ export async function preparePayroll(
   version: number | undefined,
   schema: WorkflowSchema,
 ) {
-  new AuthorizationService().requireAction(actor, 'performance.update');
-  new AuthorizationService().requireAction(actor, 'performance.read');
+  requirePayrollPermission(actor, 'update');
+  requirePayrollPermission(actor, 'read');
   await tx.$queryRaw`SELECT id FROM payroll_batch WHERE id=${id} FOR UPDATE`;
   const row = await tx.payrollBatch.findFirst({
     where: { id, ownerUserId: actor.userId },

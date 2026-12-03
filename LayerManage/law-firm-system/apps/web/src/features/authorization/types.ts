@@ -193,6 +193,9 @@ export const PERMISSION_CODES = [
   'case.communication.create',
   // SPEC-037 Task 3 追加（镜像服务端 authorization-types.ts PERMISSION_CODES 尾段；绩效域三码——
   // 合计 +3 码，服务端计数 129→132；Performance 页列表/录入/确认按钮门控 + 角色授予目录）
+  'payroll.read',
+  'payroll.create',
+  'payroll.update',
   'performance.read',
   'performance.create',
   'performance.confirm',

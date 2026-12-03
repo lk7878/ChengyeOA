@@ -205,7 +205,7 @@ export default function CasePerformancePage() {
           prompt(row, 'paid', '登记已发放')}
         {row.canAdjust && row.canStartAdjustment &&
           <Button size="small" onClick={() => setAdjustment({ row, action: 'create', title: '发起绩效调整' })}>发起绩效调整</Button>}
-        {finance &&
+        {finance && view?.canImportPayroll &&
           linked?.owner &&
           ['DRAFT', 'REJECTED', 'WITHDRAWN'].includes(linked.status) &&
           prompt(row, 'release', '撤销整批入薪')}
@@ -448,7 +448,7 @@ export default function CasePerformancePage() {
                           selectedRowKeys: ids,
                           onChange: (keys) => setIds(keys.map(String)),
                           getCheckboxProps: (r) => ({
-                            disabled: !!r.needsReceiptRecheck ||
+                            disabled: !view.canImportPayroll || !!r.needsReceiptRecheck ||
                               (r.status !== 'CONFIRMED' &&
                               !['REJECTED', 'WITHDRAWN'].includes(
                                 view.batches.find((b) => b.id === r.payrollId)?.status ?? '',
@@ -475,7 +475,7 @@ export default function CasePerformancePage() {
                         <h3>入薪调整记录</h3>
                         <Table size="small" rowKey="id" dataSource={financeAdjustments} columnWidthsKey={tableWidthsKey('payroll-adjustments')}
                           rowSelection={{ selectedRowKeys: adjustmentIds, onChange: keys => setAdjustmentIds(keys.map(String)),
-                            getCheckboxProps: entry => ({ disabled: entry.status !== 'APPROVED' ||
+                            getCheckboxProps: entry => ({ disabled: !view.canImportPayroll || entry.status !== 'APPROVED' ||
                               entry.netAmount !== entry.row.currentNetReceived }) }}
                           columns={[
                             { title: '案件', key: 'case', width: 260, minWidth: 152, render: (_, entry) => sourceCell(entry.row) },
@@ -483,17 +483,21 @@ export default function CasePerformancePage() {
                             { title: '状态', key: 'status', width: 128, minWidth: 100, render: (_, entry) => adjustmentStatus[entry.status] },
                           ]} />
                       </>}
+                      {!view.canImportPayroll && (
+                        <Alert type="info" showIcon title="导入案件绩效需要工资办理及审批发起权限，请联系角色管理员。" />
+                      )}
                       <Space wrap>
                         <Link to="/payroll">工资表与审批</Link>
                         <Select
                           aria-label="工资草稿"
+                          disabled={!view.canImportPayroll}
                           placeholder="选择本月工资草稿"
                           style={{ minWidth: 180 }}
                           value={batch}
                           options={view.drafts.map((d) => ({ value: d.id, label: d.title }))}
                           onChange={setBatch}
                         />
-                        <Button disabled={!batch || !ids.length && !adjustmentIds.length} onClick={() => setImporting(true)}>
+                        <Button disabled={!view.canImportPayroll || !batch || !ids.length && !adjustmentIds.length} onClick={() => setImporting(true)}>
                           导入所选记录
                         </Button>
                       </Space>

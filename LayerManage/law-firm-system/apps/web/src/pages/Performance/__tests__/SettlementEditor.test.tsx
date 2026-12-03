@@ -37,6 +37,7 @@ const view: PayView = {
   finance: [],
   admin: false,
   accounts: [],
+  canImportPayroll: false,
   drafts: [],
   batches: [],
 };

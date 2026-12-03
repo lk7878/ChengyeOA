@@ -21,11 +21,12 @@ const labels: Record<string, string> = {
 
 export default function PayrollPanel() {
   const canCreate = useAuthStore(
-    (s) => s.hasPermission('performance.create') && s.hasPermission('approval.apply'),
+    (s) => (s.hasPermission('payroll.create') || s.hasPermission('performance.create')) && s.hasPermission('approval.apply'),
   );
   const canUpdate = useAuthStore(
-    (s) => s.hasPermission('performance.update') && s.hasPermission('approval.apply'),
+    (s) => (s.hasPermission('payroll.update') || s.hasPermission('performance.update')) && s.hasPermission('approval.apply'),
   );
+  const canReadApprovals = useAuthStore(s => s.hasPermission('approval.read'));
   const [rows, setRows] = useState<PayrollBatch[]>([]),
     [total, setTotal] = useState(0),
     [page, setPage] = useState(1);
@@ -176,10 +177,10 @@ export default function PayrollPanel() {
                 <Button type="link" onClick={() => void download(r)}>
                   下载
                 </Button>
-                {!r.instance && canUpdate && (
+                {!r.instance && canUpdate && canReadApprovals && (
                   <Link to={'/approvals?payroll=' + encodeURIComponent(r.id)}>发起审批</Link>
                 )}
-                {r.instance && <Link to={'/approvals?instance=' + r.instance.id}>查看审批</Link>}
+                {r.instance && canReadApprovals && <Link to={'/approvals?instance=' + r.instance.id}>查看审批</Link>}
                 {canCreate && (
                   <Button
                     type="link"

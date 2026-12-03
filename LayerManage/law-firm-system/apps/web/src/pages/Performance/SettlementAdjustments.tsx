@@ -43,7 +43,7 @@ export function AdjustmentRecords({ entries, view, onAction, columnWidthsKey }: 
             entry.canReview && entry.status === 'REVIEW') && button('return', '退回调整')}
           {entry.row.canFinance && entry.status === 'IN_PAYROLL' && batch?.status === 'APPROVED' && button('record', '登记已发放')}
           {entry.row.canFinance && entry.status === 'IN_PAYROLL' && batch?.owner &&
-            ['DRAFT', 'REJECTED', 'WITHDRAWN'].includes(batch.status) && button('release', '撤销整批入薪')}
+            view.canImportPayroll && ['DRAFT', 'REJECTED', 'WITHDRAWN'].includes(batch.status) && button('release', '撤销整批入薪')}
         </Space>;
       } },
     ]} />;
