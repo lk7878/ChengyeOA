@@ -4,6 +4,7 @@ import Modal from '@/components/DraggableModal';
 import { Link } from 'react-router';
 import Table from '@/components/ResizableTable';
 import { showRequestError } from '@/api/errors';
+import { PayrollCorrectionHistory, PayrollCorrectionRequest } from './PayrollCorrection';
 import { integrationApi, type PayrollBatch } from '@/api/business-integration';
 import {
   approvalMaterialsApi,
@@ -37,6 +38,8 @@ export default function PayrollPanel() {
   const [periodEdit, setPeriodEdit] = useState<{ row: PayrollBatch; period: string }>();
   const [correctedPeriod, setCorrectedPeriod] = useState<string>();
   const [deleting, setDeleting] = useState<PayrollBatch>();
+  const [voiding, setVoiding] = useState<PayrollBatch>();
+  const [historyId, setHistoryId] = useState<string>();
   const [open, setOpen] = useState(false),
     [file, setFile] = useState<ApprovalAttachment>();
   const [editing, setEditing] = useState<{ row: PayrollBatch; bytes: ArrayBuffer }>(),
@@ -164,7 +167,7 @@ export default function PayrollPanel() {
       <Alert
         showIcon
         type="info"
-        title="工资表支持 XLSX 上传、在线编辑、保存和下载。已提交审批的版本保留不变，可复制为新草稿重新申请。"
+        title="工资表支持 XLSX 上传、在线编辑、保存和下载。双击可编辑草稿的工资月份，保存后继续办理。"
         description="文件仅上传者及对应审批参与人可读取。Excel 公式单元格只读，修改数值后请在 Excel 中重新计算公式；审批通过只记为待发放。"
         style={{ marginBottom: 16 }}
       />
@@ -237,7 +240,10 @@ export default function PayrollPanel() {
             key: 'status',
             width: 150,
             render: (_, r) => (
-              <Tag>{r.instance ? labels[r.instance.status] || r.instance.status : '草稿'}</Tag>
+              <Tag color={r.voidRequest?.status === 'PENDING' ? 'orange' : undefined}>
+                {r.voidRequest?.status === 'APPROVED' ? '已作废' : r.voidRequest?.status === 'PENDING' ? '作废审核中' :
+                  r.hasPayment ? '已有发放登记' : r.instance ? labels[r.instance.status] || r.instance.status : '草稿'}
+              </Tag>
             ),
           },
           {
@@ -256,13 +262,32 @@ export default function PayrollPanel() {
                   <Link to={'/approvals?payroll=' + encodeURIComponent(r.id)}>发起审批</Link>
                 )}
                 {r.instance && canReadApprovals && <Link to={'/approvals?instance=' + r.instance.id}>查看审批</Link>}
-                {r.draftEditable && canUpdate && (
+                {r.draftEditable && canUpdate && r.canDeleteDraft !== false && (
                   <Button type="link" danger disabled={busy} onClick={() => setDeleting(r)}>删除草稿</Button>
                 )}
-                {canCreate && (
+                {r.canRequestVoid && canUpdate && <Button type="link" danger disabled={busy} onClick={() => setVoiding(r)}>申请作废并更正</Button>}
+                {(r.voidRequest || r.correctionOf) && <Button type="link" onClick={() => setHistoryId(r.id)}>更正记录</Button>}
+                {r.voidRequest?.status === 'PENDING' && canUpdate && <Button type="link" onClick={() => {
+                  const pending = r.voidRequest!;
+                  Modal.confirm({
+                    title: '撤回工资作废申请？', okText: '撤回申请', cancelText: '取消',
+                    content: '撤回后原批次恢复办理。',
+                    onOk: async () => {
+                      try {
+                        await integrationApi.decidePayrollVoid(pending.id, { action: 'withdraw', version: pending.version });
+                        await load();
+                      } catch (cause) {
+                        showRequestError(cause);
+                        await load();
+                      }
+                    },
+                  });
+                }}>撤回作废申请</Button>}
+                {canCreate && !r.hasPayrollHistory && r.voidRequest?.status !== 'PENDING' && r.voidRequest?.status !== 'APPROVED' && (
                   <Button
                     type="link"
                     disabled={busy}
+                    title="只复制工资文件和月份，原批次状态不变"
                     onClick={async () => {
                       setBusy(true);
                       try {
@@ -288,6 +313,9 @@ export default function PayrollPanel() {
           },
         ]}
       />
+      {voiding && <PayrollCorrectionRequest batch={voiding} close={() => setVoiding(undefined)}
+        saved={() => { setVoiding(undefined); void load(); }} />}
+      {historyId && <PayrollCorrectionHistory key={historyId} id={historyId} close={() => setHistoryId(undefined)} navigateTo={setHistoryId} />}
       <Modal title="删除工资草稿" open={!!deleting} onOk={() => void deleteDraft()} onCancel={() => {
         if (!busy) setDeleting(undefined);
       }} confirmLoading={busy} okText="删除" okButtonProps={{ danger: true }} cancelText="取消">

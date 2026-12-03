@@ -57,6 +57,6 @@ export default class CasePerformanceController extends Controller {
     this.ok(await releaseEarnings(this.settlements(), this.ctx.params.id, this.ctx.request.body));
   }
   async paid() {
-    this.ok(await markPaid(this.settlements(), this.ctx.params.id));
+    this.ok(await markPaid(this.settlements(), this.ctx.params.id, this.ctx.request.body));
   }
 }

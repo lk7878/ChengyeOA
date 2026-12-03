@@ -1,3 +1,4 @@
+import { PayrollVoidInbox } from '../../Performance/PayrollCorrection';
 import RegistrationRecallAction from '@/features/workspaces/RegistrationRecallAction';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
@@ -34,8 +35,8 @@ interface Stat {
   syncFailures: number;
 }
 const initOptions: Options = { users: [], roles: [], hooks: [] };
-function approvalTab(value: string | null, manage: boolean): string {
-  const allowed = ['TODO', 'DONE', 'APPLIED', 'CC', ...(manage ? ['ALL', 'DESIGN', 'MONITOR'] : [])];
+function approvalTab(value: string | null, manage: boolean, process: boolean): string {
+  const allowed = ['TODO', 'DONE', 'APPLIED', 'CC', ...(process ? ['PAYROLL_VOID'] : []), ...(manage ? ['ALL', 'DESIGN', 'MONITOR'] : [])];
   return value && allowed.includes(value) ? value : 'TODO';
 }
 export default function VisualApprovals() {
@@ -47,7 +48,7 @@ export default function VisualApprovals() {
   const navigate = useNavigate();
   const payrollId = params.get('payroll');
   const [payroll, setPayroll] = useState<PayrollBatch>();
-  const tab = approvalTab(params.get('role'), manage);
+  const tab = approvalTab(params.get('role'), manage, process);
   const [options, setOptions] = useState<Options>(initOptions),
     [ownRoles, setOwnRoles] = useState<string[]>([]),
     [definitions, setDefinitions] = useState<Definition[]>([]),
@@ -123,7 +124,7 @@ export default function VisualApprovals() {
   }, [apply, manage, refresh]);
   useEffect(() => {
     let active = true;
-    if (tab === 'DESIGN') return;
+    if (tab === 'DESIGN' || tab === 'PAYROLL_VOID') return;
     if (tab === 'MONITOR') {
       get<Stat>('/workflows/stats')
         .then((r) => {
@@ -428,6 +429,7 @@ export default function VisualApprovals() {
               </>
             ),
           })),
+          ...(process ? [{ key: 'PAYROLL_VOID', label: '工资作废审核', children: <PayrollVoidInbox /> }] : []),
           ...(manage
             ? [
                 {
@@ -692,6 +694,8 @@ export default function VisualApprovals() {
                 </Button>
               )}
             </Space>
+            {detail.payrollVoidStatus && <Alert type="warning" showIcon
+              title={detail.payrollVoidStatus === 'APPROVED' ? '该工资批次已作废，原审批作为历史保留' : '该工资批次正在作废审核，暂停登记发放'} />}
             {detail.correctionOf && (
               <p>
                 更正原申请：

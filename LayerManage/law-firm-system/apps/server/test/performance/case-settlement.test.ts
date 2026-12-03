@@ -15,6 +15,7 @@ import {
   markPaid,
   releaseEarnings,
 } from '../../app/application/performance/settlement-payroll';
+import { PayrollVoidService } from '../../app/application/performance/payroll-void';
 import { PayrollService } from '../../app/application/performance/payroll-service';
 import { WorkflowService } from '../../app/application/workflow/workflow-service';
 import { PerformanceService } from '../../app/application/performance/performance-service';
@@ -385,7 +386,11 @@ test('team and personal case selection, unique master, allocation, sharing and a
     await assert.rejects(
       payroll.save({ period, title: '修改', attachmentId: file.id, version: merged.version }, batch.id),
     );
-    await assert.rejects(markPaid(f, id), /审批/);
+    async function recordPayment(settlementId: string, payrollId: string) {
+      const row = await db.caseSettlement.findUniqueOrThrow({ where: { id: settlementId } });
+      return markPaid(f, settlementId, { payrollId, version: row.version });
+    }
+    await assert.rejects(recordPayment(id, batch.id), /审批/);
     const schema: WorkflowSchema = {
       fields: [{ key: 'title', label: '标题', type: 'text' }],
       nodes: [
@@ -427,6 +432,71 @@ test('team and personal case selection, unique master, allocation, sharing and a
       { action: 'APPROVE', version: instance.version },
       randomUUID(),
     );
+    const financeVoid = new PayrollVoidService(db, f.actor);
+    const reviewerVoid = new PayrollVoidService(db, reviewer.actor);
+    async function submitVoid(payrollId: string) {
+      const current = await payroll.get(payrollId);
+      return financeVoid.submit(payrollId, { version: current.version, reason: '测试整批更正', confirmedUnpaid: true });
+    }
+    const initialApproved = await payroll.get(batch.id);
+    await assert.rejects(financeVoid.submit(batch.id, {
+      version: initialApproved.version, reason: '缺少确认', confirmedUnpaid: false,
+    }), /未发放/);
+    await assert.rejects(new PayrollVoidService(db, admin.actor).submit(batch.id, {
+      version: initialApproved.version, reason: '越权申请', confirmedUnpaid: true,
+    }), /不可访问/);
+    const withdrawn = await submitVoid(batch.id);
+    assert.equal((await f.view(period)).batches.find(row => row.id === batch.id)?.status, 'VOID_PENDING');
+    await assert.rejects(recordPayment(id, batch.id), /作废审核/);
+    await assert.rejects(financeVoid.decide(withdrawn.id, { action: 'approve', version: 1, confirmedUnpaid: true }), /不可访问/);
+    await financeVoid.decide(withdrawn.id, { action: 'withdraw', version: 1 });
+    assert.equal((await f.view(period)).batches.find(row => row.id === batch.id)?.status, 'APPROVED');
+    const rejected = await submitVoid(batch.id);
+    await reviewerVoid.decide(rejected.id, { action: 'reject', version: 1, reason: '测试退回' });
+    const requested = await submitVoid(batch.id);
+    assert.deepEqual((await reviewerVoid.assigned()).map(item => item.id), [requested.id]);
+    assert.equal((await new WorkflowService(db, reviewer.actor).detail(instance.id)).payrollVoidStatus, 'PENDING');
+    const reviewerGrant = await db.rolePermission.findFirstOrThrow({ where: {
+      permission: { code: 'approval.process' },
+      role: { userRoles: { some: { userId: reviewer.actor.userId } } },
+    } });
+    await db.rolePermission.delete({ where: { id: reviewerGrant.id } });
+    await assert.rejects(reviewerVoid.decide(requested.id, { action: 'approve', version: 1, confirmedUnpaid: true }),
+      { code: 'PERMISSION_DENIED' });
+    await db.rolePermission.create({ data: reviewerGrant });
+    await assert.rejects(submitVoid(batch.id), /已有作废流程/);
+    const outcomesVoid = await Promise.allSettled([1, 2].map(() =>
+      reviewerVoid.decide(requested.id, { action: 'approve', version: 1, confirmedUnpaid: true })));
+    const approvedVoid = outcomesVoid.find(result => result.status === 'fulfilled');
+    assert.ok(approvedVoid?.value.replacementId);
+    assert.equal(outcomesVoid.filter(result => result.status === 'fulfilled').length, 1);
+    const replacementId = approvedVoid.value.replacementId;
+    const invalidated = await payroll.get(batch.id);
+    assert.equal(invalidated.instance?.status, 'APPROVED');
+    assert.equal(invalidated.attachmentId, merged.attachmentId);
+    assert.equal(invalidated.voidRequest?.status, 'APPROVED');
+    assert.equal((await new WorkflowService(db, reviewer.actor).detail(instance.id)).payrollVoidStatus, 'APPROVED');
+    assert.equal(invalidated.voidRequest?.replacementId, replacementId);
+    const replacement = await payroll.get(replacementId);
+    assert.equal(replacement.correctionOf?.id, batch.id);
+    assert.equal(replacement.draftEditable, true);
+    assert.equal(replacement.canDeleteDraft, false);
+    const original = await db.approvalAttachment.findUniqueOrThrow({ where: { id: replacement.attachmentId } });
+    assert.deepEqual(original.bytes, bytes);
+    await assert.rejects(payroll.remove(replacementId, { version: replacement.version }), { code: 'PAYROLL_CORRECTION_LINKED' });
+    const wrongMonth = await payroll.changePeriod(replacementId, { version: replacement.version, period: '2026-12' });
+    await assert.rejects(bindEarnings(f, replacementId, { version: wrongMonth.version, ids: [id, idB] }));
+    const rightMonth = await payroll.changePeriod(replacementId, { version: wrongMonth.version, period });
+    assert.equal((await f.view(period)).rows.find(row => row.id === id)?.status, 'CONFIRMED');
+    await assert.rejects(recordPayment(id, batch.id), /批次已变更/);
+    await bindEarnings(f, replacementId, { version: rightMonth.version, ids: [id, idB] });
+    await assert.rejects(recordPayment(id, batch.id), /批次已变更/);
+    await assert.rejects(recordPayment(id, replacementId), /审批/);
+    const resubmission = await new WorkflowService(db, f.actor).start({
+      definitionId: definition.id, title: '更正工资', content: { title: '更正工资' },
+      payrollBatchId: replacementId, payrollVersion: (await payroll.get(replacementId)).version,
+    }, randomUUID());
+    await new WorkflowService(db, reviewer.actor).act(resubmission.id, { action: 'APPROVE', version: resubmission.version }, randomUUID());
     await admin.policy({ ...policy, teamId: ta, version: 1, memberRules: [] });
     await assert.rejects(a.save({ ...body, period: '2027-01', caseId: (await matter(a)).id }), /对应规则/);
     const fallbackId = await a.save({ ...body, period: '2027-01', caseId:(await matter(a)).id, policyVersion: 2 });
@@ -508,9 +578,10 @@ test('team and personal case selection, unique master, allocation, sharing and a
     assert.equal(outcomes.filter(r=>r.status==='fulfilled').length,1);
     assert.match(String(outcomes.find(r=>r.status==='rejected')?.reason),/已有结算主单/);
     assert.equal(await db.caseSettlement.count({where:{caseId:raceCase.id}}),1);
-    await markPaid(f, id);
-    assert.equal((await f.view(period)).rows[0].status, 'PAID');
-    assert.equal(await db.operationLog.count({ where: { action: 'CASE_PAY_PAYROLL' } }), 2);
+    await recordPayment(id, replacementId);
+    assert.equal((await f.view(period)).rows.find(row => row.id === id)?.status, 'PAID');
+    await assert.rejects(submitVoid(replacementId), /已有发放登记/);
+    assert.equal(await db.operationLog.count({ where: { action: 'CASE_PAY_PAYROLL' } }), 3);
     const manager = await person('治理负责人', ['performance.casePolicy.manage']);
     const assistant = await person('协作合伙人', ['case.read', 'contract.read']);
     const financeWithCaseAccess = await person('有案件读取的财务', ['case.read', 'performance.read'], false, 'FINANCE');
@@ -622,7 +693,34 @@ test('team and personal case selection, unique master, allocation, sharing and a
       payrollBatchId: adjustmentBatch.id, payrollVersion: adjusted.version,
     }, randomUUID());
     await new WorkflowService(db, reviewer.actor).act(secondApproval.id, { action: 'APPROVE', version: secondApproval.version }, randomUUID());
-    await adjustCasePay(f, id, { action: 'record', id: correctionId, version: 6, reason: '核对发放凭据' });
+    const pendingAdjustmentVoid = await submitVoid(adjustmentBatch.id);
+    const recordAdjustment = (payrollId: string, version: number) => adjustCasePay(f, id, {
+      action: 'record', id: correctionId, version, payrollId, reason: '核对发放凭据',
+    });
+    await assert.rejects(recordAdjustment(adjustmentBatch.id, 6), /作废审核/);
+    const voidAdjustment = await reviewerVoid.decide(pendingAdjustmentVoid.id, {
+      action: 'approve', version: 1, confirmedUnpaid: true,
+    });
+    const restored = await db.casePayAdjustment.findUniqueOrThrow({ where: { id: correctionId } });
+    assert.equal(restored.status, 'APPROVED');
+    assert.equal(restored.payrollId, null);
+    const adjustmentReplacement = await payroll.get(voidAdjustment.replacementId!);
+    await bindEarnings(f, adjustmentReplacement.id, { adjustmentIds: [correctionId], version: adjustmentReplacement.version });
+    const correctionApproval = await new WorkflowService(db, f.actor).start({
+      definitionId: definition.id, title: '更正调整工资', content: { title: '更正调整工资' },
+      payrollBatchId: adjustmentReplacement.id, payrollVersion: (await payroll.get(adjustmentReplacement.id)).version,
+    }, randomUUID());
+    await new WorkflowService(db, reviewer.actor).act(correctionApproval.id, { action: 'APPROVE', version: correctionApproval.version }, randomUUID());
+    const race = await Promise.allSettled([
+      submitVoid(adjustmentReplacement.id),
+      recordAdjustment(adjustmentReplacement.id, restored.version + 1),
+    ]);
+    assert.equal(race.filter(result => result.status === 'fulfilled').length, 1);
+    if (race[0].status === 'fulfilled') {
+      await financeVoid.decide(race[0].value.id, { action: 'withdraw', version: 1 });
+      await recordAdjustment(adjustmentReplacement.id, restored.version + 1);
+    }
+    await assert.rejects(submitVoid(adjustmentReplacement.id), /已有发放登记/);
     assert.equal((await db.casePayAdjustment.findUniqueOrThrow({ where: { id: correctionId } })).status, 'RECORDED');
     const adjustedMetrics = await new PerformanceService(db, { actorUserId: admin.actor.userId }, admin.actor)
       .getBusinessMetrics(rec.id);

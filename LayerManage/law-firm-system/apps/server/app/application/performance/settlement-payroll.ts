@@ -1,3 +1,4 @@
+import { lockPayrollBatch, payrollVoidBlocksPayment } from './payroll-batch-lock';
 import { adjustmentLines, requireCurrentAdjustmentReceipts } from './settlement-adjustment';
 import { lockCaseReceiptLedger, readCaseReceiptTotals } from '../finance/case-net-receipts';
 import { requireCurrentSettlementReceipts, settlementReceiptIsCurrent } from './settlement-receipt-basis';
@@ -165,13 +166,19 @@ export async function bindEarnings(service: SettlementService, batchId: string, 
     { timeout: 30000 },
   );
 }
-export async function markPaid(service: SettlementService, id: string) {
+export async function markPaid(service: SettlementService, id: string, raw: unknown) {
+  const { payrollId, version } = object(raw);
+  check(typeof payrollId === 'string' && payrollId && Number.isSafeInteger(version), '请刷新结算单后重新登记发放', 409);
   return service.db.$transaction(async (tx) => {
+    await lockPayrollBatch(tx, payrollId);
     await tx.$queryRaw`SELECT id FROM case_settlement WHERE id=${id} FOR UPDATE`;
     const r = await service.rights(tx);
     const row = await tx.caseSettlement.findFirst({ where: { id, policyId: { in: r.finance } } });
-    check(row && row.payrollId, '未找到可登记的记录', 404);
+    check(row, '未找到可登记的记录', 404);
+    check(row.payrollId === payrollId, '工资批次已变更，请刷新后核对', 409);
     if (row.status === 'PAID') return;
+    check(row.status === 'IN_PAYROLL' && row.version === version, '结算单已变更，请刷新后核对', 409);
+    check(!await payrollVoidBlocksPayment(tx, payrollId), '该工资批次正在作废审核或已作废，不能登记发放', 409);
     await lockCaseReceiptLedger(tx, [row.caseId]);
     const current = (await readCaseReceiptTotals(tx, [row.caseId])).get(row.caseId);
     if (!settlementReceiptIsCurrent(row, current)) {

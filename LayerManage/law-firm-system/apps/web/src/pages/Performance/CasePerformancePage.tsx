@@ -471,7 +471,9 @@ export default function CasePerformancePage() {
                           },
                           { title: '状态', key: 'status', width: 152, minWidth: 112, render: (_, r) => r.needsReceiptRecheck
                             ? <Tag color="orange">{r.status === 'PAID' ? '历史差额待复核' : '净到账待重算'}</Tag>
-                            : statusName[r.status] },
+                            : view.batches.find(b => b.id === r.payrollId)?.status === 'VOID_PENDING'
+                              ? <Tag color="orange">工资作废审核中</Tag>
+                              : statusName[r.status] },
                         ]}
                       />
                       {financeAdjustments.length > 0 && <>
@@ -565,6 +567,7 @@ export default function CasePerformancePage() {
                       remainder: submitting && remainder > 0n ? displayCents(remainder) : undefined,
                       action: action.kind,
                       version: action.row.version,
+                      ...(action.kind === 'paid' ? { payrollId: action.row.payrollId } : {}),
                     }),
               )
             }

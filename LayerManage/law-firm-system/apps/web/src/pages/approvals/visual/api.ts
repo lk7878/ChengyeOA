@@ -43,6 +43,7 @@ export interface Instance {
   nextApproverIds?: string[];
   relationSnapshots?: import('../../../../../server/app/domain/workflow/relation-display').RelationSnapshots;
   businessType?: string;
+  payrollVoidStatus?: 'PENDING' | 'APPROVED';
   businessLink?: string;
   id: string;
   definitionId: string;

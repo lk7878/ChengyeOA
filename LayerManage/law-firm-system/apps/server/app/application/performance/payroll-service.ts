@@ -25,7 +25,15 @@ export const payrollInclude = {
 const payrollWithLinks = {
   ...payrollInclude,
   _count: { select: { caseSettlements: true, casePayAdjustments: true } },
-} as const;
+  caseSettlements: { where: { status: 'PAID' }, select: { id: true }, take: 1 },
+  casePayAdjustments: { where: { status: 'RECORDED' }, select: { id: true }, take: 1 },
+  voidRequests: {
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    take: 1,
+    include: { replacement: { select: { id: true, title: true, period: true } } },
+  },
+  correctionOf: { select: { batch: { select: { id: true, title: true, period: true } } } },
+} satisfies Prisma.PayrollBatchInclude;
 
 type PayrollWithLinks = Prisma.PayrollBatchGetPayload<{ include: typeof payrollWithLinks }>;
 
@@ -47,9 +55,34 @@ function payrollImports(db: Prisma.TransactionClient, ids: string[]) {
   });
 }
 
-function payrollView(row: PayrollWithLinks, previouslyImported: boolean) {
-  const { _count, ...batch } = row;
-  return { ...batch, instance: batch.workflow ?? batch.instance, draftEditable: !hasBatchLinks(row) && !previouslyImported };
+async function voidAccountNames(db: Prisma.TransactionClient, rows: PayrollWithLinks[]) {
+  const ids = [...new Set(rows.flatMap(row => row.voidRequests.flatMap(request =>
+    [request.requesterId, ...(request.decidedBy ? [request.decidedBy] : [])])))];
+  const users = await db.user.findMany({
+    where: { id: { in: ids } }, select: { id: true, username: true, employee: { select: { name: true } } },
+  });
+  return new Map(users.map(user => [user.id, user.employee?.name ?? user.username]));
+}
+
+function payrollView(row: PayrollWithLinks, previouslyImported: boolean, names = new Map<string, string>()) {
+  const { _count, casePayAdjustments, caseSettlements, voidRequests, correctionOf, ...batch } = row;
+  const instance = batch.workflow ?? batch.instance;
+  const draftEditable = !hasBatchLinks(row) && !previouslyImported;
+  const voidRequest = voidRequests[0] ?? null;
+  const hasPayment = caseSettlements.length > 0 || casePayAdjustments.length > 0;
+  return {
+    ...batch, instance, draftEditable, canDeleteDraft: draftEditable && !correctionOf,
+    hasPayrollHistory: previouslyImported || _count.caseSettlements > 0 || _count.casePayAdjustments > 0,
+    correctionOf: correctionOf?.batch ?? null,
+    voidRequest: voidRequest && {
+      ...voidRequest,
+      requesterName: names.get(voidRequest.requesterId),
+      deciderName: voidRequest.decidedBy ? names.get(voidRequest.decidedBy) : null,
+    },
+    hasPayment,
+    canRequestVoid: instance?.status === 'APPROVED' && !hasPayment &&
+      voidRequest?.status !== 'PENDING' && voidRequest?.status !== 'APPROVED',
+  };
 }
 
 function payrollAuditValues(row: { title: string; period: string; attachmentId: string; version: number }) {
@@ -78,8 +111,9 @@ export class PayrollService {
         orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
       }),
     ]);
-    const imported = new Set((await payrollImports(this.prisma, list.map(row => row.id))).map(log => log.targetId));
-    return { list: list.map(row => payrollView(row, imported.has(row.id))), total, page };
+    const [logs, names] = await Promise.all([payrollImports(this.prisma, list.map(row => row.id)), voidAccountNames(this.prisma, list)]);
+    const imported = new Set(logs.map(log => log.targetId));
+    return { list: list.map(row => payrollView(row, imported.has(row.id), names)), total, page };
   }
   async get(id: string) {
     requirePayrollPermission(this.context, 'read');
@@ -88,7 +122,8 @@ export class PayrollService {
       include: payrollWithLinks,
     });
     if (!row) fileError('APPROVAL_FILE_NOT_FOUND', 404);
-    return payrollView(row, (await payrollImports(this.prisma, [row.id])).length > 0);
+    const [logs, names] = await Promise.all([payrollImports(this.prisma, [row.id]), voidAccountNames(this.prisma, [row])]);
+    return payrollView(row, logs.length > 0, names);
   }
 
   private async lockEditableDraft(tx: Prisma.TransactionClient, id: string, version: number) {
@@ -144,6 +179,7 @@ export class PayrollService {
     const version = normalizeVersion(input.version);
     return this.prisma.$transaction(async tx => {
       const current = await this.lockEditableDraft(tx, id, version);
+      if (current.correctionOf) fileError('PAYROLL_CORRECTION_LINKED', 409);
       await tx.payrollBatch.delete({ where: { id } });
       await this.audit(tx, id, 'PAYROLL_DELETE_DRAFT', payrollAuditValues(current));
       return { id };

@@ -225,6 +225,7 @@ export class SettlementService {
         ownerUserId: true,
         instance: { select: { status: true } },
         workflow: { select: { status: true } },
+        voidRequests: { where: { status: { in: ['PENDING', 'APPROVED'] } }, select: { status: true }, take: 1 },
       },
     });
     const receipts = await readCaseReceiptTotals(this.db, rows.map(row => row.caseId));
@@ -311,7 +312,8 @@ export class SettlementService {
         title: b.title,
         version: b.version,
         owner: b.ownerUserId === this.actor.userId,
-        status: (b.workflow ?? b.instance)?.status ?? 'DRAFT',
+        status: b.voidRequests.length ? (b.voidRequests[0].status === 'APPROVED' ? 'VOIDED' : 'VOID_PENDING') :
+          (b.workflow ?? b.instance)?.status ?? 'DRAFT',
       })),
       policies: r.policies.map((p) => ({
         ...p,

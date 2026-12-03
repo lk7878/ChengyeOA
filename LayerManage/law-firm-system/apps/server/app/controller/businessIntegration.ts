@@ -1,3 +1,4 @@
+import { PayrollVoidService } from '../application/performance/payroll-void';
 import { Controller } from 'egg';
 import { PayrollService, SavePayrollInput } from '../application/performance/payroll-service';
 import { auditActor } from '../application/master-data/master-data-factory';
@@ -31,6 +32,18 @@ export default class BusinessIntegrationController extends Controller {
   }
   async payrollDelete() {
     this.respond(await this.payroll().remove(this.ctx.params.id, this.ctx.request.body));
+  }
+  private payrollVoid() {
+    return new PayrollVoidService(this.ctx.prisma, this.ctx.state.authorization as AuthorizationContext);
+  }
+  async payrollVoidSubmit() {
+    this.respond(await this.payrollVoid().submit(this.ctx.params.id, this.ctx.request.body));
+  }
+  async payrollVoidAssigned() {
+    this.respond(await this.payrollVoid().assigned());
+  }
+  async payrollVoidDecision() {
+    this.respond(await this.payrollVoid().decide(this.ctx.params.id, this.ctx.request.body));
   }
   async bindCase() {
     this.respond(

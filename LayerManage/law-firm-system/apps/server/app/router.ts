@@ -632,6 +632,9 @@ export default (app: Application) => {
   router.put('/api/v1/payroll-batches/:id', requireAnyPermission(payrollPermissions.update), controller.businessIntegration.payrollSave);
   router.patch('/api/v1/payroll-batches/:id/period', requireAnyPermission(payrollPermissions.update), controller.businessIntegration.payrollChangePeriod);
   router.delete('/api/v1/payroll-batches/:id', requireAnyPermission(payrollPermissions.update), controller.businessIntegration.payrollDelete);
+  router.post('/api/v1/payroll-batches/:id/void-requests', requireAnyPermission(payrollPermissions.update), controller.businessIntegration.payrollVoidSubmit);
+  router.get('/api/v1/payroll-void-requests', requirePermission('approval.process'), controller.businessIntegration.payrollVoidAssigned);
+  router.post('/api/v1/payroll-void-requests/:id/decision', requireAnyPermission(['approval.process', ...payrollPermissions.update]), controller.businessIntegration.payrollVoidDecision);
 
   router.get('/api/v1/inventory', requirePermission('inventory.read'), controller.inventory.index);
   router.get('/api/v1/inventory/items/:id', requirePermission('inventory.read'), controller.inventory.showItem);
