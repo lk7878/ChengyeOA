@@ -6,16 +6,13 @@ import { validateApprovalFile } from '../../domain/approval/approval-file-valida
 import ExcelJS from 'exceljs';
 import { check } from '../../domain/workflow/schema';
 import { object, text } from '../collaboration/collaboration-policy';
-import { AuthorizationService } from '../authorization/authorization-service';
+import { requirePayrollManagement } from './payroll-access';
 import { D } from './settlement-calculation';
 import { SettlementService, payLog } from './settlement-service';
 
 export async function bindEarnings(service: SettlementService, batchId: string, raw: unknown) {
-  const b = object(raw),
-    auth = new AuthorizationService();
-  auth.requireAction(service.actor, 'performance.update');
-  auth.requireAction(service.actor, 'performance.read');
-  auth.requireAction(service.actor, 'approval.apply');
+  requirePayrollManagement(service.actor);
+  const b = object(raw);
   const inputs = b.ids ?? [];
   const adjustmentInputs = b.adjustmentIds ?? [];
   check(Array.isArray(inputs) && Array.isArray(adjustmentInputs) && inputs.length + adjustmentInputs.length > 0 &&
@@ -207,9 +204,7 @@ export async function markPaid(service: SettlementService, id: string) {
 // Undo a whole import to preserve other wage components and the exact original workbook.
 export async function releaseEarnings(service: SettlementService, batchId: string, raw: unknown) {
   const version = object(raw).version;
-  const auth = new AuthorizationService();
-  for (const key of ['performance.read', 'performance.update', 'approval.apply'] as const)
-    auth.requireAction(service.actor, key);
+  requirePayrollManagement(service.actor);
   return service.db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM payroll_batch WHERE id=${batchId} FOR UPDATE`;
     const batch = await tx.payrollBatch.findFirst({

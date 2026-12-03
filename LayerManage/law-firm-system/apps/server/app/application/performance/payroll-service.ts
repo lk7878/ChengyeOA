@@ -1,3 +1,4 @@
+import { requirePayrollPermission } from './payroll-access';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
 import { AuditActor } from '../master-data/master-data-types';
@@ -29,7 +30,7 @@ export class PayrollService {
     private context: AuthorizationContext,
   ) {}
   async list(page = 1) {
-    this.auth.requireAction(this.context, 'performance.read');
+    requirePayrollPermission(this.context, 'read');
     if (!Number.isSafeInteger(page) || page < 1) throw new MasterDataError('VALIDATION_FAILED', 400);
     const where = { ownerUserId: this.actor.actorUserId };
     const [total, list] = await this.prisma.$transaction([
@@ -45,7 +46,7 @@ export class PayrollService {
     return { list: list.map((row) => ({ ...row, instance: row.workflow ?? row.instance })), total, page };
   }
   async get(id: string) {
-    this.auth.requireAction(this.context, 'performance.read');
+    requirePayrollPermission(this.context, 'read');
     const row = await this.prisma.payrollBatch.findFirst({
       where: { id, ownerUserId: this.context.userId },
       include: payrollInclude,
@@ -54,7 +55,7 @@ export class PayrollService {
     return { ...row, instance: row.workflow ?? row.instance };
   }
   async save(input: SavePayrollInput, id?: string) {
-    this.auth.requireAction(this.context, id ? 'performance.update' : 'performance.create');
+    requirePayrollPermission(this.context, id ? 'update' : 'create');
     this.auth.requireAction(this.context, 'approval.apply');
     assertExactKeys(input, ['title', 'period', 'attachmentId', 'version']);
     const title = normalizeRequiredText(input.title, 1, 200),

@@ -1,4 +1,5 @@
 import { Application } from 'egg';
+import { payrollPermissions } from './application/performance/payroll-access';
 import { requireOrganizationSuperAdmin } from './middleware/requireOrganizationSuperAdmin';
 import { requirePermission } from './middleware/requirePermission';
 import { requireAnyPermission } from './middleware/requireAnyPermission';
@@ -625,10 +626,10 @@ export default (app: Application) => {
   router.post('/api/v1/approval-ledger/:id/retry', requirePermission('approval.manage'), controller.approval.retired);
   router.get('/api/v1/approval-sync-rules', requirePermission('approval.manage'), controller.approval.retired);
   router.put('/api/v1/approval-sync-rules/:id', requirePermission('approval.manage'), controller.approval.retired);
-  router.get('/api/v1/payroll-batches', requirePermission('performance.read'), controller.businessIntegration.payrollList);
-  router.get('/api/v1/payroll-batches/:id', requirePermission('performance.read'), controller.businessIntegration.payrollGet);
-  router.post('/api/v1/payroll-batches', requirePermission('performance.create'), controller.businessIntegration.payrollSave);
-  router.put('/api/v1/payroll-batches/:id', requirePermission('performance.update'), controller.businessIntegration.payrollSave);
+  router.get('/api/v1/payroll-batches', requireAnyPermission(payrollPermissions.read), controller.businessIntegration.payrollList);
+  router.get('/api/v1/payroll-batches/:id', requireAnyPermission(payrollPermissions.read), controller.businessIntegration.payrollGet);
+  router.post('/api/v1/payroll-batches', requireAnyPermission(payrollPermissions.create), controller.businessIntegration.payrollSave);
+  router.put('/api/v1/payroll-batches/:id', requireAnyPermission(payrollPermissions.update), controller.businessIntegration.payrollSave);
 
   router.get('/api/v1/inventory', requirePermission('inventory.read'), controller.inventory.index);
   router.get('/api/v1/inventory/items/:id', requirePermission('inventory.read'), controller.inventory.showItem);

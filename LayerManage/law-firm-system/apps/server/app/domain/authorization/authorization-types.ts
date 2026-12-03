@@ -55,6 +55,7 @@ export const RESOURCE_CODES = [
   'case',
   // SPEC-037 追加（绩效域资源）。
   'performance',
+  'payroll',
 ] as const;
 
 export type ResourceCode = (typeof RESOURCE_CODES)[number];
@@ -272,6 +273,9 @@ export const PERMISSION_CODES = [
   'case.communication.create',
 
   // SPEC-037 追加（绩效域三码；计数 129→132）
+  'payroll.read',
+  'payroll.create',
+  'payroll.update',
   'performance.read',
   'performance.create',
   'performance.confirm',

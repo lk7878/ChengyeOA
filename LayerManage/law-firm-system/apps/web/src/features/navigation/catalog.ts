@@ -397,7 +397,7 @@ export const entries: NavigationEntry[] = [
     title: '工资表与审批',
     area: 'analytics',
     group: '绩效分析',
-    required: ['performance.read'],
+    anyOf: [['payroll.read'], ['performance.read']],
   },
   { path: '/analytics/overview', title: '经营概览', area: 'analytics', group: '经营分析' },
   {

@@ -1,8 +1,10 @@
 import { basicOfficeCodes } from '../../app/application/authorization/office-role-template';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { PrismaClient } from '@prisma/client';
+import { AuthorizationContextLoader } from '../../app/application/authorization/authorization-context-loader';
+import { PayrollService } from '../../app/application/performance/payroll-service';
 import { RoleAuthorizationService } from '../../app/application/authorization/role-authorization-service';
 import { clearTestApplicationData, createTestPrisma } from '../helpers/test-database';
 
@@ -216,3 +218,49 @@ async function dropAuditTrigger() {
   await prisma.$executeRawUnsafe('DROP TRIGGER IF EXISTS fail_role_audit_trigger ON "operation_log"');
   await prisma.$executeRawUnsafe('DROP FUNCTION IF EXISTS fail_role_audit()');
 }
+
+test('grants and revokes payroll handling independently of staff performance and approval permissions', async () => {
+  let role = await service.create({ name: '工资经办测试角色' });
+  role = await service.replacePermissions(role.id, {
+    version: role.version, permissionCodes: ['approval.read', 'approval.apply'],
+  });
+  const group = (await service.otherFunctions(role.id)).groups.find(item => item.id === 'payroll');
+  assert.equal(group?.name, '工资办理');
+  assert.deepEqual(group?.scopeIds, []);
+  assert.deepEqual(group?.selected, []);
+
+  role = await service.saveOtherFunctions(role.id, {
+    version: role.version, groupId: 'payroll', permissionCodes: ['payroll.create', 'payroll.update'],
+  });
+  assert.deepEqual(role.permissionCodes, ['approval.apply', 'approval.read', 'payroll.create', 'payroll.read', 'payroll.update']);
+
+  const owner = await prisma.user.create({ data: { username: 'payroll-owner', password: 'unused' } });
+  const colleague = await prisma.user.create({ data: { username: 'payroll-colleague', password: 'unused' } });
+  await prisma.userRole.createMany({
+    data: [owner, colleague].map(user => ({ userId: user.id, roleId: role.id, validFrom: new Date(0) })),
+  });
+  const loader = new AuthorizationContextLoader(prisma);
+  async function payrollFor(userId: string) {
+    return new PayrollService(prisma, { actorUserId: userId }, await loader.load(userId));
+  }
+  const bytes = Buffer.from('isolated workbook placeholder');
+  const attachment = await prisma.approvalAttachment.create({ data: {
+    ownerUserId: owner.id, fileName: '测试工资.xlsx', bytes, fileSize: bytes.length,
+    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+  } });
+  const ownerPayroll = await payrollFor(owner.id);
+  const input = { title: '测试工资', period: '2026-12', attachmentId: attachment.id };
+  const draft = await ownerPayroll.save(input);
+  assert.equal((await ownerPayroll.save({ ...input, version: draft.version, title: '更新工资' }, draft.id)).version, 2);
+  const colleaguePayroll = await payrollFor(colleague.id);
+  assert.equal((await colleaguePayroll.list()).total, 0);
+  await assert.rejects(colleaguePayroll.get(draft.id), hasCode('APPROVAL_FILE_NOT_FOUND'));
+
+  role = await service.saveOtherFunctions(role.id, { version: role.version, groupId: 'payroll', permissionCodes: [] });
+  assert.deepEqual(role.permissionCodes, ['approval.apply', 'approval.read']);
+  const revoked = await payrollFor(owner.id);
+  await assert.rejects(revoked.list(), hasCode('PERMISSION_DENIED'));
+  await assert.rejects(revoked.save({ ...input, version: 2 }, draft.id), hasCode('PERMISSION_DENIED'));
+  assert.equal((await prisma.payrollBatch.findUniqueOrThrow({ where: { id: draft.id } })).version, 2);
+});

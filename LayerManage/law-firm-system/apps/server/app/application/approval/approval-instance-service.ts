@@ -28,6 +28,7 @@ import { freezeSopReviewChecklist, guardSopApproval, lockSopApproval, sopApprova
 
 import { syncApproved } from './approval-sync-service';
 import { bindPayroll } from '../performance/payroll-service';
+import { requirePayrollPermission } from '../performance/payroll-access';
 import { createHash, randomUUID } from 'node:crypto';
 import { bindApprovalAttachments, normalizeAttachmentIds } from './approval-attachment-service';
 import { fileError } from '../../domain/approval/approval-file-validation';
@@ -147,7 +148,7 @@ export class ApprovalInstanceService {
     } else if(analysisCloseId)fileError('QUALITY_APPROVAL_ADAPTER_REQUIRED',409);
     this.assertContentMatchesSchema(input.content, definition.formSchema);
     if (definition.businessType === 'PAYROLL') {
-      this.authorization.requireAction(this.authorizationContext, 'performance.update');
+      requirePayrollPermission(this.authorizationContext, 'update');
       if (!input.payrollBatchId || !Number.isSafeInteger(input.payrollVersion) || !input.payrollVersion) fileError('PAYROLL_BATCH_REQUIRED', 400);
       normalizeRequiredText(input.payrollBatchId, 1, 100);
     } else if (input.payrollBatchId || input.payrollVersion) fileError('PAYROLL_BATCH_REQUIRED', 400);

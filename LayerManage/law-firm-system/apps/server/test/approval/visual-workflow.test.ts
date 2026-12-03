@@ -55,9 +55,9 @@ const permissions = ['approval.read', 'approval.apply', 'approval.process'];
 test('payroll uses the visual engine, freezes source files, prevents self approval and never creates a legacy approval', async () => {
   const owner = await person('payroll-owner', [
     ...permissions,
-    'performance.create',
-    'performance.update',
-    'performance.read',
+    'payroll.create',
+    'payroll.update',
+    'payroll.read',
   ]);
   const payroll = new PayrollService(db, { actorUserId: owner.actor.userId }, owner.actor);
   const bytes = Buffer.from('isolated payroll snapshot');
@@ -85,6 +85,10 @@ test('payroll uses the visual engine, freezes source files, prevents self approv
   await assert.rejects(owner.start({ ...values, definitionId: invalid.id }, key()), /本人|提交人/);
   assert.equal(await db.workflowInstance.count(), 0);
   const definition = await publish({ ...schema(), settings: { allowCorrection: false } });
+  const revoked = new WorkflowService(db, {
+    ...owner.actor, permissionCodes: owner.actor.permissionCodes.filter(code => !code.startsWith('payroll.')),
+  });
+  await assert.rejects(revoked.start({ ...values, definitionId: definition.id }, key()), { code: 'PERMISSION_DENIED' });
   const results = await Promise.allSettled([
     owner.start({ ...values, definitionId: definition.id }, key()),
     owner.start({ ...values, definitionId: definition.id }, key()),

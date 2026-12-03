@@ -133,6 +133,7 @@ export type PayView = {
   accounts: { id: string; username: string; employee: { name: string } | null }[];
   firmAuthorization?: { status: RoutingStatus; config: RoutingConfig | null };
   policies: Policy[];
+  canImportPayroll: boolean;
   drafts: { id: string; title: string; version: number }[];
   batches: { id: string; title: string; status: string; owner: boolean; version: number }[];
 };
