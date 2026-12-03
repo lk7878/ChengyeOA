@@ -249,7 +249,7 @@ test('team and personal case selection, unique master, allocation, sharing and a
     assert.deepEqual(readerView.rows, []);
     assert.deepEqual(readerView.sharedLines, [{
       settlementId: id, employeeId: member.actor.employeeId, name: 'M', employeeNo: 'M', amount: '3600.00',
-      teamId: ta, caseNo: c.caseNo, status: 'DRAFT',
+      rate: '30', adjustment: '0.00', reason: '', teamId: ta, caseNo: c.caseNo, status: 'DRAFT',
     }]);
     await assert.rejects(member.shares(id), /无权管理/);
     await assert.rejects(succeed(member, 'unshare', { userId: member.actor.userId }), /记录不可访问/);

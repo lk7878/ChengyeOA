@@ -162,7 +162,8 @@ export class SettlementService {
       where: { employeeId: r.employeeId, settlementId: { notIn: rows.map(row => row.id) },
         settlement: { period, shares: { some: r.share } } },
       select: {
-        employeeId: true, name: true, employeeNo: true, amount: true, settlementId: true,
+        employeeId: true, name: true, employeeNo: true, rate: true, adjustment: true, reason: true,
+        amount: true, settlementId: true,
         settlement: { select: { status: true, teamId: true, case: { select: { caseNo: true } } } },
       },
       orderBy: { settlement: { updatedAt: 'desc' } },
@@ -279,8 +280,9 @@ export class SettlementService {
           })),
 
       })),
-      sharedLines: sharedLines.map(({ settlement, amount, ...line }) => ({
-        ...line, amount: amount.toFixed(2), status: settlement.status, teamId: settlement.teamId,
+      sharedLines: sharedLines.map(({ settlement, amount, rate, adjustment, ...line }) => ({
+        ...line, rate: rate.toString(), adjustment: adjustment.toFixed(2), amount: amount.toFixed(2),
+        status: settlement.status, teamId: settlement.teamId,
         caseNo: settlement.case.caseNo,
       })),
       teams,
