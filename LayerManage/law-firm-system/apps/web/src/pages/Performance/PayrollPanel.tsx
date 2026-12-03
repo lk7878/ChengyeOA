@@ -3,6 +3,7 @@ import { Alert, Button, Form, Input, Space, Spin, Tag, Upload, message } from 'a
 import Modal from '@/components/DraggableModal';
 import { Link } from 'react-router';
 import Table from '@/components/ResizableTable';
+import { showRequestError } from '@/api/errors';
 import { integrationApi, type PayrollBatch } from '@/api/business-integration';
 import {
   approvalMaterialsApi,
@@ -33,6 +34,9 @@ export default function PayrollPanel() {
   const [loading, setLoading] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
+  const [periodEdit, setPeriodEdit] = useState<{ row: PayrollBatch; period: string }>();
+  const [correctedPeriod, setCorrectedPeriod] = useState<string>();
+  const [deleting, setDeleting] = useState<PayrollBatch>();
   const [open, setOpen] = useState(false),
     [file, setFile] = useState<ApprovalAttachment>();
   const [editing, setEditing] = useState<{ row: PayrollBatch; bytes: ArrayBuffer }>(),
@@ -84,7 +88,7 @@ export default function PayrollPanel() {
     }
   };
   const saveEdited = async (next: File, exportCopy?: boolean) => {
-    if (!editing || !canUpdate || editing.row.instance) return;
+    if (!editing || !canUpdate || !editing.row.draftEditable) return;
     setBusy(true);
     try {
       const attachment = (await approvalMaterialsApi.upload(next, editing.row.attachmentId)).data;
@@ -104,6 +108,40 @@ export default function PayrollPanel() {
       await load();
       if (exportCopy) downloadBlob(next, next.name);
       message.success('修改版已保存');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const savePeriod = async () => {
+    if (busy || !periodEdit || !/^\d{4}-(0[1-9]|1[0-2])$/.test(periodEdit.period)) return;
+    setBusy(true);
+    try {
+      await integrationApi.changePayrollPeriod(periodEdit.row.id, { period: periodEdit.period, version: periodEdit.row.version });
+      setCorrectedPeriod(periodEdit.period);
+      setPeriodEdit(undefined);
+      await load();
+      message.success('工资月份已保存');
+    } catch (cause) {
+      showRequestError(cause, '工资月份保存失败');
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
+  const deleteDraft = async () => {
+    if (!deleting || busy) return;
+    setBusy(true);
+    try {
+      await integrationApi.deletePayrollDraft(deleting.id, deleting.version);
+      if (periodEdit?.row.id === deleting.id) setPeriodEdit(undefined);
+      setDeleting(undefined);
+      if (page > 1 && rows.length === 1) setPage(page - 1);
+      else await load();
+      message.success('工资草稿已删除');
+    } catch (cause) {
+      showRequestError(cause, '工资草稿删除失败');
+      setDeleting(undefined);
+      await load();
     } finally {
       setBusy(false);
     }
@@ -147,6 +185,10 @@ export default function PayrollPanel() {
         <Link to="/approvals">前往审批管理</Link>
       </Space>
       {error && <Alert type="error" title={error} />}
+      {correctedPeriod && (
+        <Alert type="success" showIcon title={`工资月份已修改为 ${correctedPeriod}`}
+          action={<Link to={`/case-performance?tab=finance&period=${correctedPeriod}`}>打开对应月份的财务月汇总</Link>} />
+      )}
       <Table<PayrollBatch>
         locale={{ emptyText: '暂无工资表' }}
         rowKey="id"
@@ -155,7 +197,40 @@ export default function PayrollPanel() {
         pagination={{ current: page, total, pageSize: 20, showSizeChanger: false, onChange: setPage }}
         columns={[
           { title: '工资表名称', dataIndex: 'title', width: 210 },
-          { title: '工资月份', dataIndex: 'period', width: 110 },
+          {
+            title: '工资月份',
+            dataIndex: 'period',
+            width: 220,
+            render: (_, row) => {
+              if (!canUpdate || !row.draftEditable) return <span aria-readonly="true">{row.period}</span>;
+              if (periodEdit?.row.id === row.id) {
+                return (
+                  <Space wrap size={4}>
+                    <Input type="month" size="small" aria-label="修改工资月份" autoFocus value={periodEdit.period} disabled={busy}
+                      onChange={event => setPeriodEdit({ ...periodEdit, period: event.target.value })}
+                      onKeyDown={event => {
+                        if (event.key === 'Escape' && !busy) setPeriodEdit(undefined);
+                      }} />
+                    <Button type="primary" size="small" loading={busy}
+                      disabled={!periodEdit.period || periodEdit.period === periodEdit.row.period}
+                      onClick={() => void savePeriod()}>保存</Button>
+                    <Button size="small" disabled={busy} onClick={() => setPeriodEdit(undefined)}>取消</Button>
+                  </Space>
+                );
+              }
+              return (
+                <Button type="link" size="small" disabled={busy} title="双击修改工资月份"
+                  aria-label={`工资月份 ${row.period}，双击或按回车编辑`}
+                  onDoubleClick={() => setPeriodEdit({ row, period: row.period })}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      setPeriodEdit({ row, period: row.period });
+                    }
+                  }}>{row.period}</Button>
+              );
+            },
+          },
           { title: '当前文件', key: 'file', width: 240, render: (_, r) => r.attachment.fileName },
           {
             title: '审批状态',
@@ -172,7 +247,7 @@ export default function PayrollPanel() {
             render: (_, r) => (
               <Space wrap>
                 <Button type="link" disabled={busy} onClick={() => void preview(r)}>
-                  {r.instance || !canUpdate ? '预览' : '预览 / 编辑'}
+                  {!r.draftEditable || !canUpdate ? '预览' : '预览 / 编辑'}
                 </Button>
                 <Button type="link" onClick={() => void download(r)}>
                   下载
@@ -181,6 +256,9 @@ export default function PayrollPanel() {
                   <Link to={'/approvals?payroll=' + encodeURIComponent(r.id)}>发起审批</Link>
                 )}
                 {r.instance && canReadApprovals && <Link to={'/approvals?instance=' + r.instance.id}>查看审批</Link>}
+                {r.draftEditable && canUpdate && (
+                  <Button type="link" danger disabled={busy} onClick={() => setDeleting(r)}>删除草稿</Button>
+                )}
                 {canCreate && (
                   <Button
                     type="link"
@@ -210,6 +288,11 @@ export default function PayrollPanel() {
           },
         ]}
       />
+      <Modal title="删除工资草稿" open={!!deleting} onOk={() => void deleteDraft()} onCancel={() => {
+        if (!busy) setDeleting(undefined);
+      }} confirmLoading={busy} okText="删除" okButtonProps={{ danger: true }} cancelText="取消">
+        {deleting && <p>确认删除「{deleting.title}」（工资月份 {deleting.period}）？系统会保留操作记录和上传的附件。</p>}
+      </Modal>
       <Modal
         okText="确定"
         cancelText="取消"
@@ -257,7 +340,7 @@ export default function PayrollPanel() {
               { required: true, pattern: /^\d{4}-(0[1-9]|1[0-2])$/, message: '请输入 YYYY-MM，如 2026-09' },
             ]}
           >
-            <Input aria-label="工资月份" placeholder="2026-09" />
+            <Input type="month" aria-label="工资月份" />
           </Form.Item>
           <Upload
             accept=".xlsx"
@@ -301,7 +384,7 @@ export default function PayrollPanel() {
             <OfficeEditor
               bytes={editing.bytes}
               fileName={editing.row.attachment.fileName}
-              readOnly={!!editing.row.instance || !canUpdate}
+              readOnly={!editing.row.draftEditable || !canUpdate}
               onDirty={setDirty}
               onSave={saveEdited}
             />

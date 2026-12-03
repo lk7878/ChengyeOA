@@ -365,7 +365,12 @@ test('team and personal case selection, unique master, allocation, sharing and a
     await db.refundAllocation.updateMany({ where: { refundId: originalRefund.id }, data: { amount: 3000 } });
     await Promise.all([1, 2].map(() => bindEarnings(f, batch.id, { ids: [id, idB], version: 1 })));
     assert.equal(await db.operationLog.count({ where: { action: 'CASE_PAY_PAYROLL' } }), 1);
+    assert.equal((await payroll.get(batch.id)).draftEditable, false);
+    await assert.rejects(payroll.changePeriod(batch.id, { period: '2026-12', version: 2 }), { code: 'PAYROLL_DRAFT_LOCKED' });
+    await assert.rejects(payroll.remove(batch.id, { version: 2 }), { code: 'PAYROLL_DRAFT_LOCKED' });
     await releaseEarnings(f, batch.id, { version: 2 });
+    assert.equal((await payroll.get(batch.id)).draftEditable, false);
+    await assert.rejects(payroll.remove(batch.id, { version: 3 }), { code: 'PAYROLL_DRAFT_LOCKED' });
     assert.equal((await payroll.get(batch.id)).attachmentId, file.id);
     assert.equal((await f.view(period)).rows[0].status, 'CONFIRMED');
     await bindEarnings(f, batch.id, { version: 3, ids: [id, idB] });

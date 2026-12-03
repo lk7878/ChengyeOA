@@ -22,6 +22,41 @@ export const payrollInclude = {
   workflow: { select: { id: true, status: true } },
   instance: { select: { id: true, status: true } },
 } as const;
+const payrollWithLinks = {
+  ...payrollInclude,
+  _count: { select: { caseSettlements: true, casePayAdjustments: true } },
+} as const;
+
+type PayrollWithLinks = Prisma.PayrollBatchGetPayload<{ include: typeof payrollWithLinks }>;
+
+function payrollPeriod(value: unknown) {
+  const period = normalizeRequiredText(value, 7, 7);
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) throw new MasterDataError('VALIDATION_FAILED', 400);
+  return period;
+}
+
+function hasBatchLinks(row: PayrollWithLinks) {
+  return !!(row.instanceId || row.workflowInstanceId || row._count.caseSettlements || row._count.casePayAdjustments);
+}
+
+// Releasing an import restores the workbook and clears the live links; the audit still records that it entered payroll.
+function payrollImports(db: Prisma.TransactionClient, ids: string[]) {
+  return db.operationLog.findMany({
+    where: { targetType: 'CASE_PERFORMANCE', targetId: { in: ids }, action: 'CASE_PAY_PAYROLL' },
+    select: { targetId: true },
+  });
+}
+
+function payrollView(row: PayrollWithLinks, previouslyImported: boolean) {
+  const { _count, ...batch } = row;
+  return { ...batch, instance: batch.workflow ?? batch.instance, draftEditable: !hasBatchLinks(row) && !previouslyImported };
+}
+
+function payrollAuditValues(row: { title: string; period: string; attachmentId: string; version: number }) {
+  const { title, period, attachmentId, version } = row;
+  return { title, period, attachmentId, version };
+}
+
 export class PayrollService {
   private auth = new AuthorizationService();
   constructor(
@@ -37,43 +72,93 @@ export class PayrollService {
       this.prisma.payrollBatch.count({ where }),
       this.prisma.payrollBatch.findMany({
         where,
-        include: payrollInclude,
+        include: payrollWithLinks,
         take: 20,
         skip: (page - 1) * 20,
         orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
       }),
     ]);
-    return { list: list.map((row) => ({ ...row, instance: row.workflow ?? row.instance })), total, page };
+    const imported = new Set((await payrollImports(this.prisma, list.map(row => row.id))).map(log => log.targetId));
+    return { list: list.map(row => payrollView(row, imported.has(row.id))), total, page };
   }
   async get(id: string) {
     requirePayrollPermission(this.context, 'read');
     const row = await this.prisma.payrollBatch.findFirst({
       where: { id, ownerUserId: this.context.userId },
-      include: payrollInclude,
+      include: payrollWithLinks,
     });
     if (!row) fileError('APPROVAL_FILE_NOT_FOUND', 404);
-    return { ...row, instance: row.workflow ?? row.instance };
+    return payrollView(row, (await payrollImports(this.prisma, [row.id])).length > 0);
   }
+
+  private async lockEditableDraft(tx: Prisma.TransactionClient, id: string, version: number) {
+    const ownerUserId = this.actor.actorUserId;
+    await tx.$queryRaw`SELECT id FROM payroll_batch WHERE id = ${id} AND "ownerUserId" = ${ownerUserId} FOR UPDATE`;
+    const row = await tx.payrollBatch.findFirst({
+      where: { id, ownerUserId },
+      include: payrollWithLinks,
+    });
+    if (!row) fileError('APPROVAL_FILE_NOT_FOUND', 404);
+    if (hasBatchLinks(row) || (await payrollImports(tx, [id])).length) fileError('PAYROLL_DRAFT_LOCKED', 409);
+    if (row.version !== version) throw new MasterDataError('VERSION_CONFLICT', 409);
+    return row;
+  }
+
+  private audit(tx: Prisma.TransactionClient, id: string, action: string, before?: object, after?: object) {
+    return tx.operationLog.create({
+      data: {
+        userId: this.actor.actorUserId,
+        targetType: 'PAYROLL_BATCH',
+        targetId: id,
+        action,
+        oldValues: before && JSON.stringify(before),
+        newValues: after && JSON.stringify(after),
+        ip: this.actor.ip,
+      },
+    });
+  }
+
+  async changePeriod(id: string, input: unknown) {
+    requirePayrollPermission(this.context, 'update');
+    this.auth.requireAction(this.context, 'approval.apply');
+    assertExactKeys(input, ['period', 'version']);
+    const period = payrollPeriod(input.period);
+    const version = normalizeVersion(input.version);
+    return this.prisma.$transaction(async tx => {
+      const current = await this.lockEditableDraft(tx, id, version);
+      if (current.period === period) return payrollView(current, false);
+      const row = await tx.payrollBatch.update({
+        where: { id },
+        data: { period, version: { increment: 1 } },
+        include: payrollInclude,
+      });
+      await this.audit(tx, id, 'PAYROLL_CHANGE_PERIOD', { period: current.period, version }, { period, version: row.version });
+      return { ...row, draftEditable: true };
+    });
+  }
+
+  async remove(id: string, input: unknown) {
+    requirePayrollPermission(this.context, 'update');
+    this.auth.requireAction(this.context, 'approval.apply');
+    assertExactKeys(input, ['version']);
+    const version = normalizeVersion(input.version);
+    return this.prisma.$transaction(async tx => {
+      const current = await this.lockEditableDraft(tx, id, version);
+      await tx.payrollBatch.delete({ where: { id } });
+      await this.audit(tx, id, 'PAYROLL_DELETE_DRAFT', payrollAuditValues(current));
+      return { id };
+    });
+  }
+
   async save(input: SavePayrollInput, id?: string) {
     requirePayrollPermission(this.context, id ? 'update' : 'create');
     this.auth.requireAction(this.context, 'approval.apply');
     assertExactKeys(input, ['title', 'period', 'attachmentId', 'version']);
     const title = normalizeRequiredText(input.title, 1, 200),
-      period = normalizeRequiredText(input.period, 7, 7),
+      period = payrollPeriod(input.period),
       attachmentId = normalizeRequiredText(input.attachmentId, 1, 100);
-    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) throw new MasterDataError('VALIDATION_FAILED', 400);
     return this.prisma.$transaction(async (tx) => {
-      if (id) {
-        await tx.$queryRaw`SELECT id FROM payroll_batch WHERE id = ${id} FOR UPDATE`;
-        const current = await tx.payrollBatch.findFirst({
-          where: { id, ownerUserId: this.actor.actorUserId },
-        });
-        if (!current) fileError('APPROVAL_FILE_NOT_FOUND', 404);
-        if (await tx.caseSettlement.count({where:{payrollId:id}}) || await tx.casePayAdjustment.count({where:{payrollId:id}})) fileError('APPROVAL_FILE_FROZEN',409);
-        if (current.instanceId || current.workflowInstanceId) fileError('APPROVAL_FILE_FROZEN', 409);
-        if (current.version !== normalizeVersion(input.version))
-          throw new MasterDataError('VERSION_CONFLICT', 409);
-      }
+      const current = id ? await this.lockEditableDraft(tx, id, normalizeVersion(input.version)) : undefined;
       await tx.$queryRaw`SELECT id FROM approval_attachment WHERE id = ${attachmentId} FOR UPDATE`;
       const file = await tx.approvalAttachment.findFirst({
         where: { id: attachmentId, ownerUserId: this.actor.actorUserId, instanceId: null },
@@ -93,17 +178,8 @@ export class PayrollService {
             data: { ownerUserId: this.actor.actorUserId, title, period, attachmentId },
             include: payrollInclude,
           });
-      await tx.operationLog.create({
-        data: {
-          userId: this.actor.actorUserId,
-          action: 'PAYROLL_SAVE',
-          targetType: 'PAYROLL_BATCH',
-          targetId: row.id,
-          newValues: JSON.stringify({ attachmentId, version: row.version }),
-          ip: this.actor.ip,
-        },
-      });
-      return row;
+      await this.audit(tx, row.id, 'PAYROLL_SAVE', current && payrollAuditValues(current), payrollAuditValues(row));
+      return { ...row, draftEditable: true };
     });
   }
 }

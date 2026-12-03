@@ -29,7 +29,10 @@ export default function CasePerformancePage() {
   const canReadCase = useAuthStore((s) => s.hasPermission('case.read'));
   const canReadContract = useAuthStore((s) => s.hasPermission('contract.read'));
   const [params, setParams] = useSearchParams();
-  const [period, setPeriod] = useState(month),
+  const [period, setPeriod] = useState(() => {
+    const requested = params.get('period');
+    return requested && /^\d{4}-(0[1-9]|1[0-2])$/.test(requested) ? requested : month();
+  }),
     [revision, setRevision] = useState(0),
     [loadedView, setLoadedView] = useState<{ userId: typeof userId; period: string; data: PayView }>();
   const view = loadedView && loadedView.userId === userId && loadedView.period === period ? loadedView.data : undefined;
@@ -492,6 +495,7 @@ export default function CasePerformancePage() {
                           aria-label="工资草稿"
                           disabled={!view.canImportPayroll}
                           placeholder="选择本月工资草稿"
+                          notFoundContent="本月暂无可选工资草稿"
                           style={{ minWidth: 180 }}
                           value={batch}
                           options={view.drafts.map((d) => ({ value: d.id, label: d.title }))}
