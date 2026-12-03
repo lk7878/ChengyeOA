@@ -381,13 +381,13 @@ export default function CasePerformancePage() {
                     key: 'rate',
                     width: 132,
                     minWidth: 98,
-                    render: (_, l) => l.row && (
-                      l.row.snapshot.customMemberIds?.includes(l.employeeId)
+                    render: (_, l) =>
+                      l.row?.snapshot.customMemberIds?.includes(l.employeeId)
                         ? l.rate + ' · 个人规则'
-                        : l.rate),
+                        : l.rate,
                   },
                   { title: '调整额（元）', dataIndex: 'adjustment', width: 128, minWidth: 112, align: 'right', className: 'ui-money' },
-                  { title: '调整原因', dataIndex: 'reason', width: 180, minWidth: 110 },
+                  { title: '调整原因', dataIndex: 'reason', width: 180, minWidth: 110, render: (reason: string) => reason || '—' },
                   { title: '分配金额（元）', dataIndex: 'amount', width: 144, minWidth: 126, align: 'right', className: 'ui-money ui-money-primary' },
                   { title: '状态', key: 'status', width: 128, minWidth: 100, render: (_, l) => statusName[l.status] },
                 ]}

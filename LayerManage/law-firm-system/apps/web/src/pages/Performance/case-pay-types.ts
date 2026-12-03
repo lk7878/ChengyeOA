@@ -21,7 +21,7 @@ export type Line = {
   reason: string;
   amount: string;
 };
-export type SharedPayLine = Pick<Line, 'employeeId' | 'name' | 'employeeNo' | 'amount'> & {
+export type SharedPayLine = Line & {
   settlementId: string;
   caseNo: string;
   status: string;

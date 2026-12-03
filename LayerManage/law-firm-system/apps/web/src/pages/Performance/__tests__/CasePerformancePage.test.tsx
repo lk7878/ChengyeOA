@@ -74,11 +74,16 @@ test('案件结算保留横向空间，拖拽列宽按账号和表格恢复', as
   }
 });
 
-test('仅有个人共享明细时进入成员分配页，只展示案件编号、本人金额和状态', async () => {
+test('仅有个人共享明细时进入成员分配页，展示本人比例、调整和分配金额', async () => {
   extraView.data = {
     sharedLines: [{
       settlementId: 'settlement', employeeId: 'employee', caseNo: 'TEST-001', teamId: null,
-      name: '测试律师', employeeNo: '001', amount: '3600.00', status: 'SUBMITTED',
+      name: '测试律师', employeeNo: '001', rate: '20', adjustment: '500.00', reason: '合成调整说明',
+      amount: '3600.00', status: 'SUBMITTED',
+    }, {
+      settlementId: 'settlement-two', employeeId: 'employee', caseNo: 'TEST-002', teamId: null,
+      name: '测试律师', employeeNo: '001', rate: '10', adjustment: '0.00', reason: '',
+      amount: '150.00', status: 'CONFIRMED',
     }],
   };
   try {
@@ -86,6 +91,13 @@ test('仅有个人共享明细时进入成员分配页，只展示案件编号�
     expect(await screen.findByText('3600.00')).toBeInTheDocument();
     expect(screen.getByText('TEST-001')).toBeInTheDocument();
     expect(screen.getByText('待财务核对')).toBeInTheDocument();
+    const adjusted = within(screen.getByRole('row', { name: /TEST-001/ }));
+    expect(adjusted.getByRole('cell', { name: /^20$/ })).toBeInTheDocument();
+    expect(adjusted.getByRole('cell', { name: /^500\.00$/ })).toBeInTheDocument();
+    expect(adjusted.getByRole('cell', { name: '合成调整说明' })).toBeInTheDocument();
+    const unadjusted = within(screen.getByRole('row', { name: /TEST-002/ }));
+    expect(unadjusted.getByRole('cell', { name: /^0\.00$/ })).toBeInTheDocument();
+    expect(unadjusted.getByRole('cell', { name: '—' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: '成员分配明细' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.queryByRole('columnheader', { name: '可分配总额（元）' })).not.toBeInTheDocument();
   } finally {
