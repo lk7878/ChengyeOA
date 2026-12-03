@@ -30,6 +30,7 @@ export type CaseCommunicationType = (typeof CASE_COMMUNICATION_TYPES)[number];
 
 export interface CreateCaseInput {
   idempotencyKey?: string;
+  workspaceId?: string;
   worksheetId?:string;
   worksheetValues?:Record<string,unknown>;
   branchId?: string;

@@ -1,5 +1,5 @@
 import { caseNumberSearch } from '../case/case-numbering';
-import { buildCaseScopeWhere } from '../case/case-scope';
+import { buildCaseScopeWhere, caseIntakeOrganizationWhere } from '../case/case-scope';
 import { paymentContractChoices } from '../contract/payment-contract-choices';
 import { fieldProtection, fieldStopped, presentedField, retiredCaseSerial } from './field-management-policy';
 import { fieldDependencies } from './field-dependencies';
@@ -10,7 +10,7 @@ import { prepareMedicalValues } from './medical-assessment';
 import { FIELD_CATALOG } from '../../domain/authorization/field-security-policy';
 import { FieldProjectionService } from '../authorization/field-projection-service';
 import { applicationPolicies, mayCreateInApplication, initializeTablePolicies } from './application-role-policy';
-import { tableBusinessCapabilities, worksheetRuleContext } from './worksheet-business-grants';
+import { tableBusinessCapabilities, worksheetContext, worksheetRuleContext } from './worksheet-business-grants';
 import { retiredSources } from '../../domain/module-availability';
 import { applyRules, recordFieldLevel, defaultRule, presets, rowPredicate, ruleAllowsWrite, type RolePolicy, type TableRule } from './worksheet-roles';
 import { moduleGroup, moduleGroups, ensureModuleWorkspace } from './module-workspaces';
@@ -3651,7 +3651,45 @@ export class CollaborationService {
     );
     return { list: rows, total: Number(count.total) };
   }
-  async options(workspaceId?: string,tableId?:string) {
+  private async caseIntakeAccess(workspaceId: string | undefined, tableId: string | undefined, tx: Tx) {
+    if (tableId) {
+      const { table, access } = await this.tableAccess(tableId, tx, 2);
+      if (table.source !== 'CASES' || access.add === false || (workspaceId && workspaceId !== access.workspaceId))
+        fail('COLLAB_FORBIDDEN', 403);
+      return access;
+    }
+    if (!workspaceId) fail('COLLAB_INVALID_VALUE');
+    return this.access(workspaceId, tx);
+  }
+
+  async assertCaseIntakeOrganization(organizationId: string | null, workspaceId: string | undefined, tableId: string | undefined, tx: Tx) {
+    const access = await this.caseIntakeAccess(workspaceId, tableId, tx);
+    const scope = await caseIntakeOrganizationWhere(tx, this.actor, access.organizationId);
+    if (!organizationId || !await tx.organization.findFirst({
+      where: { AND: [scope, { id: organizationId }] }, select: { id: true },
+    })) fail('CASE_INTAKE_ORGANIZATION_UNAVAILABLE', 403);
+  }
+
+  private async caseIntakeOrganizations(workspaceId?: string, tableId?: string) {
+    const actor = tableId ? await worksheetContext(this.db, this.actor, tableId) : this.actor;
+    const service = new CollaborationService(this.db, actor);
+    const access = await service.caseIntakeAccess(workspaceId, tableId, this.db);
+    const scope = await caseIntakeOrganizationWhere(this.db, actor, access.organizationId);
+    const organizations = await this.db.organization.findMany({
+      where: scope, select: { id: true, name: true, path: true }, orderBy: { sort: 'asc' },
+    });
+    const ancestors = await this.db.organization.findMany({
+      where: { id: { in: [...new Set(organizations.flatMap(org => org.path.split('/').filter(Boolean)))] } },
+      select: { id: true, name: true },
+    });
+    const names = new Map(ancestors.map(org => [org.id, org]));
+    return organizations.map(({ id, name, path }) => ({
+      id, name,
+      ancestors: path.split('/').filter(key => key !== id && names.has(key)).map(key => names.get(key)!),
+    }));
+  }
+
+  async options(workspaceId?: string, tableId?: string, caseIntake = false) {
     const selected = tableId ? await this.tableAccess(tableId) : null;
     const access = selected?.access ?? (workspaceId ? await this.access(workspaceId) : null);
     if (workspaceId && access?.workspaceId !== workspaceId) fail('COLLAB_FORBIDDEN',403);
@@ -3712,6 +3750,7 @@ export class CollaborationService {
       take: 1000,
     });
     return {
+      ...(caseIntake ? { caseOrganizations: await this.caseIntakeOrganizations(workspaceId, tableId) } : {}),
       roles:
         access?.canManageAccess || this.actor.isSystemSuperAdmin
           ? await this.db.role.findMany({

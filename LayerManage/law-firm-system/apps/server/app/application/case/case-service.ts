@@ -284,7 +284,7 @@ export class CaseService {
   async createCase(input: CreateCaseInput): Promise<CaseView> {
     this.authorization.requireAction(this.authorizationContext, 'case.create');
     assertExactKeys(input, [
-      'idempotencyKey','worksheetId','worksheetValues',
+      'idempotencyKey','workspaceId','worksheetId','worksheetValues',
       'branchId',
       'intakeData',
       'conflictReview',
@@ -364,9 +364,16 @@ export class CaseService {
     const title = suppliedTitle ?? (customer.name + ' · ' + caseType).slice(0, 100);
     const caseId = randomUUID();
     const idempotencyKey = normalizeOptionalText(input.idempotencyKey, 100);
+    const workspaceId = input.workspaceId === undefined ? undefined : normalizeRequiredText(input.workspaceId, 1, 100);
+    const worksheetId = input.worksheetId === undefined ? undefined : normalizeRequiredText(input.worksheetId, 1, 100);
     let persisted = false;
     try {
       return await createOnce(this.prisma, { actorId: this.actor.actorUserId, key: idempotencyKey, operation: 'case.create', normalized: input }, async (tx) => {
+        if (workspaceId || worksheetId) {
+          const { CollaborationService } = await import('../collaboration/collaboration-service');
+          await new CollaborationService(this.prisma, this.authorizationContext)
+            .assertCaseIntakeOrganization(branchId, workspaceId, worksheetId, tx);
+        }
         persisted = true; persistAttachments(attachments);
         if (intakeData.handlingLawyer) {
           const table = input.worksheetId ? await tx.collabTable.findUnique({
@@ -423,7 +430,7 @@ export class CaseService {
           },
         });
         await attachFinanceCase(tx, created.id, contractId);
-        if (input.worksheetId !== undefined) {
+        if (worksheetId) {
           const {CollaborationService} = await import('../collaboration/collaboration-service');
           const svc = new CollaborationService(this.prisma,this.authorizationContext);
           const keys=Object.keys(normalizeIntake(input.intakeData)).map(k=>'intake.'+k)
@@ -431,7 +438,7 @@ export class CaseService {
           keys.push('caseType', ...attachments.map(file=>'files.'+file.category));
           if (!contractId) keys.push('customerName');
           for (const key of ['title','priority','fee','description'] as const) if (input[key]!==undefined) keys.push(key);
-          await svc.checkCaseCreation(normalizeRequiredText(input.worksheetId,1,100),created.id,keys,tx,input.worksheetValues);
+          await svc.checkCaseCreation(worksheetId,created.id,keys,tx,input.worksheetValues);
         }
         await verifyConflictReview(tx, this.actor.actorUserId, created.id, risk, input.conflictReview);
         await tx.operationLog.create({

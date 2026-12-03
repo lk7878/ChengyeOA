@@ -16,7 +16,8 @@ vi.mock('@/features/workspaces/api', () => ({
   get: vi.fn(async (url: string) =>
     url === '/case-sources' ? { items: [{name:'个人',enabled:true,version:1}], canManage:false } : url === '/workspaces'
       ? { workspaces: [{ id: 'workspace', name: '工作区' }] }
-      : { organizations: [{ id: 'org', name: '本部' }], employees: [{ id: 'lawyer', name: '律师' }] },
+      : { organizations: [{ id: 'org', name: '本部' }], employees: [{ id: 'lawyer', name: '律师' }],
+          caseOrganizations: [{ id: 'org', name: '本部', ancestors: [{ id: 'firm', name: '合成律所' }] }] },
   ),
   errorMessage: (e: Error) => e.message,
 }));
@@ -157,11 +158,14 @@ test('worksheet-only case creator loads organization choices through the authori
     <Routes><Route path="/cases/new" element={<CaseRecordPage />} /></Routes>
   </MemoryRouter>);
   const dialog = await screen.findByRole('dialog');
-  await waitFor(()=>expect(vi.mocked(get)).toHaveBeenCalledWith('/collaboration/options?workspaceId=workspace&tableId=t'));
+  await waitFor(()=>expect(vi.mocked(get)).toHaveBeenCalledWith('/collaboration/options?workspaceId=workspace&tableId=t&caseIntake=1'));
   await waitFor(()=>expect(within(dialog).getByRole('button',{name:'确 定'})).toBeEnabled());
   expect(within(dialog).getByRole('combobox',{name:'主办律师'})).toBeEnabled();
   expect(within(dialog).queryByText('案件归属组织')).toBeNull();
-  expect(within(dialog).getByRole('combobox',{name:'所属业务部门'}).closest('.ant-select')).toHaveTextContent('本部');
+  const department = within(dialog).getByRole('combobox', { name: '所属业务部门' });
+  await waitFor(() => expect(department.closest('.ant-tree-select')).toHaveTextContent('合成律所 / 本部'));
+  fireEvent.mouseDown(department);
+  expect(await screen.findByRole('tree')).toHaveTextContent('合成律所');
 });
 
 test('lawyers without global contract access can open new case without requesting the forbidden optional contract list',async()=>{

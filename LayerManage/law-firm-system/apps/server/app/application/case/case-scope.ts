@@ -7,6 +7,30 @@ import { PermissionCode } from '../../domain/authorization/authorization-types';
 import { projectCaseFile, type CaseView } from './case-types';
 import { CaseError, CASE_ERROR_CODES } from '../../domain/case/case-errors';
 
+/** The new case belongs to its creator, even when a different lawyer is assigned. */
+export async function caseIntakeOrganizationWhere(
+  db: Prisma.TransactionClient,
+  actor: AuthorizationContext,
+  workspaceOrganizationId: string,
+): Promise<Prisma.OrganizationWhereInput> {
+  const root = await db.organization.findUnique({
+    where: { id: workspaceOrganizationId },
+    select: { id: true, path: true, status: true },
+  });
+  if (root?.status !== 'ENABLED' || !actor.permissionCodes.includes('case.create') ||
+      !actor.permissionCodes.includes('case.read')) return { id: { in: [] } };
+  const scopes = new DataScopeService(db);
+  const permissions = ['case.create', 'case.read'] as const;
+  const targets = await Promise.all(permissions.map(permission => scopes.resolveScopeTargets(actor, 'case', permission)));
+  return {
+    status: 'ENABLED',
+    OR: [{ id: root.id }, { path: { startsWith: root.path.replace(/\/$/, '') + '/' } }],
+    AND: targets
+      .filter(target => !target.all && !(actor.employeeId && target.employeeIds.includes(actor.employeeId)))
+      .map(buildOrganizationScopeWhere),
+  };
+}
+
 /** Ownership follows the creator. Worksheet read/update includes personally assigned lead cases; other actions keep their existing scope. */
 export async function buildCaseScopeWhere(
   db: PrismaClient,
