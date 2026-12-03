@@ -4,6 +4,7 @@ import FieldInput from '@/features/workspaces/FieldInput';
 import { initialValues } from '@/features/workspaces/editing';
 import ConflictCheck from './ConflictCheck';
 import { useContractIntake } from './useContractIntake';
+import { caseOrganizationTree } from './case-organization-tree';
 import LinkedContractCase from './LinkedContractCase';
 import { BusinessTableLinks } from '@/features/crm/BusinessWorkspacePage';
 import { get, errorMessage } from '@/features/workspaces/api';
@@ -29,6 +30,7 @@ import {
   Space,
   Tag,
   Timeline,
+  TreeSelect,
   message,
 } from 'antd';
 import Modal from '@/components/DraggableModal';
@@ -201,6 +203,7 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
   const [workspaceId, setWorkspaceId] = useState(
     String(resumeCase ? caseDraft.values?.workspaceId || '' : searchParams.get('workspace') || ''),
   );
+  const intakeWorkspaceId = worksheet?.access.workspaceId || workspaceId;
   const [binding, setBinding] = useState<Case>();
   const [contractSearch,setContractSearch]=useState('');
   const [upstreamContracts, setUpstreamContracts] = useState<ContractView[]>([]);
@@ -256,13 +259,17 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
   }, [createOpen]);
   useEffect(() => {
     let active = true;
-    if (workspaceId && createOpen)
-      void get<Directory>('/collaboration/options?workspaceId=' + encodeURIComponent(workspaceId) + (sourceTable ? '&tableId=' + encodeURIComponent(sourceTable) : ''))
+    if (intakeWorkspaceId && createOpen && (!sourceTable || worksheet))
+      void get<Directory>('/collaboration/options?workspaceId=' + encodeURIComponent(intakeWorkspaceId) +
+        (sourceTable ? '&tableId=' + encodeURIComponent(sourceTable) : '') + (!editingCase ? '&caseIntake=1' : ''))
         .then((value) => {
           if (active) {
             setDirectory(value);
-            if (!editingCase && value.organizations.length === 1 && !createForm.getFieldValue('branchId')) {
-              createForm.setFieldValue('branchId', value.organizations[0].id);
+            if (!editingCase) {
+              const choices = value.caseOrganizations ?? [];
+              const current = createForm.getFieldValue('branchId');
+              if (!choices.some(choice => choice.id === current))
+                createForm.setFieldValue('branchId', choices.length === 1 ? choices[0].id : undefined);
             }
             setEmployees(value.employees as Employee[]);
             setDepartments(value.organizations.map((o) => ({ value: o.id, label: o.label ?? o.name })));
@@ -274,7 +281,7 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
     return () => {
       active = false;
     };
-  }, [workspaceId, createOpen, sourceTable, createForm, editingCase]);
+  }, [intakeWorkspaceId, createOpen, sourceTable, worksheet, createForm, editingCase]);
 
   useEffect(() => {
     if (!resumeCase) return;
@@ -485,7 +492,7 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
           })
         ).data;
       } else {
-        const body = { ...payload, contractId: values.contractId, branchId: values.branchId };
+        const body = { ...payload, workspaceId: intakeWorkspaceId, contractId: values.contractId, branchId: values.branchId };
         const encoded = JSON.stringify(body);
         if (createAttempt.current?.body !== encoded) createAttempt.current = { body: encoded, key: crypto.randomUUID() };
         saved = (await caseApi.create({ ...body, idempotencyKey: createAttempt.current.key })).data;
@@ -501,7 +508,7 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
         const destination = new URLSearchParams({ table: sourceTable, record: saved.id });
         const sourceBase = searchParams.get('base');
         if (sourceBase) destination.set('base', sourceBase);
-        if (workspaceId) destination.set('workspace', workspaceId);
+        if (intakeWorkspaceId) destination.set('workspace', intakeWorkspaceId);
         navigate('/cases?' + destination.toString(), { replace: true });
       }
       else navigate('/cases/' + saved.id, { replace: true });
@@ -890,7 +897,8 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
             <Form.Item label="办理工作区">
             <Select
               aria-label="办理工作区"
-              value={workspaceId || undefined}
+              value={intakeWorkspaceId || undefined}
+              disabled={!!sourceTable}
               options={workspaces.map((w) => ({ value: w.id, label: w.name }))}
               onChange={(value) => {
                 setWorkspaceId(value);
@@ -982,7 +990,10 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
                     directory?.organizations.find(o => o.id === editingCase.branchId)?.name || ''} />
                 </Form.Item>
               : <Form.Item name="branchId" label="所属业务部门" rules={[{ required: true, message: '请选择所属业务部门' }]}>
-                  <Select aria-label="所属业务部门" showSearch optionFilterProp="label" options={departments} />
+                  <TreeSelect key={directory ? 'loaded' : 'loading'} aria-label="所属业务部门" placeholder="搜索部门名称或组织路径" loading={!directory}
+                    treeData={caseOrganizationTree(directory?.caseOrganizations ?? [])} treeNodeLabelProp="path"
+                    treeDefaultExpandAll showSearch={{ treeNodeFilterProp: 'path' }}
+                    notFoundContent="当前工作区没有可登记的部门" />
                 </Form.Item>}
             departments={departments}
             employees={employees.map(e => ({ value: e.id, label: e.employeeNo ? e.name + ' · ' + e.employeeNo : e.name }))}

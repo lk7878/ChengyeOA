@@ -20,7 +20,7 @@ import {
 import { MasterDataError } from '../domain/master-data/master-data-errors';
 import { assertExactKeys } from '../domain/master-data/master-data-validation';
 
-const CREATE_CASE_BODY_KEYS = ['idempotencyKey','worksheetId','worksheetValues','conflictReview', 'branchId', 'intakeData', 'attachments', 'title', 'customerId', 'contractId', 'lawyerId', 'teamIds', 'caseType', 'priority', 'fee', 'description'] as const;
+const CREATE_CASE_BODY_KEYS = ['idempotencyKey','workspaceId','worksheetId','worksheetValues','conflictReview', 'branchId', 'intakeData', 'attachments', 'title', 'customerId', 'contractId', 'lawyerId', 'teamIds', 'caseType', 'priority', 'fee', 'description'] as const;
 const UPDATE_CASE_BODY_KEYS = ['conflictReview', 'customerId', 'fee', 'intakeData', 'attachments', 'removeAttachmentIds', 'title', 'lawyerId', 'teamIds', 'caseType', 'priority', 'description', 'result', 'satisfaction', 'isReferrable', 'version'] as const;
 const CLOSE_CASE_BODY_KEYS = ['result', 'satisfaction'] as const;
 const CREATE_TASK_BODY_KEYS = ['name', 'nodeType', 'dueDate', 'remark'] as const;

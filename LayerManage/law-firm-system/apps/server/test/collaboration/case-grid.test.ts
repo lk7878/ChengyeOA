@@ -119,6 +119,31 @@ test('case department is projected from the organization when a legacy departmen
   }, key()), code('COLLAB_USE_BUSINESS_ACTION'));
 });
 
+test('intake options and submission use the same enabled and authorized subtree', async () => {
+  const eligible = key(), other = key(), disabled = key(), outside = key();
+  await db.organization.createMany({ data: [
+    { id: eligible, code: eligible, path: '/' + org + '/' + eligible, parentId: org, level: 1, type: 'DEPARTMENT', name: '律师部' },
+    { id: other, code: other, path: '/' + org + '/' + other, parentId: org, level: 1, type: 'DEPARTMENT', name: '业务部' },
+    { id: disabled, code: disabled, path: '/' + org + '/' + disabled, parentId: org, level: 1, type: 'DEPARTMENT', name: '停用部门', status: 'DISABLED' },
+    { id: outside, code: outside, path: '/' + outside, type: 'FIRM', name: '另一律所' },
+  ] });
+  const scope = await db.dataScope.create({
+    data: { name: '单一部门', scopeType: 'ORG', organizationId: eligible, includeDescendants: false },
+  });
+  const limited = new CollaborationService(db, {
+    ...editor.actor, grants: editor.actor.grants.map(grant => ({ ...grant, scopeIds: [scope.id] })),
+  });
+  const options = await limited.options(workspace, table, true);
+  assert.deepEqual('caseOrganizations' in options && options.caseOrganizations, [
+    { id: eligible, name: '律师部', ancestors: [{ id: org, name: '案件测试' }] },
+  ]);
+  await limited.assertCaseIntakeOrganization(eligible, workspace, table, db);
+  for (const id of [other, disabled, outside])
+    await assert.rejects(limited.assertCaseIntakeOrganization(id, workspace, table, db), code('CASE_INTAKE_ORGANIZATION_UNAVAILABLE'));
+  await assert.rejects(reader.options(workspace, table, true), code('COLLAB_FORBIDDEN'));
+  await assert.rejects(editor.assertCaseIntakeOrganization(outside, workspace, undefined, db), code('CASE_INTAKE_ORGANIZATION_UNAVAILABLE'));
+});
+
 test('case grid edits core and extension values atomically, clears optional intake values, queries and deletes', async () => {
   const description = await editor.describe(table);
   const schemaVersion = description.table.schemaVersion;

@@ -135,7 +135,7 @@ export default class CollaborationController extends Controller {
     );
   }
   async options() {
-    this.respond(await this.collaborationService().options(this.ctx.query.workspaceId,this.ctx.query.tableId));
+    this.respond(await this.collaborationService().options(this.ctx.query.workspaceId, this.ctx.query.tableId, this.ctx.query.caseIntake === '1'));
   }
   async members() {
     this.respond(await this.collaborationService().members(this.ctx.params.workspaceId));

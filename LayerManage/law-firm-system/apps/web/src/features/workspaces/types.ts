@@ -148,6 +148,7 @@ export interface RecordDetail {
   comments: { id: string; actorId: string; content: string; createdAt: string }[];
 }
 export interface Directory {
+  caseOrganizations?: (Option & { ancestors: Option[] })[];
   assignmentOrganizations?: (Option & {employees: Option[]})[];
   organizations: (Option & { label?: string })[];
   employees: (Option & { employeeNo?: string })[];
