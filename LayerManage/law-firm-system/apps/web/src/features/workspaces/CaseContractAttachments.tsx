@@ -1,3 +1,4 @@
+import { attachmentSizeLimit, readAttachmentBase64 } from './attachment-upload';
 import { useEffect, useState } from 'react';
 import { Alert, Button, Popconfirm, Space, Upload, message } from 'antd';
 import AttachmentItem from './AttachmentItem';
@@ -45,17 +46,25 @@ export default function CaseContractAttachments({ caseId, tableId, value, onSave
       </Space>;
     })}
     {current?.status === 'STAMPED' && !current.stampedFiles.length && <Alert type="warning" title="当前没有盖章合同附件，请重新上传正确文件。" />}
-    {current?.canChangeAttachments && <Upload showUploadList={false} disabled={busy} accept=".pdf,.doc,.docx,.png,.jpg,.jpeg" beforeUpload={async file => {
-      if (file.size > 10 * 1024 * 1024) { message.error('附件最大 10 MB'); return false; }
-      setBusy(true);
-      try {
-        const base64 = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1]); reader.onerror = () => reject(Error('文件读取失败')); reader.readAsDataURL(file);
+    {current?.canChangeAttachments && <Upload multiple showUploadList={false} disabled={busy} accept=".pdf,.doc,.docx,.png,.jpg,.jpeg"
+      beforeUpload={(file, batch) => {
+        if (busy || file.uid !== batch[0]?.uid) return false;
+        if (batch.length > 20 || batch.some(item => !item.size || !/\.(pdf|docx?|png|jpe?g)$/i.test(item.name)) ||
+            batch.reduce((size, item) => size + item.size, 0) > attachmentSizeLimit) {
+          message.error('请选择非空的 PDF、Word 或图片，最多20个，合计不超过10MB');
+          return false;
+        }
+        setBusy(true);
+        setError('');
+        void Promise.all(batch.map(async item => ({
+          fileName: item.name, fileType: item.type || 'application/octet-stream',
+          category: '合同附件', base64: await readAttachmentBase64(item),
+        }))).then(attachments => change([], attachments)).catch(cause => {
+          setError(errorMessage(cause));
+          setBusy(false);
         });
-        await change([], [{ fileName: file.name, fileType: file.type || 'application/octet-stream', category: '合同附件', base64 }]);
-      } catch (e) { setError(errorMessage(e)); } finally { setBusy(false); }
-      return false;
-    }}><Button disabled={busy}>上传附件</Button></Upload>}
+        return false;
+      }}><Button disabled={busy} loading={busy}>上传附件</Button></Upload>}
     {!!current?.retiredFiles.length && <details><summary>已移除附件（历史记录）</summary>{current.retiredFiles.map(file => <div key={file.id}>
       <AttachmentItem tableId={tableId} id={reference(file)} downloadUrl={`/api/v1/case-seals/${current.id}/files/${file.id}`} />
     </div>)}</details>}

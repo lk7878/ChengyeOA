@@ -618,6 +618,8 @@ export class WorkspaceDomainSource {
       linked.invoiceNo = Prisma.sql`CASE WHEN b."contractId" IS NULL THEN b."invoiceNo" ELSE ${invoice.numbers} END`;
     }
     if (table.source === 'CASES') {
+      linked['intake.businessDepartment'] = Prisma.sql`COALESCE(NULLIF(b."intakeData"->>'businessDepartment',''),
+        (SELECT o.name FROM organization o WHERE o.id = b."branchId"))`;
       const invoice = contractInvoiceProjection(Prisma.sql`p."contractId"`);
       // Authorized case rows expose read-only receipts for their contract, never finance write access.
       const filter = caseReceiptFilter(Prisma.sql`b.id`, Prisma.sql`b."contractId"`);

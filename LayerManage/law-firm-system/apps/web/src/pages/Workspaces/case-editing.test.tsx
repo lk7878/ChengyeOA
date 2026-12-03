@@ -211,3 +211,39 @@ test.each([true, false])('case create button honors worksheet-scoped create perm
   const button = await screen.findByRole('button',{name:/新建案件/});
   if (allowed) expect(button).toBeEnabled(); else expect(button).toBeDisabled();
 });
+
+test.each(['CASES', 'CUSTOM'])('%s grid supports drag resizing and restores the width for its view', async source => {
+  const table = { id: 'resize-table', baseId: 'resize-base', name: '拖拽测试表', source, schemaVersion: 1 };
+  const access = { level: 1, canCreate: false, hidden: [], readonly: [] };
+  const detail = {
+    table, access,
+    fields: [{ id: 'name', name: '测试列', type: 'TEXT', options: {}, writable: false }],
+    views: [{ id: 'resize-view', name: '总表', type: 'GRID', shared: true, isDefault: true,
+      version: 1, config: { widths: { name: 180 } } }],
+  };
+  vi.mocked(get).mockImplementation(async url => {
+    if (url === '/workspaces') return { workspaces: [], canCreate: false } as never;
+    if (url.startsWith('/collaboration/options')) return { users: [], employees: [], organizations: [], teams: [] } as never;
+    if (url === '/bases/resize-base/tables') return { base: { id: table.baseId, name: '测试工作区' }, access, tables: [table] } as never;
+    if (url === '/tables/resize-table') return detail as never;
+    throw new Error(url);
+  });
+  vi.mocked(post).mockResolvedValue({ records: [], total: 0, groups: [] });
+  const storageKey = Object.keys(localStorage).find(name => name.includes(':resize-table:resize-view'));
+  if (storageKey) localStorage.removeItem(storageKey);
+  const show = () => render(
+    <MemoryRouter initialEntries={['/workspaces?base=resize-base&table=resize-table']}>
+      <WorkspaceEditor businessMode />
+    </MemoryRouter>,
+  );
+  const initial = show();
+  const handle = await screen.findByRole('separator', { name: '测试列列宽' });
+  expect(handle).toHaveAttribute('aria-valuenow', '180');
+  fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 200 });
+  fireEvent.pointerMove(handle, { pointerId: 1, clientX: 260 });
+  fireEvent.pointerUp(handle, { pointerId: 1, clientX: 260 });
+  expect(handle).toHaveAttribute('aria-valuenow', '240');
+  initial.unmount();
+  show();
+  expect(await screen.findByRole('separator', { name: '测试列列宽' })).toHaveAttribute('aria-valuenow', '240');
+});

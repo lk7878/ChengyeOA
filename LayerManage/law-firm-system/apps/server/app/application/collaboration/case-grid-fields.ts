@@ -3,6 +3,7 @@ import { FieldProjectionService } from '../authorization/field-projection-servic
 import { INTAKE_FIELDS, INTAKE_OPTIONS } from '../case/intake-contract';
 
 export function editableCaseKey(key: string, actor?: AuthorizationContext) {
+  if (key === 'intake.businessDepartment') return false;
   if (key === 'intake.customerPhone')
     return (
       !!actor &&

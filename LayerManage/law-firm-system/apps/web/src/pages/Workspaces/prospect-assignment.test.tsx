@@ -14,6 +14,7 @@ test('assignee configuration opens above the drawer with existing values and pre
   if(url.startsWith('/collaboration/options'))return {employees:[],users:[],teams:[],organizations:[],assignmentOrganizations:[{id:'department',name:'大数据中心',label:'总所 / 大数据中心',employees:[{id:'member',name:'员工',label:'员工（万州分所 · member）'}]}]} as never;
   if(url==='/bases/b/tables')return {base:{id:'b',name:'客资',workspaceId:'w'},access,tables:[table]} as never;
   if(url==='/tables/t')return {table,access,fields:[field],views:[]} as never;
+  if(url==='/tables/t/field-management')return {version:3,superAdmin:false,fields:[{...field,stopped:false,system:false,core:false}]} as never;
   throw new Error(url);
  });
  vi.mocked(post).mockResolvedValue({records:[],total:0});vi.mocked(patch).mockResolvedValue({id:'f'});
@@ -21,7 +22,7 @@ test('assignee configuration opens above the drawer with existing values and pre
  fireEvent.click(await screen.findByRole('button',{name:'字段配置'}));
  const drawer=document.querySelector<HTMLElement>('.ant-drawer-body')!;
  expect(drawer).not.toBeNull();
- fireEvent.click(within(drawer).getByRole('button',{name:/配\s*置/}));
+ fireEvent.click(await within(drawer).findByRole('button',{name:/配\s*置/}));
  await screen.findByText('配置字段',{selector:'.ant-modal-title'});
  const modal=document.querySelector<HTMLElement>('.ant-modal')!;
  await waitFor(()=>expect(within(modal).getByRole('textbox',{name:'名称'})).toHaveValue('跟进人'));

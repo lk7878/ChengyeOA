@@ -149,7 +149,7 @@ export interface RecordDetail {
 }
 export interface Directory {
   assignmentOrganizations?: (Option & {employees: Option[]})[];
-  organizations: Option[];
+  organizations: (Option & { label?: string })[];
   employees: (Option & { employeeNo?: string })[];
   teams: Option[];
   positions?: Option[];

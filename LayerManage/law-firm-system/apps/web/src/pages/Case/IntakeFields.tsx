@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import CaseSourceSelect from './CaseSourceSelect';
 import type { Field } from '@/features/workspaces/types';
 import { Checkbox, Col, DatePicker, Divider, Form, Input, InputNumber, Row, Select } from 'antd';
@@ -9,6 +10,7 @@ export default function IntakeFields({
   handlingLawyer,
   handlingLawyerName,
   worksheetFields,
+  businessDepartment,
   departments,
   employees,
   createdAt,
@@ -18,12 +20,13 @@ export default function IntakeFields({
   handlingLawyer?: string;
   handlingLawyerName?: string;
   worksheetFields?: Field[];
+  businessDepartment?: ReactNode;
   departments: { value: string; label: string }[];
   employees: { value: string; label: string }[];
   createdAt?: string;
   updatedAt?: string;
 }) {
-  const activeFields = INTAKE_FIELDS.filter(([key]) => CASE_FIELD_ORDER.includes('intake.' + key) && (!worksheetFields || worksheetFields.some(f=>f.options.businessKey==='intake.'+key)));
+  const activeFields = INTAKE_FIELDS.filter(([key]) => CASE_FIELD_ORDER.includes('intake.' + key) && (key === 'businessDepartment' && !!businessDepartment || !worksheetFields || worksheetFields.some(f=>f.options.businessKey==='intake.'+key)));
   const procedure = Form.useWatch(['intakeData', 'agencyProcedure']);
   return (
     <>
@@ -38,6 +41,8 @@ export default function IntakeFields({
                 const column=worksheetFields?.find(f=>f.options.businessKey==='intake.'+key);
                 if(column?.options.worksheetMasked || column?.options.conditionalField)
                   return <Col key={key} xs={24} md={12}><Form.Item label={column.name}><Input disabled value="******" aria-label={column.name}/></Form.Item></Col>;
+                if (key === 'businessDepartment' && businessDepartment)
+                  return <Col key={key} xs={24} md={12}>{businessDepartment}</Col>;
                 const locked=column?.writable===false || (contractLinked && ['signedDate','contractNumber','region','customerPhone'].includes(key));
                 return (
                   <Col xs={24} md={kind === 'textarea' ? 24 : 12} key={key}>

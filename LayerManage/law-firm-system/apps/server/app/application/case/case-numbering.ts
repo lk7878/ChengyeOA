@@ -42,12 +42,12 @@ export async function allocateCaseNumber(tx: Prisma.TransactionClient, caseId: s
   while (current && !seen.has(current)) {
     seen.add(current);
     const org = await tx.organization.findUnique({ where: { id: current } });
-    check(org?.status === 'ENABLED', '案件归属组织不可用，请重新选择');
+    check(org?.status === 'ENABLED', '所属业务部门不可用，请重新选择');
     branch = branches.find(b => b.organizationId === current);
     if (branch) break;
     current = org.parentId;
   }
-  check(branch, '案件归属组织尚未配置所属所编号，请联系超级管理员', 409);
+  check(branch, '所属业务部门尚未配置所属所编号，请联系超级管理员', 409);
   const year = numberingYear(now);
   // Counter scope intentionally excludes rule version and prefix: changes cannot reset issued serials.
   for (let attempt = 0; attempt < 100; attempt++) {

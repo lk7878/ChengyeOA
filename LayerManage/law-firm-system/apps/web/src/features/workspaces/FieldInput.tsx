@@ -1,3 +1,4 @@
+import { attachmentSizeLimit, readAttachmentBase64 } from './attachment-upload';
 import MedicalCustomerSelect from './MedicalCustomerSelect';
 import LifecycleSelect from './LifecycleSelect';
 import SealReviewInput from './SealReviewInput';
@@ -19,6 +20,7 @@ export default function FieldInput({
   disabled,
   displayText,
   onPreview,
+  onUploadingChange,
 }: {
   field: Field;
   value: unknown;
@@ -28,9 +30,11 @@ export default function FieldInput({
   disabled?: boolean;
   displayText?: string;
   onPreview?(values: Record<string, unknown>): void;
+  onUploadingChange?(uploading: boolean): void;
 }) {
   const [relations, setRelations] = useState<{ value: string; label: string }[]>([]);
   const [relationKeyword, setRelationKeyword] = useState('');
+  const [uploading, setUploading] = useState(false);
   const selectedIds = JSON.stringify(Array.isArray(value) ? value : []);
   useEffect(() => {
     let alive = true;
@@ -151,39 +155,48 @@ export default function FieldInput({
     return (
       <Space orientation="vertical">
         <Upload
-          disabled={disabled}
+          multiple
+          disabled={disabled || uploading}
           showUploadList={false}
           accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.xlsx,.pptx,.mp3,.wav,.m4a"
-          beforeUpload={async (file) => {
-            if (file.size > 10 * 1024 * 1024) {
-              message.error('附件最大 10 MB');
+          beforeUpload={(file, batch) => {
+            if (file.uid !== batch[0]?.uid || uploading) return false;
+            if (batch.some(item => !item.size || item.size > attachmentSizeLimit) || ids.length + batch.length > 100) {
+              message.error('请选择非空附件，单个文件不超过 10 MB，最多 100 个');
               return false;
             }
-            try {
-              const data = await new Promise<string>((resolve, reject) => {
-                const reader = new FileReader();
-                reader.onload = () => resolve(String(reader.result).split(',')[1]);
-                reader.onerror = reject;
-                reader.readAsDataURL(file);
-              });
-              const uploaded = await post<{ id: string; name: string }>('/tables/' + tableId + '/files', {
-                name: file.name,
-                content: data,
-              });
-              onChange([...ids, uploaded.id]);
-            } catch (error) {
-              message.error(errorMessage(error));
-            }
+            setUploading(true);
+            onUploadingChange?.(true);
+            void (async () => {
+              const uploaded: string[] = [];
+              try {
+                for (const item of batch) {
+                  try {
+                    const data = await readAttachmentBase64(item);
+                    const saved = await post<{ id: string }>('/tables/' + tableId + '/files', {
+                      name: item.name, content: data,
+                    });
+                    uploaded.push(saved.id);
+                  } catch (cause) {
+                    message.error(item.name + ' · ' + errorMessage(cause));
+                  }
+                }
+                if (uploaded.length) onChange([...ids, ...uploaded]);
+              } finally {
+                setUploading(false);
+                onUploadingChange?.(false);
+              }
+            })();
             return false;
           }}
         >
-          <Button disabled={disabled}>上传附件</Button>
+          <Button disabled={disabled} loading={uploading}>上传附件</Button>
         </Upload>
         {ids.map((id) => (
           <Space key={id}>
             <AttachmentItem tableId={tableId} id={id} />
             {!disabled && (
-              <Button size="small" onClick={() => onChange(ids.filter((f) => f !== id))}>
+              <Button size="small" disabled={uploading} onClick={() => onChange(ids.filter((f) => f !== id))}>
                 移除
               </Button>
             )}

@@ -160,7 +160,8 @@ test('worksheet-only case creator loads organization choices through the authori
   await waitFor(()=>expect(vi.mocked(get)).toHaveBeenCalledWith('/collaboration/options?workspaceId=workspace&tableId=t'));
   await waitFor(()=>expect(within(dialog).getByRole('button',{name:'确 定'})).toBeEnabled());
   expect(within(dialog).getByRole('combobox',{name:'主办律师'})).toBeEnabled();
-  expect(within(dialog).getByRole('combobox',{name:'案件归属组织'}).closest('.ant-select')).toHaveTextContent('本部');
+  expect(within(dialog).queryByText('案件归属组织')).toBeNull();
+  expect(within(dialog).getByRole('combobox',{name:'所属业务部门'}).closest('.ant-select')).toHaveTextContent('本部');
 });
 
 test('lawyers without global contract access can open new case without requesting the forbidden optional contract list',async()=>{
@@ -178,8 +179,11 @@ test('worksheet-only creation returns to the authorized table and selects the ne
   const original = vi.mocked(get).getMockImplementation()!;
   vi.mocked(get).mockImplementation(async (url, ...args) => url === '/tables/t' ? ({
     table: { id: 't', source: 'CASES' }, access: { level: 2, add: true, readonly: [] },
-    businessPermissions: ['case.read', 'case.create', 'case.update'],
-    fields: [{ id: 'customer', options: { businessKey: 'customerName' } }, { id: 'caseType', options: { businessKey: 'caseType' } }],
+    businessPermissions: ['case.read', 'case.create', 'case.update', 'case.file.manage'],
+    fields: [
+      { id: 'customer', options: { businessKey: 'customerName' } }, { id: 'caseType', options: { businessKey: 'caseType' } },
+      { id: 'files', options: { businessKey: 'files.合同附件' } },
+    ],
   } as never) : original(url, ...args));
   useAuthStore.setState({ authorization: { ...useAuthStore.getState().authorization!, permissions: ['customer.read'] } });
   caseDraft.ownerId = useAuthStore.getState().userInfo?.id;
@@ -192,8 +196,22 @@ test('worksheet-only creation returns to the authorized table and selects the ne
   const dialog = await screen.findByRole('dialog');
   const save = within(dialog).getByRole('button', { name: '确 定' });
   await waitFor(() => expect(save).toBeEnabled());
+  const picker = dialog.querySelector('input[type="file"][multiple]')!;
+  expect(picker).toBeEnabled();
+  fireEvent.change(picker, { target: { files: [
+    new File(['pdf'], '合同正文.pdf', { type: 'application/pdf' }),
+    new File(['text'], '合同补充.txt', { type: 'text/plain' }),
+  ] } });
+  await within(dialog).findByText('合同正文.pdf');
+  expect(within(dialog).getByText('合同补充.txt')).toBeInTheDocument();
   fireEvent.click(save);
-  await waitFor(() => expect(api.create).toHaveBeenCalledWith(expect.objectContaining({ worksheetId: 't', customerId: 'customer-1' })));
+  await waitFor(() => expect(api.create).toHaveBeenCalledWith(expect.objectContaining({
+    worksheetId: 't', customerId: 'customer-1', branchId: 'org',
+    attachments: [
+      expect.objectContaining({ category: '合同附件', fileName: '合同正文.pdf' }),
+      expect.objectContaining({ category: '合同附件', fileName: '合同补充.txt' }),
+    ],
+  })));
   expect(await screen.findByText('?table=t&record=case-1&base=b&workspace=workspace')).toBeInTheDocument();
   expect(api.detail).not.toHaveBeenCalled();
 });
