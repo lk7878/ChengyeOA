@@ -165,3 +165,18 @@ test('selects the intended handling lawyer by employee number when names match',
   fireEvent.click(await screen.findByText('同名律师 · L02'));
   expect(onChange).toHaveBeenCalledWith('employee-b');
 });
+
+test('printing attachments selected together are appended in one update', async () => {
+  vi.mocked(post).mockResolvedValueOnce({ id: 'contract-1' }).mockResolvedValueOnce({ id: 'contract-2' });
+  const onChange = vi.fn();
+  const { container } = render(<FieldInput field={{ ...field, type: 'FILE', name: '合同附件（打印）', options: {} }}
+    value={[]} onChange={onChange} directory={{ organizations: [], employees: [], users: [], teams: [] }} tableId="case-table" />);
+  const input = container.querySelector('input[type=file]')!;
+  expect(input).toHaveAttribute('multiple');
+  fireEvent.change(input, { target: { files: [
+    new File(['print 1'], '打印1.pdf', { type: 'application/pdf' }),
+    new File(['print 2'], '打印2.pdf', { type: 'application/pdf' }),
+  ] } });
+  await waitFor(() => expect(onChange).toHaveBeenCalledWith(['contract-1', 'contract-2']));
+  expect(onChange).toHaveBeenCalledOnce();
+});

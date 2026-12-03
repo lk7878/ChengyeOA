@@ -1,3 +1,4 @@
+import { attachmentSizeLimit, readAttachmentBase64 } from '@/features/workspaces/attachment-upload';
 import FilePreviewButton from '@/features/files/FilePreviewButton';
 import FieldInput from '@/features/workspaces/FieldInput';
 import { initialValues } from '@/features/workspaces/editing';
@@ -215,6 +216,7 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
 
   const [createOpen, setCreateOpen] = useState(!id || resumeCase);
   const [createSubmitting, setCreateSubmitting] = useState(false);
+  const [customUploads, setCustomUploads] = useState(0);
   const [createForm] = Form.useForm<CreateFormValues>();
   const selectedUpstreamContractId = Form.useWatch('contractId', createForm);
   const linkedIntakeContractId = editingCase?.contractId || selectedUpstreamContractId;
@@ -263,7 +265,7 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
               createForm.setFieldValue('branchId', value.organizations[0].id);
             }
             setEmployees(value.employees as Employee[]);
-            setDepartments(value.organizations.map((o) => ({ value: o.id, label: o.name })));
+            setDepartments(value.organizations.map((o) => ({ value: o.id, label: o.label ?? o.name })));
           }
         })
         .catch((e) => {
@@ -426,12 +428,13 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
     return ()=>{live=false;window.clearTimeout(timer)};
   }, [createOpen,contractSearch,canReadContracts]);
   const handleCreate = async (values: CreateFormValues) => {
-    if (sourceTable && (!worksheet || worksheetError)) return;
+    if (customUploads > 0 || (sourceTable && (!worksheet || worksheetError))) return;
     if (contractIntake.loading || contractIntake.error) { message.error(contractIntake.error || '正在读取合同资料，请稍候保存'); return; }
     setCreateSubmitting(true);
     try {
       const intakeData: CaseIntake = {};
       for (const [key, , kind] of INTAKE_FIELDS) {
+        if (key === 'businessDepartment') continue;
         const value = values.intakeData?.[key];
         if (value !== undefined && value !== null && value !== '')
           intakeData[key] =
@@ -445,12 +448,7 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
           const file = upload.originFileObj;
           if (!file && editingCase?.files?.some((stored) => stored.id === upload.uid)) continue;
           if (!file) throw new Error('附件读取失败，请重新选择');
-          const base64 = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result).split(',')[1]);
-            reader.onerror = () => reject(new Error('附件读取失败，请重新选择'));
-            reader.readAsDataURL(file);
-          });
+          const base64 = await readAttachmentBase64(file);
           fileInputs.push({
             category,
             fileName: file.name,
@@ -857,7 +855,7 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
         title={editingCase ? '修改案件' : '新建案件'}
         open={createOpen}
         onCancel={() => {
-          if (!createSubmitting) {
+          if (!createSubmitting && customUploads === 0) {
             setCreateOpen(false);
             setContractSearch('');
             clearCaseDraft();
@@ -867,6 +865,7 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
         mask={{ closable: false }}
         cancelButtonProps={{ disabled: createSubmitting }}
         onOk={() => createForm.submit()}
+        okButtonProps={{ disabled: customUploads > 0 }}
         confirmLoading={createSubmitting}
         okText="确定"
         width={900}
@@ -902,11 +901,6 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
               }}
             />
           </Form.Item>
-          {!editingCase && (
-            <Form.Item name="branchId" label="案件归属组织" rules={[{ required: true }]}>
-              <Select options={directory?.organizations.map((o) => ({ value: o.id, label: o.name }))} />
-            </Form.Item>
-          )}
           <Row gutter={16}>
             <Col xs={24} md={12}>
               {customerSearchError && <Alert type="error" showIcon title="客户列表加载失败" description={customerSearchError}
@@ -982,6 +976,14 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
             handlingLawyer={editingCase?.intakeData?.handlingLawyer}
             handlingLawyerName={editingCase?.handlingLawyerName}
             worksheetFields={worksheet?.fields}
+            businessDepartment={editingCase
+              ? <Form.Item label="所属业务部门">
+                  <Input aria-label="所属业务部门" disabled value={editingCase.intakeData?.businessDepartment ||
+                    directory?.organizations.find(o => o.id === editingCase.branchId)?.name || ''} />
+                </Form.Item>
+              : <Form.Item name="branchId" label="所属业务部门" rules={[{ required: true, message: '请选择所属业务部门' }]}>
+                  <Select aria-label="所属业务部门" showSearch optionFilterProp="label" options={departments} />
+                </Form.Item>}
             departments={departments}
             employees={employees.map(e => ({ value: e.id, label: e.employeeNo ? e.name + ' · ' + e.employeeNo : e.name }))}
             createdAt={editingCase?.createdAt}
@@ -991,7 +993,8 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
             <Form.Item key={f.id} name={['worksheetValues',f.id]} label={f.name} initialValue={initialValues([f])[f.id]}
               rules={f.required ? [{required:true,message:'请填写'+f.name}] : []}>
               <FieldInput field={f} tableId={worksheet.table.id} directory={directory || {organizations:[],employees:[],teams:[],users:[]}}
-                value={undefined} onChange={()=>undefined}/>
+                value={undefined} onChange={()=>undefined}
+                onUploadingChange={uploading => setCustomUploads(count => count + (uploading ? 1 : -1))}/>
             </Form.Item>)}
           <ConflictCheck worksheetId={!editingCase ? sourceTable ?? undefined : undefined} key={screenRevision} id={editingCase?.id} linked={Boolean(linkedIntakeContractId)} />
           <Divider titlePlacement="left">附件</Divider>
@@ -1007,26 +1010,29 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
                   accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.rtf,.png,.jpg,.jpeg,.gif,.webp,.bmp,.tif,.tiff,.heic"
                   fileList={attachments[category] ?? []}
                   beforeUpload={(file, batch) => {
-                    const existing = Object.values(attachments)
-                      .flat()
-                      .filter((item) => item.originFileObj);
-                    if (
-                      !/\.(pdf|docx?|xlsx?|pptx?|txt|csv|rtf|png|jpe?g|gif|webp|bmp|tiff?|heic)$/i.test(
-                        file.name,
-                      ) ||
-                      !file.size ||
-                      existing.length + batch.length > 20 ||
-                      [...existing, ...batch].reduce((sum, item) => sum + (item.size ?? 0), 0) >
-                        10 * 1024 * 1024
-                    ) {
+                    if (file.uid !== batch[0]?.uid) return Upload.LIST_IGNORE;
+                    const existing = Object.values(attachments).flat().filter(item => item.originFileObj);
+                    const valid = batch.every(item => item.size > 0 &&
+                      /\.(pdf|docx?|xlsx?|pptx?|txt|csv|rtf|png|jpe?g|gif|webp|bmp|tiff?|heic)$/i.test(item.name));
+                    if (!valid || existing.length + batch.length > 20 ||
+                        [...existing, ...batch].reduce((sum, item) => sum + (item.size ?? 0), 0) > attachmentSizeLimit) {
                       message.error('请上传常用格式的非空文件，最多20个，合计不超过10MB');
                       return Upload.LIST_IGNORE;
                     }
+                    setAttachments(previous => ({
+                      ...previous,
+                      [category]: [...(previous[category] ?? []), ...batch.map(item => ({
+                        uid: item.uid, name: item.name, size: item.size, type: item.type, originFileObj: item,
+                      }))],
+                    }));
+                    return Upload.LIST_IGNORE;
+                  }}
+                  onRemove={file => {
+                    setAttachments(previous => ({
+                      ...previous, [category]: (previous[category] ?? []).filter(item => item.uid !== file.uid),
+                    }));
                     return false;
                   }}
-                  onChange={({ fileList }) =>
-                    setAttachments((previous) => ({ ...previous, [category]: fileList }))
-                  }
                 >
                   {category !== '其他附件' && <Button icon={<UploadOutlined />}>选择{category}</Button>}
                 </Upload>

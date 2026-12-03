@@ -41,3 +41,24 @@ test('stale version errors preserve current attachment and offer refresh', async
   expect(screen.getByText('误传.pdf')).toBeTruthy();
   expect(saved).not.toHaveBeenCalled();
 });
+
+test('selecting several seal files saves them in a single versioned request', async () => {
+  const saved = vi.fn();
+  const { container } = render(<CaseContractAttachments caseId="case-1" tableId="table" value={[ref]} onSaved={saved} />);
+  await screen.findByRole('button', { name: '上传附件' });
+  const input = container.querySelector('input[type=file]')!;
+  expect(input).toHaveAttribute('multiple');
+  fireEvent.change(input, { target: { files: [
+    new File(['signature 1'], '甲.pdf', { type: 'application/pdf' }),
+    new File(['signature 2'], '乙.pdf', { type: 'application/pdf' }),
+  ] } });
+  await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  expect(post).toHaveBeenCalledOnce();
+  expect(post).toHaveBeenCalledWith('/case-seals/seal-1/attachments', expect.objectContaining({
+    version: 3, removeIds: [],
+    attachments: [
+      expect.objectContaining({ fileName: '甲.pdf', category: '合同附件' }),
+      expect.objectContaining({ fileName: '乙.pdf', category: '合同附件' }),
+    ],
+  }));
+});

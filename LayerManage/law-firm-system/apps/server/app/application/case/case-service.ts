@@ -541,6 +541,8 @@ export class CaseService {
       await this.validateIntakeUsers(intakeData, (existing.intakeData ?? {}) as CaseIntake);
       await validateCaseSource(this.prisma, intakeData.caseSource, ((existing.intakeData ?? {}) as CaseIntake).caseSource);
       const previous = (existing.intakeData ?? {}) as Record<string, string>;
+      if (intakeData.businessDepartment === undefined && previous.businessDepartment !== undefined)
+        intakeData.businessDepartment = previous.businessDepartment;
       for (const key of FORMULA_KEYS) {
         if (intakeData[key] !== undefined && intakeData[key] !== previous[key]) throw new MasterDataError('VALIDATION_FAILED', 400);
         if (previous[key] !== undefined) intakeData[key] = previous[key];

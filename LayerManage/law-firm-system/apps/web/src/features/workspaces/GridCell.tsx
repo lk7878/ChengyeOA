@@ -2,6 +2,7 @@ import { useState } from 'react';
 import ReceiptDetails from './ReceiptDetails';
 import { Button, Space, Tag, message } from 'antd';
 import AttachmentItem from './AttachmentItem';
+import ContractAttachmentDetails from './ContractAttachmentDetails';
 import FieldInput from './FieldInput';
 import { displayValue, fieldHint } from './display-value';
 import { errorMessage, errorStatus, get, post } from './api';
@@ -36,6 +37,7 @@ export default function GridCell({
 }) {
   const [draft, setDraft] = useState<{ value: unknown; version: number; schema: number; key: string }>();
   const [saving, setSaving] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const editable = field.writable && row.writable !== false && !row.readonlyFields?.includes(field.id);
   const workflow = Boolean(
     field.options.businessKey &&
@@ -69,7 +71,7 @@ export default function GridCell({
     onDirty(false);
   };
   const save = async () => {
-    if (!draft || saving) return;
+    if (!draft || saving || uploading) return;
     setSaving(true);
     try {
       await post(
@@ -100,7 +102,7 @@ export default function GridCell({
       <div
         className="workspace-cell-editor"
         onKeyDown={(e) => {
-          if (e.key === 'Escape') {
+          if (e.key === 'Escape' && !uploading) {
             e.stopPropagation();
             close();
           }
@@ -123,6 +125,7 @@ export default function GridCell({
           directory={directory}
           tableId={tableId}
           disabled={saving}
+          onUploadingChange={setUploading}
           onChange={(value) => setDraft((d) => (d ? { ...d, value, key: crypto.randomUUID() } : d))}
         />
         <Space>
@@ -130,18 +133,29 @@ export default function GridCell({
             size="small"
             type="primary"
             loading={saving}
+            disabled={uploading}
             onClick={() => {
               void save();
             }}
           >
             保存
           </Button>
-          <Button size="small" onClick={close}>
+          <Button size="small" onClick={close} disabled={uploading}>
             取消
           </Button>
         </Space>
       </div>
     );
+  const files = field.type === 'FILE' && Array.isArray(row.values[field.id])
+    ? (row.values[field.id] as unknown[]).filter((id): id is string => typeof id === 'string')
+    : [];
+  if (files.length && businessSource === 'CASES' &&
+      (field.options.businessKey === 'files.合同附件' || field.name.normalize('NFKC').startsWith('合同附件'))) {
+    return (
+      <ContractAttachmentDetails tableId={tableId} rowId={row.id} fieldId={field.id} label={field.name}
+        height={height} files={files} onEdit={editable && canBegin ? begin : undefined} />
+    );
+  }
   if (
     field.type === 'FILE' &&
     Array.isArray(row.values[field.id]) &&

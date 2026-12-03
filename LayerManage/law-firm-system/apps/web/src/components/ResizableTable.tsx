@@ -1,6 +1,6 @@
 import { Table as AntTable, type TableProps } from 'antd';
 import type { ColumnsType, ColumnType } from 'antd/es/table';
-import { useRef, useState, type ReactNode, type PointerEvent, type KeyboardEvent } from 'react';
+import { isValidElement, useRef, useState, type ReactNode, type PointerEvent, type KeyboardEvent } from 'react';
 import './resizable-table.css';
 
 const MIN = 72, MAX = 1200;
@@ -63,7 +63,8 @@ function TableWithWidths<T extends object>({ storageKey, columns = [], scroll, c
     const min = clamp(column.minWidth ?? MIN);
     const preferredWidth = Object.hasOwn(widths, key) ? widths[key] : column.width;
     const width = clamp(typeof preferredWidth === 'number' ? preferredWidth : 180, min);
-    const label = typeof column.title === 'string' ? column.title : `第 ${index + 1}`;
+    const titleLabel = isValidElement<{ 'aria-label'?: string }>(column.title) ? column.title.props['aria-label'] : undefined;
+    const label = typeof column.title === 'string' ? column.title : titleLabel ?? `第 ${index + 1}`;
     const title = (content: ReactNode) => <span className="resizable-column-title">{content}<span
       role="separator" aria-orientation="vertical" aria-label={`${label}列宽`} aria-valuemin={min} aria-valuemax={MAX} aria-valuenow={width}
       tabIndex={0} className="column-resize-handle" title="拖动调整列宽；双击恢复默认。左右键调整，Home 恢复。"

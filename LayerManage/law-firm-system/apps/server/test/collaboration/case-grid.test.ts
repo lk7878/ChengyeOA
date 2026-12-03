@@ -101,6 +101,24 @@ test.after(async () => {
   await db.$disconnect();
 });
 
+test('case department is projected from the organization when a legacy department is absent', async () => {
+  const fieldId = fields['intake.businessDepartment'];
+  const detail = await editor.describe(table);
+  const department = detail.fields.find(field => field.id === fieldId)!;
+  assert.equal(department.name, '所属业务部门');
+  assert.equal(department.writable, false);
+  assert.ok((department.options as { choices: { id: string }[] }).choices.some(choice => choice.id === '案件测试'));
+  const result = await editor.query(table, {
+    config: { filter: { fieldId, operator: 'eq', value: '案件测试' } },
+  });
+  assert.equal(result.records[0]?.values[fieldId], '案件测试');
+  await db.case.update({ where: { id: record }, data: { intakeData: { businessDepartment: '律所' } } });
+  assert.equal((await editor.record(table, record)).record.values[fieldId], '律所');
+  await assert.rejects(editor.saveRecord(table, record, {
+    schemaVersion: detail.table.schemaVersion, version: 1, values: { [fieldId]: '律师部' },
+  }, key()), code('COLLAB_USE_BUSINESS_ACTION'));
+});
+
 test('case grid edits core and extension values atomically, clears optional intake values, queries and deletes', async () => {
   const description = await editor.describe(table);
   const schemaVersion = description.table.schemaVersion;

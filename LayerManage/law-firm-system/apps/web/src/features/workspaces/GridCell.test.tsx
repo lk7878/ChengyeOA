@@ -165,3 +165,17 @@ test('linked record fields cannot enter inline editing while unlinked records re
   fireEvent.doubleClick(screen.getByText('原值'));
   expect(screen.getByLabelText('单元格编辑')).toBeInTheDocument();
 });
+
+test.each(['合同附件（盖章）', '合同附件（打印）'])('%s keeps the grid compact and opens all files in details', async (name) => {
+  const files = Array.from({ length: 4 }, (_, i) => 'case-file:' + JSON.stringify({
+    id: 'file-' + i, name: '合成合同-' + i + '.pdf', mimeType: 'application/pdf',
+  }));
+  render(<GridCell {...props} businessSource="CASES" field={{ ...field, type: 'FILE', name, writable: false }}
+    row={{ ...row, values: { f: files } }} />);
+  expect(screen.queryByText('合成合同-0.pdf')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '4 份文件 · 查看明细' }));
+  expect(await screen.findByRole('dialog', { name: name + ' · 附件明细' })).toBeInTheDocument();
+  expect(screen.getByText('合成合同-3.pdf')).toBeInTheDocument();
+  expect(screen.getAllByRole('button', { name: '下载' })).toHaveLength(4);
+  expect(screen.queryByRole('button', { name: '编辑附件' })).toBeNull();
+});

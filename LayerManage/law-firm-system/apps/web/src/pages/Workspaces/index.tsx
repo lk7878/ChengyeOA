@@ -1,3 +1,4 @@
+import Table from '@/components/ResizableTable';
 import CaseContractAttachments from '@/features/workspaces/CaseContractAttachments';
 import { CASE_RELATION_TARGET, relationTargets } from '@/features/workspaces/relation-targets';
 import { FieldManagement } from '@/features/workspaces/FieldManagement';
@@ -25,7 +26,7 @@ import CloudDrivePage from '@/features/drive/CloudDrivePage';
 import { BusinessRecord } from '@/features/workspaces/BusinessRecord';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
-import { Alert, Avatar, Button, Checkbox, Dropdown, Empty, Form, Input, InputNumber, Pagination, Select, Space, Spin, Table, Tabs, Tag, Tooltip, message } from 'antd';
+import { Alert, Avatar, Button, Checkbox, Dropdown, Empty, Form, Input, InputNumber, Pagination, Select, Space, Spin, Tabs, Tag, Tooltip, message } from 'antd';
 import type { FormInstance } from 'antd';
 import Drawer from '@/components/DraggableDrawer';
 import {
@@ -101,6 +102,7 @@ export default function WorkspacesPage() {
 export function WorkspaceEditor({ businessMode = false }: { businessMode?: boolean }) {
   const { sourceLabel } = useMenuLabels();
   const { gridRef, bodyHeight } = useGridViewport();
+  const accountId = useAuthStore(s => s.authorization?.userId ?? s.userInfo?.id);
   const canReadCases = useAuthStore(s => s.hasPermission('case.read'));
   const superAdmin = useAuthStore(state=>!!state.authorization?.isSystemSuperAdmin);
   const appearance = useAppearance();
@@ -160,6 +162,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
   const [inlineDirty, setInlineDirty] = useState(false);
   const [viewVersion, setViewVersion] = useState(1);
   const [editing, setEditing] = useState<Editing>();
+  const [recordUploads, setRecordUploads] = useState(0);
   const [saveState, setSaveState] = useState('');
   const [mobileNav, setMobileNav] = useState(false);
   const view =
@@ -712,6 +715,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
     };
   }, [recordId, tableId, recordTableId, recordSchemaVersion, revision, commentsOnly]);
   const saveRecord = async () => {
+    if (recordUploads > 0) return;
     if (!editing || !detail) return;
     setBusy(true);
     setSaveState('保存中');
@@ -1336,17 +1340,12 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                   >
                     {
                       <Table<GridRow>
+                        columnWidthsKey={`worksheet:${accountId ?? 'anonymous'}:${tableId}:${view?.id ?? 'default'}`}
                         size="small"
                         virtual
-                        scroll={{
-                          x: Math.max(
-                            700,
-                            visibleFields.reduce((n, f) => n + (config.widths?.[f.id] || 180), 220),
-                          ),
-                          y: bodyHeight,
-                        }}
+                        scroll={{ y: bodyHeight }}
                         rowKey="id"
-                        rowSelection={detail.canDeleteRecords ? { selectedRowKeys: selectedRecords, onChange: keys => setRecordSelection({ scope: selectionScope, ids: keys.map(String) }), getCheckboxProps: (row: GridRow) => ({ disabled: Boolean(row.group) || inlineDirty }) } : undefined}
+                        rowSelection={detail.canDeleteRecords ? { columnWidth: 48, selectedRowKeys: selectedRecords, onChange: keys => setRecordSelection({ scope: selectionScope, ids: keys.map(String) }), getCheckboxProps: (row: GridRow) => ({ disabled: Boolean(row.group) || inlineDirty }) } : undefined}
                         dataSource={gridRows}
                         pagination={false}
                         locale={{ emptyText: '没有符合条件的记录，可新增记录或调整筛选。' }}
@@ -1402,6 +1401,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                             title: (
                               <button
                                 className="workspace-field-heading"
+                                aria-label={fieldLabel(f)}
                                 title={fieldHint(f)}
                                 onClick={() =>
                                   canManage && setSettings('fields')
@@ -1744,7 +1744,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
       <Drawer
         title={editing?.field ? '编辑 ' + editing.field.name : editing?.row ? '记录详情' : '新增记录'}
         open={!!editing}
-        onClose={closeRecord}
+        onClose={() => { if (recordUploads === 0) closeRecord(); }}
         size={520}
         destroyOnHidden
         extra={
@@ -1752,7 +1752,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
             type="primary"
             loading={busy}
             disabled={
-              (detail?.access.level || 0) < 2 ||
+              recordUploads > 0 || (detail?.access.level || 0) < 2 ||
               !fields.some((f) => f.writable) ||
               (editing?.detail?.record.writable ?? editing?.row?.writable) === false ||
               !!editing?.remote
@@ -1852,6 +1852,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                     }
                     directory={directory}
                     tableId={tableId}
+                    onUploadingChange={uploading => setRecordUploads(count => count + (uploading ? 1 : -1))}
                     disabled={
                       !f.writable || (!!f.options.medicalAutofill&&!!editing.values[fields.find(f=>f.options.medicalRelation)?.id??'']) ||
                       ((!f.options.medicalAutofill||f.options.conditionalField)&&(editing.detail?.record ?? editing.row)?.readonlyFields?.includes(f.id)) ||

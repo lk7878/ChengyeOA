@@ -1509,6 +1509,13 @@ export class CollaborationService {
   async describe(tableId: string) {
     const { table, access, fields } = await this.tableAccess(tableId);
     const caseSources = table.source === 'CASES' ? await this.db.caseSource.findMany({ where: { enabled: true }, orderBy: { name: 'asc' } }) : [];
+    const caseDepartmentOptions = table.source === 'CASES' && fields.some(f => object(f.options).businessKey === 'intake.businessDepartment')
+      ? await this.db.organization.findMany({
+          where: { OR: [{ id: access.organizationId }, { path: { contains: `/${access.organizationId}/` } }] },
+          select: { name: true },
+          orderBy: { name: 'asc' },
+        })
+      : [];
     const views = await this.db.collabView.findMany({
       where: { tableId, ...(access.viewIds && {id:{in:access.viewIds}}), OR: [{ shared: true }, { ownerId: this.actor.userId }] },
       orderBy: [{ position: 'asc' }, { id: 'asc' }],
@@ -1555,7 +1562,12 @@ export class CollaborationService {
               type: ['intake.agencyProcedure', 'intake.receiptMethod', 'intake.receiptAccount'].includes(String(object(f.options).businessKey)) ? 'MULTI_SELECT' : 'SINGLE_SELECT',
               options: {
                 ...object(f.options),
-                choices: caseGridChoices(String(object(f.options).businessKey)),
+                choices: object(f.options).businessKey === 'intake.businessDepartment'
+                  ? [...new Map([
+                      ...(caseGridChoices('intake.businessDepartment') ?? []),
+                      ...caseDepartmentOptions.map(({ name }) => ({ id: name, name })),
+                    ].map(option => [option.id, option])).values()]
+                  : caseGridChoices(String(object(f.options).businessKey)),
               },
             }
           : {}),
@@ -3664,9 +3676,12 @@ export class CollaborationService {
                 },
               }),
       },
-      select: { id: true, name: true },
+      select: { id: true, name: true, parentId: true },
       take: 500,
     });
+    const orgNameCounts = new Map<string, number>();
+    for (const org of organizations) orgNameCounts.set(org.name, (orgNameCounts.get(org.name) ?? 0) + 1);
+    const orgNamesById = new Map(organizations.map(org => [org.id, org.name]));
     const employees = await this.db.employee.findMany({
       where: {
         deletedAt: null,
@@ -3706,7 +3721,10 @@ export class CollaborationService {
             })
           : [],
       positions: positions.map((p) => ({ id: p.id, name: p.organization.name + ' / ' + p.name })),
-      organizations,
+      organizations: organizations.map(({ id, name, parentId }) => {
+        const parent = parentId && orgNamesById.get(parentId);
+        return { id, name, ...(parent && (orgNameCounts.get(name) ?? 0) > 1 ? { label: name + ' · ' + parent } : {}) };
+      }),
       assignmentOrganizations: assignmentDirectory,
       employees: [...new Map([...assignedEmployees.map(e => ({ id: e.id, name: e.name })), ...employees.map(e => ({ id: e.id, name: e.name, employeeNo: e.employeeNo }))].map(e => [e.id, e])).values()],
       users:
