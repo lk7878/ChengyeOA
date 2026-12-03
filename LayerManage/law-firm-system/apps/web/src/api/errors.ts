@@ -92,6 +92,7 @@ const messages: Record<string, string> = {
   INVENTORY_UNIT_FROZEN: '已有历史记录，不能更换物品类型或计量单位；请另建物品档案',
   INVENTORY_EXPORT_TOO_LARGE: '导出结果超过一万行，请缩小日期或物品筛选范围',
   FINANCE_CASE_MISMATCH: '所选合同与当前案件编号不一致，请选择该案件的合同或清除案件筛选后登记',
+  PAYROLL_DRAFT_LOCKED: '该工资批次已送审或已有入薪历史，草稿修改和删除已锁定。',
   PAYROLL_BATCH_REQUIRED: '请从绩效管理的工资表选择已保存文件发起工资审批',
   APPROVAL_FILE_INVALID: '文件格式不支持或内容损坏，请使用图片、PDF、XLSX、DOCX；旧版 XLS/DOC 请先另存为新格式',
   APPROVAL_FILE_TOO_LARGE: '附件不能为空，且单个文件不能超过 10 MB',

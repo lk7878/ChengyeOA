@@ -220,8 +220,12 @@ test('payroll draft ownership, version checks, submission freezing and final sta
       { title: '篡改', period: '2026-09', attachmentId: file.id, version: batch.version + 1 },
       batch.id,
     ),
-    { code: 'APPROVAL_FILE_FROZEN' },
+    { code: 'PAYROLL_DRAFT_LOCKED' },
   );
+  const frozen = await services(a).payroll.get(batch.id);
+  assert.equal(frozen.draftEditable, false);
+  await assert.rejects(services(a).payroll.changePeriod(batch.id, { period: '2026-12', version: frozen.version }), { code: 'PAYROLL_DRAFT_LOCKED' });
+  await assert.rejects(services(a).payroll.remove(batch.id, { version: frozen.version }), { code: 'PAYROLL_DRAFT_LOCKED' });
   assert.equal((await services(b, false).files.download(file.id)).fileName, '工资.xlsx');
   await assert.rejects(services(c, false).files.download(file.id), { code: 'APPROVAL_FILE_NOT_FOUND' });
   await services(b).approval.processTask(submitted.tasks[0].id, { action: 'APPROVE' });
@@ -408,4 +412,37 @@ test('channel cost approval retains its decision when sync lacks read scope and 
   await services(b).sync.retry(row.id);
   assert.equal(await db.costEntry.count(), 1);
   assert.equal((await db.costEntry.findFirstOrThrow()).createdBy, a);
+});
+
+test('payroll owner corrects an unused draft in place and removes it with version checks and audit', async () => {
+  const bytes = Buffer.from('synthetic workbook');
+  const file = await db.approvalAttachment.create({ data: {
+    ownerUserId: a, fileName: '测试.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    bytes, fileSize: bytes.length, sha256: 'synthetic',
+  } });
+  const payroll = services(a).payroll;
+  const batch = await payroll.save({ title: '工资测试', period: '2026-11', attachmentId: file.id });
+  assert.equal((await payroll.list()).list[0].draftEditable, true);
+  const patch = { period: '2026-12', version: batch.version };
+  await assert.rejects(payroll.changePeriod(batch.id, { ...patch, attachmentId: 'other' }), { code: 'VALIDATION_FAILED' });
+  await assert.rejects(payroll.changePeriod(batch.id, { ...patch, period: '2026-13' }), { code: 'VALIDATION_FAILED' });
+  await assert.rejects(services(c).payroll.changePeriod(batch.id, patch), { code: 'APPROVAL_FILE_NOT_FOUND' });
+  await assert.rejects(services(c).payroll.remove(batch.id, { version: batch.version }), { code: 'APPROVAL_FILE_NOT_FOUND' });
+  const changed = await payroll.changePeriod(batch.id, patch);
+  assert.equal(changed.period, '2026-12');
+  assert.equal(changed.title, batch.title);
+  assert.equal(changed.attachmentId, file.id);
+  assert.equal((await db.approvalAttachment.findUniqueOrThrow({ where: { id: file.id } })).bytes.compare(bytes), 0);
+  const editLog = await db.operationLog.findFirstOrThrow({ where: { action: 'PAYROLL_CHANGE_PERIOD', targetId: batch.id } });
+  assert.equal(editLog.userId, a);
+  assert.equal(JSON.parse(editLog.oldValues!).period, '2026-11');
+  assert.equal(JSON.parse(editLog.newValues!).period, '2026-12');
+  await assert.rejects(payroll.remove(batch.id, { version: batch.version }), { code: 'VERSION_CONFLICT' });
+  const deletes = await Promise.allSettled([1, 2].map(() => payroll.remove(batch.id, { version: changed.version })));
+  assert.equal(deletes.filter(result => result.status === 'fulfilled').length, 1);
+  assert.equal((await payroll.list()).total, 0);
+  assert.ok(await db.approvalAttachment.findUnique({ where: { id: file.id } }));
+  const logs = await db.operationLog.findMany({ where: { action: 'PAYROLL_DELETE_DRAFT', targetId: batch.id } });
+  assert.equal(logs.length, 1);
+  assert.equal(JSON.parse(logs[0].oldValues!).attachmentId, file.id);
 });

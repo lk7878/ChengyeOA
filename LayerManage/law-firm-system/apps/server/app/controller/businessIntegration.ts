@@ -26,6 +26,12 @@ export default class BusinessIntegrationController extends Controller {
   async payrollSave() {
     this.respond(await this.payroll().save(this.ctx.request.body as SavePayrollInput, this.ctx.params.id));
   }
+  async payrollChangePeriod() {
+    this.respond(await this.payroll().changePeriod(this.ctx.params.id, this.ctx.request.body));
+  }
+  async payrollDelete() {
+    this.respond(await this.payroll().remove(this.ctx.params.id, this.ctx.request.body));
+  }
   async bindCase() {
     this.respond(
       await new CaseService(

@@ -6,6 +6,7 @@ export interface PayrollBatch {
   title: string;
   period: string;
   version: number;
+  draftEditable: boolean;
   attachmentId: string;
   attachment: ApprovalAttachment;
   instance: { id: string; status: string } | null;
@@ -41,6 +42,10 @@ export const integrationApi = {
     id
       ? request.put<ApiResponse<PayrollBatch>>(`/v1/payroll-batches/${id}`, data)
       : request.post<ApiResponse<PayrollBatch>>('/v1/payroll-batches', data),
+  changePayrollPeriod: (id: string, data: { period: string; version: number }) =>
+    request.patch<ApiResponse<PayrollBatch>>(`/v1/payroll-batches/${id}/period`, data),
+  deletePayrollDraft: (id: string, version: number) =>
+    request.delete<ApiResponse<{ id: string }>>(`/v1/payroll-batches/${id}`, { data: { version } }),
   ledger: (page = 1, target?: string) =>
     request.get<ApiResponse<{ list: LedgerRow[]; total: number }>>('/v1/approval-ledger', {
       params: { page, target },
