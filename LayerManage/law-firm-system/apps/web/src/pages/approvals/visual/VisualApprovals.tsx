@@ -7,6 +7,7 @@ import { Alert, Button, Input, Select, Space, Statistic, Table, Tabs, Tag, messa
 import DraggableModal from '@/components/DraggableModal';
 import { useAuthStore } from '@/stores/authStore';
 import WorkflowDesigner from './WorkflowDesigner';
+import AttachmentItem from '@/features/workspaces/AttachmentItem';
 import RegistrationContractReview from './RegistrationContractReview';
 import WorkflowForm, { RecordPicker } from './WorkflowForm';
 import type { RefundReference } from './RelationPicker';
@@ -761,7 +762,17 @@ export default function VisualApprovals() {
                   children: (
                     <>
                       <WorkflowForm
-                        fields={detail.contractReview ? detail.snapshot.fields.filter(f=>f.key!=='contractAmount') : detail.snapshot.fields}
+                        fields={detail.snapshot.fields}
+                        afterContractAmount={detail.registrationPrintFiles && (
+                          <div className="wf-field">
+                            <label>合同附件（打印版）<small> · 只读</small></label>
+                            {detail.registrationPrintFiles.ids.length ? detail.registrationPrintFiles.ids.map(id => (
+                              <Space key={id}>
+                                <AttachmentItem tableId={detail.registrationPrintFiles!.tableId} id={id} />
+                              </Space>
+                            )) : <span>未上传附件</span>}
+                          </div>
+                        )}
                         values={draft}
                         onChange={setDraft}
                         users={options.users}

@@ -46,6 +46,7 @@ test('lawyer registration freezes submitted content; designated manager rejects,
     const workspace = await owner.createWorkspace({ name: '案件', organizationId: orgId }, key());
     const base = await owner.createBase(workspace.id, { name: '案件' }, key());
     const table = await owner.createTable(base.id, { name: '案件登记', source: 'CASES' }, key());
+    const printField = await db.collabField.create({ data: { tableId: table.id, name: '合同附件（打印）', type: 'FILE' } });
     const extraField = await db.collabField.create({ data: { tableId: table.id, name: '测试补充信息', type: 'TEXT' } });
     for (const actor of [lawyer, other, manager, sealer, otherSealer]) await db.collabMember.create({ data: { workspaceId: workspace.id, principalId: actor.userId, role: 'EDITOR', rowScope: [manager.userId,sealer.userId,otherSealer.userId].includes(actor.userId) ? 'ALL' : 'SELF' } });
     const customer = await db.customer.create({ data: { customerNo: key(), name: '合成客户', phone: '0', phoneHash: key(), createdBy: lawyer.userId } });
@@ -75,6 +76,7 @@ test('lawyer registration freezes submitted content; designated manager rejects,
     const titleField = extraField;
     await assert.rejects(editor.saveRecord(table.id, row.id, { schemaVersion: schema.table.schemaVersion, version: info.version, values: { [titleField.id]: '非法变更' } }, key()));
     const instance = await review.detail(first.workflowInstanceId);
+    assert.deepEqual(instance.registrationPrintFiles, { tableId: table.id, ids: [] });
     assert.equal(instance.content.party, '合成客户');
     assert.equal(instance.content.cause,'合同纠纷');
     assert.ok(!('registration' in instance.content));
@@ -96,7 +98,14 @@ test('lawyer registration freezes submitted content; designated manager rejects,
     await db.userRole.updateMany({ where: { userId: manager.userId }, data: { revokedAt: null, revokedByUserId: null, revokeReason: null } });
     const pending = await review.detail(third.workflowInstanceId);
     // A change from another writer must not be accepted using a stale approval snapshot.
-    await db.collabExtension.create({ data: { tableId: table.id, recordId: row.id, values: { [extraField.id]: '并发补充' }, version: 1, updatedBy: admin.userId } });
+    const printIds = [key(), key()];
+    await db.collabAttachment.createMany({ data: printIds.map((id, i) => ({
+      id, tableId: table.id, ownerId: lawyer.userId, name: '打印原件' + i + '.pdf', mimeType: 'application/pdf', size: 100, storageKey: id,
+    })) });
+    await db.collabExtension.create({ data: { tableId: table.id, recordId: row.id, values: { [printField.id]: printIds, [extraField.id]: '并发补充' }, version: 1, updatedBy: admin.userId } });
+    assert.deepEqual((await review.detail(pending.id)).registrationPrintFiles, { tableId: table.id, ids: printIds });
+    const reviewerTable = new CollaborationService(db, manager);
+    assert.equal((await reviewerTable.attachment(table.id, printIds[1])).name, '打印原件1.pdf');
     await assert.rejects(review.act(pending.id, { action: 'APPROVE', version: pending.version }, key()), /已变化/);
     assert.equal((await db.case.findUniqueOrThrow({ where: { id: row.id } })).status, 'PENDING');
     assert.equal(await db.caseContractNumber.count(), 0);

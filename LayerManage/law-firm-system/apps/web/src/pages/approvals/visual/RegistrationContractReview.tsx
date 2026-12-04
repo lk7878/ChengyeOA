@@ -26,7 +26,6 @@ export default function RegistrationContractReview({detail,onSaved}:{detail:Inst
   }
   if(detail.content.signing!=='需要签署') return null;
   return <section><h3>合同审核</h3>
-    <p>登记约定金额（元） {String(detail.content.contractAmount ?? '—')}</p>
     {review.files.length===0 && <p>送审时尚未提交合同文本。</p>}
     {review.files.map(f=><div key={f.id}><Space>
       {review.canConfirm && <Checkbox aria-label={'选用'+f.fileName} checked={selected.includes(f.id)} onChange={e=>setSelected(ids=>e.target.checked?[...ids,f.id]:ids.filter(id=>id!==f.id))}/>}

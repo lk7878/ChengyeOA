@@ -1,3 +1,4 @@
+import { Fragment, type ReactNode } from 'react';
 import OfficeCasePicker from '../../Office/OfficeCasePicker';
 import FilePreviewButton from '@/features/files/FilePreviewButton';
 import RecordPicker, { type RefundReference } from './RelationPicker';
@@ -28,6 +29,7 @@ export default function WorkflowForm({
   relationSnapshots,
   onRefundReady,
   refundAmendment,
+  afterContractAmount,
   preview = false,
 }: {
   fields: FormField[];
@@ -39,6 +41,7 @@ export default function WorkflowForm({
   relationSnapshots?: RelationSnapshots;
   onRefundReady?: (reference: RefundReference | undefined) => void;
   refundAmendment?: { values: Record<string, unknown>; onChange: (changes: Record<string, unknown>) => void };
+  afterContractAmount?: ReactNode;
   preview?: boolean;
 }) {
   const leaveRule = leaveDateFields(fields);
@@ -256,7 +259,7 @@ export default function WorkflowForm({
               );
           }
           return (
-            <div className="wf-field" key={f.key}>
+            <Fragment key={f.key}><div className="wf-field">
               <label>
                 {(f.required || (f.requiredWhen && matches(f.requiredWhen, display))) && (
                   <span style={{ color: '#d4380d' }}>* </span>
@@ -268,9 +271,10 @@ export default function WorkflowForm({
               {leave?.end === f.key && range?.error && <p className="wf-field-help" role="alert">{range.error}</p>}
               {leave?.days === f.key && <p className="wf-field-help">按自然日自动计算，含开始和结束日期。</p>}
               {f.description && <p className="wf-field-help">{f.description}</p>}
-            </div>
+            </div>{f.key === 'contractAmount' && afterContractAmount}</Fragment>
           );
         })}
+      {!fields.some(f => f.key === 'contractAmount' && matches(f.visibleWhen, display)) && afterContractAmount}
     </div>
   );
 }

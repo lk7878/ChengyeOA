@@ -40,6 +40,7 @@ export interface Definition {
   enabled: boolean;
 }
 export interface Instance {
+  registrationPrintFiles?: {tableId: string; ids: string[]} | null;
   contractReview?: {files:{id:string;fileName:string}[];canConfirm:boolean}|null;
   registrationRecall?: import('@/features/workspaces/RegistrationRecallAction').RecallInfo | null;
   nextApproverIds?: string[];

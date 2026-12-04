@@ -13,6 +13,7 @@ import path from 'node:path';
 import { Prisma, PrismaClient, WorkflowInstance } from '@prisma/client';
 import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
 import { AuthorizationContextLoader } from '../authorization/authorization-context-loader';
+import { worksheetContext } from '../collaboration/worksheet-business-grants';
 import { CollaborationService } from '../collaboration/collaboration-service';
 import {
   guardManagedReview,
@@ -1276,6 +1277,28 @@ export class WorkflowService {
       });
     }
   }
+  private async registrationPrintFiles(tableId: string, caseId: string) {
+    try {
+      const actor = await worksheetContext(this.db, this.actor, tableId);
+      const collab = new CollaborationService(this.db, actor);
+      const { fields, table } = await collab.tableAccess(tableId);
+      const source = table.fields.find(f => !f.archived && f.type === 'FILE' &&
+        f.name.normalize('NFKC').trim() === '合同附件(打印)');
+      if (!source) return { tableId, ids: [] };
+      const field = fields.find(f => f.id === source.id);
+      if (!field) return null;
+      const options = field.options as Prisma.JsonObject;
+      if (options.worksheetMasked || options.conditionalField) return null;
+      const { record } = await collab.record(tableId, caseId);
+      const value = (record.values as Prisma.JsonObject)[field.id];
+      if (value != null && !Array.isArray(value)) return null;
+      const ids = Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
+      return { tableId, ids: [...new Set(ids)] };
+    } catch (error) {
+      if ([403, 404].includes((error as { status?: number }).status ?? 0)) return null;
+      throw error;
+    }
+  }
   async detail(id: string) {
     this.require('approval.read');
     const i = await this.db.workflowInstance.findUnique({
@@ -1327,6 +1350,8 @@ export class WorkflowService {
     return {
       ...view,
       caseRegistration: i.caseRegistration ? {tableId:i.caseRegistration.tableId,caseId:i.caseRegistration.caseId} : null,
+      registrationPrintFiles: i.caseRegistration
+        ? await this.registrationPrintFiles(i.caseRegistration.tableId, i.caseRegistration.caseId) : null,
       contractReview: i.caseRegistration && Array.isArray(i.caseRegistration.submittedContractFiles) ? {
         files:i.caseRegistration.submittedContractFiles,
         canConfirm:i.status==='APPROVED' && i.caseRegistration.contractRequired && i.caseRegistration.reviewerId===this.actor.userId &&
