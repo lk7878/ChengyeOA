@@ -9,6 +9,27 @@ import PersonalFileController from '../../app/controller/personalFile';
 import { PersonalFileTransfer } from '../../app/application/collaboration/personal-file-transfer';
 import type { AuthorizationContext } from '../../app/application/authorization/authorization-service';
 import { createTestPrisma, clearTestApplicationData } from '../helpers/test-database';
+import ExcelJS from 'exceljs';
+import { servePreview } from '../../app/application/files/preview';
+
+test('opt-in workbook preview returns validated original workbook bytes through the protected preview protocol', async () => {
+  const workbook = new ExcelJS.Workbook();
+  workbook.addWorksheet('合成工资表').addRow(['计数', { formula: '1+1', result: 2 }]);
+  const bytes = Buffer.from(await workbook.xlsx.writeBuffer());
+  const headers = new Map<string, string>();
+  let attachment = '';
+  const ctx = {
+    query: { preview: '1', presentation: 'sheet' },
+    set: (key: string, value: string) => headers.set(key, value),
+    attachment: (name: string) => { attachment = name; },
+    body: undefined as Buffer | undefined,
+  };
+  await servePreview(ctx as never, '合成工资表.xlsx', bytes);
+  assert.equal(headers.get('X-OA-Preview'), 'spreadsheet');
+  assert.equal(headers.get('Cache-Control'), 'private, no-store');
+  assert.equal(attachment, '合成工资表.xlsx');
+  assert.deepEqual(ctx.body, bytes);
+});
 
 test('preview enforces personal version access, sharing, revocation and organization audit', async () => {
   const db = createTestPrisma();

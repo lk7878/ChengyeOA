@@ -1,3 +1,4 @@
+import FilePreviewButton from '@/features/files/FilePreviewButton';
 import { useEffect, useState } from 'react';
 import { Alert, Button, Descriptions, Form, Input, InputNumber, Space, Tabs, Tag, Upload } from 'antd';
 import Table from '@/components/ResizableTable';
@@ -165,7 +166,11 @@ export default function CaseFinanceTasks() {
           <Table columnWidthsKey={`case-finance:${userId ?? 'anonymous'}:receipts`} rowKey="id" dataSource={detail.receipts} pagination={{ pageSize: 5 }} columns={[
             { title: '收款编号', dataIndex: 'paymentNo', width: 155 }, { title: '金额（元）', dataIndex: 'amount', width: 116 },
             { title: '付款人', dataIndex: 'payerName', width: 120 }, { title: '状态', key: 'status', width: 132, render: (_, r) => <Tag>{status[r.status] || r.status}</Tag> },
-            { title: '发票', key: 'invoice', width: 180, render: (_, r) => <>{r.invoiceNo || '未登记'}{r.invoiceFiles.map(f => <Button key={f.id} type="link" onClick={() => void download(r, f)}>{f.name}</Button>)}</> },
+            { title: '发票', key: 'invoice', width: 180, render: (_, r) => <>{r.invoiceNo || '未登记'}{r.invoiceFiles.map(f =>
+              <Space key={f.id} size={0} wrap>
+                <FilePreviewButton link size="small" name={f.name} url={`/api/v1/case-finance-payments/${r.id}/files/${encodeURIComponent(f.id)}`}>{f.name}</FilePreviewButton>
+                <Button size="small" type="link" onClick={() => void download(r, f)}>下载</Button>
+              </Space>)}</> },
             { title: '操作', key: 'actions', width: 242, render: (_, r) => <Space wrap>
               {r.status === 'PENDING' && can('payment.confirm') && <>
                 <Button onClick={() => start('confirm', r)}>确认到账</Button>

@@ -9,6 +9,7 @@ import { ApprovalAttachmentService } from '../../app/application/approval/approv
 import { AuthorizationContext } from '../../app/application/authorization/authorization-service';
 import { PermissionCode } from '../../app/domain/authorization/authorization-types';
 import { validateApprovalFile } from '../../app/domain/approval/approval-file-validation';
+import ApprovalAttachmentController from '../../app/controller/approvalAttachment';
 
 let db: PrismaClient;
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg==', 'base64');
@@ -58,6 +59,29 @@ test('drafts are private, bind atomically, become readable by participants and f
   assert.equal(material.attachments.length, 1); assert.equal(material.instance.formSnapshot && typeof material.instance.formSnapshot, 'object');
   assert.ok(await db.operationLog.findFirst({ where: { action: 'APPROVAL_MATERIAL_EXPORT' } }));
   assert.equal((await services(c, ['approval.manage']).files.list(instance.id)).length, 1);
+});
+
+test('inline approval preview preserves participant access and preview auditing', async () => {
+  const { a, b, c, apply } = await fixture();
+  const file = await services(a).files.upload('合成凭证.png', png);
+  await services(a).instances.applyForApproval({ ...apply, attachmentIds: [file.id] });
+  async function preview(userId: string) {
+    const headers = new Map<string, string>();
+    const ctx = {
+      prisma: db, state: { user: { userId }, authorization: context(userId) },
+      params: { id: file.id }, query: { preview: '1' },
+      set: (name: string, value: string) => headers.set(name, value),
+      attachment() {}, body: undefined as Buffer | undefined,
+    };
+    const controller = Object.assign(Object.create(ApprovalAttachmentController.prototype), { ctx }) as ApprovalAttachmentController;
+    await controller.download();
+    return { headers, body: ctx.body };
+  }
+  const visible = await preview(b);
+  assert.equal(visible.headers.get('X-OA-Preview'), 'image/png');
+  assert.deepEqual(visible.body, png);
+  await assert.rejects(preview(c), { code: 'APPROVAL_FILE_NOT_FOUND' });
+  assert.equal(await db.operationLog.count({ where: { userId: b, targetId: file.id, action: 'APPROVAL_FILE_PREVIEW' } }), 1);
 });
 test('wrong owner and mixed missing files roll back the complete application and all bindings', async () => {
   const { a, c, apply } = await fixture();

@@ -1,6 +1,7 @@
 import { expect, test, vi } from 'vitest';
 import ExcelJS from 'exceljs';
-import { readWord, writeWord, readWorkbook, setCellText, writeWorkbook, cellText } from './office-documents';
+import { readWord, writeWord } from './office-documents';
+import { readWorkbook, setCellText, writeWorkbook, cellText } from '@/features/files/workbook';
 import { materialBlocks, blocksHtml } from './approval-print';
 import type { ApprovalMaterial } from '@/api/approval-materials';
 

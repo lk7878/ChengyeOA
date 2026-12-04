@@ -18,7 +18,7 @@ async function open() {
   fireEvent.click(await screen.findByRole('button', { name: '办理收款与发票' }));
   await screen.findByText('PAY-TEST');
 }
-test('finance readers see financial details and invoice download without mutation controls', async () => {
+test('finance readers can download the invoice without mutation controls', async () => {
   await open();
   expect(screen.queryByRole('button', { name: '登记收款' })).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '确认到账' })).not.toBeInTheDocument();
@@ -28,9 +28,16 @@ test('finance readers see financial details and invoice download without mutatio
   const objectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test');
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
-  fireEvent.click(screen.getByRole('button', { name: '测试发票.pdf' }));
+  fireEvent.click(screen.getByRole('button', { name: /下\s*载/ }));
   await waitFor(() => expect(mocks.fetch).toHaveBeenCalledWith('/api/v1/case-finance-payments/p/files/invoice.pdf'));
   await waitFor(() => expect(objectUrl).toHaveBeenCalledWith(blob));
+});
+test('the invoice name opens the shared preview using the same protected file endpoint', async () => {
+  await open();
+  mocks.fetch.mockResolvedValue(new Response('合成附件预览', { headers: { 'X-OA-Preview': 'text' } }));
+  fireEvent.click(screen.getByRole('button', { name: '测试发票.pdf' }));
+  expect(await screen.findByText('合成附件预览')).toBeInTheDocument();
+  expect(mocks.fetch).toHaveBeenCalledWith('/api/v1/case-finance-payments/p/files/invoice.pdf?preview=1&presentation=sheet', expect.any(AbortSignal));
 });
 test('no-contract receipts submit the selected task with a stable idempotency key', async () => {
   mocks.permissions.push('payment.create');

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { fail } from '../collaboration/collaboration-policy';
+import { APPROVAL_FILE_LIMIT, validateOfficeZip } from '../../domain/approval/approval-file-validation';
 
 const run = promisify(execFile);
 const MiB = 1024 * 1024;
@@ -87,11 +88,24 @@ export async function servePreview(ctx: Context, name: string, source: string | 
   const size = typeof source === 'string' ? (await stat(source)).size : source.length;
   const limit = ['text', 'html', 'markdown'].includes(format) ? 4 : convert ? 64 : 128;
   if (size > limit * MiB) fail('FILE_PREVIEW_TOO_LARGE', 413);
-  const body = convert ? await officePdf(source, ext) : typeof source === 'string' ? createReadStream(source) : source;
+  const interactiveWorkbook = ext === 'xlsx' && ctx.query?.presentation === 'sheet';
+  let workbook: Buffer | undefined;
+  if (interactiveWorkbook && size <= APPROVAL_FILE_LIMIT) {
+    const bytes = typeof source === 'string' ? await readFile(source) : source;
+    try {
+      // Untrusted workbook XML needs bounded inspection before browser-side parsing.
+      validateOfficeZip(bytes, '.xlsx');
+      workbook = bytes;
+    } catch {
+      // Older or externally linked workbooks can still use the isolated Office converter.
+    }
+  }
+  const body = workbook ?? (convert ? await officePdf(source, ext) : typeof source === 'string' ? createReadStream(source) : source);
   ctx.set('Cache-Control', 'private, no-store');
   ctx.set('X-Content-Type-Options', 'nosniff');
-  ctx.set('X-OA-Preview', format);
-  ctx.attachment(convert ? path.parse(name).name + '.pdf' : name);
+  ctx.set('X-OA-Preview', workbook ? 'spreadsheet' : format);
+  if (interactiveWorkbook && !workbook) ctx.set('X-OA-Preview-Fallback', 'print');
+  ctx.attachment(convert && !workbook ? path.parse(name).name + '.pdf' : name);
   ctx.type = 'application/octet-stream';
   ctx.body = body;
 }

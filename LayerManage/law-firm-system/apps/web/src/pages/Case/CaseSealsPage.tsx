@@ -1,3 +1,4 @@
+import FilePreviewButton from '@/features/files/FilePreviewButton';
 import CaseContractAttachments from '@/features/workspaces/CaseContractAttachments';
 import { useEffect, useState } from 'react';
 import { Alert, Button, Form, Input, List, Space, Table, Tag, Typography, Upload, message } from 'antd';
@@ -108,7 +109,10 @@ export default function CaseSealsPage() {
         </Form>}
         <Typography.Title level={5}>审核通过的登记信息</Typography.Title>
         <div style={{maxHeight:300,overflowY:'auto',whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{detail.snapshot.registration.registration}</div>
-        <List header="原合同与案件材料" dataSource={detail.snapshot.files} locale={{emptyText:'未上传材料'}} renderItem={f=><List.Item><Button type="link" onClick={()=>void download(f)}>{f.fileName}</Button></List.Item>}/>
+        <List header="原合同与案件材料" dataSource={detail.snapshot.files} locale={{emptyText:'未上传材料'}} renderItem={f=>
+          <List.Item actions={[<Button key="download" type="link" onClick={() => void download(f)}>下载</Button>]}>
+            <FilePreviewButton link name={f.fileName} url={`/api/v1/case-seals/${detail.id}/files/${f.id}`}>{f.fileName}</FilePreviewButton>
+          </List.Item>}/>
         {detail.status==='PENDING'?<>
           <Form layout="vertical">
             <Form.Item label="签署合同金额（元）" required>

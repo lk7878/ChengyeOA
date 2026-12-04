@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
-import { Alert, Button, Image, Progress, Space, Spin, Tag, message } from 'antd';
+import { Alert, Button, Progress, Space, Spin, Tag, message } from 'antd';
 import Modal from '@/components/DraggableModal';
+import FilePreviewButton, { filePreviewWidth } from '@/features/files/FilePreviewButton';
 import { approvalMaterialsApi, decodeAttachment, downloadBlob, type ApprovalAttachment } from '@/api/approval-materials';
 import './materials.css';
 const OfficeEditor = lazy(() => import('./OfficeEditor'));
@@ -16,7 +17,6 @@ export default function ApprovalAttachments({ files = [], onChange, onBusy, inst
   const [loading, setLoading] = useState(false);
   const [active, setActive] = useState<ApprovalAttachment>();
   const [bytes, setBytes] = useState<Uint8Array<ArrayBuffer>>();
-  const [url, setUrl] = useState('');
   const [dirty, setDirty] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const visibleFiles = instanceId ? storedFiles : files;
@@ -33,7 +33,6 @@ export default function ApprovalAttachments({ files = [], onChange, onBusy, inst
     return () => { cancelled = true; };
   }, [instanceId]);
   useEffect(() => { onBusy?.(!!progress || !!failure || dirty); }, [progress, failure, dirty, onBusy]);
-  useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
   const upload = async (incoming: File[], sourceId?: string) => {
     if (!onChange) return [];
     const uploaded: ApprovalAttachment[] = [];
@@ -51,13 +50,13 @@ export default function ApprovalAttachments({ files = [], onChange, onBusy, inst
     }
     return uploaded;
   };
-  const preview = async (file: ApprovalAttachment) => {
+  const edit = async (file: ApprovalAttachment) => {
     setActive(file); setBytes(undefined); setDirty(false);
-    try { const response = await approvalMaterialsApi.download(file.id, 'PREVIEW'); const data = decodeAttachment(response.data.base64); setUrl(URL.createObjectURL(new Blob([data], { type: file.mimeType }))); setBytes(data); }
+    try { const response = await approvalMaterialsApi.download(file.id, 'PREVIEW'); setBytes(decodeAttachment(response.data.base64)); }
     catch { setActive(undefined); }
   };
   const close = () => {
-    const discard = () => { setActive(undefined); setBytes(undefined); setUrl(''); setDirty(false); };
+    const discard = () => { setActive(undefined); setBytes(undefined); setDirty(false); };
     if (dirty) Modal.confirm({ title: '放弃尚未保存的修改？', content: '已上传的原件仍会保留。', okText: '放弃修改', cancelText: '继续编辑', onOk: discard }); else discard();
   };
   const download = async (file: ApprovalAttachment) => {
@@ -80,11 +79,16 @@ export default function ApprovalAttachments({ files = [], onChange, onBusy, inst
     {loading && <Spin />}
     {visibleFiles.map(file => <div className="approval-file-row" key={file.id}>
       <span>{file.fileName} <small>({(file.fileSize / 1024).toFixed(1)} KB)</small>{file.sourceId && <Tag>副本</Tag>}</span>
-      <Space wrap><Button size="small" onClick={() => void preview(file)}>{!readOnly && /\.(docx|xlsx)$/i.test(file.fileName) ? '预览 / 编辑' : '预览'}</Button><Button size="small" onClick={() => void download(file)}>下载</Button>{!readOnly && <Button size="small" danger disabled={!!progress} onClick={() => void remove(file)}>移除</Button>}</Space>
+      <Space wrap>
+        <FilePreviewButton size="small" name={file.fileName} url={'/api/v1/approval-files/' + encodeURIComponent(file.id)} />
+        {!readOnly && /\.(docx|xlsx)$/i.test(file.fileName) && <Button size="small" onClick={() => void edit(file)}>编辑副本</Button>}
+        <Button size="small" onClick={() => void download(file)}>下载</Button>
+        {!readOnly && <Button size="small" danger disabled={!!progress} onClick={() => void remove(file)}>移除</Button>}
+      </Space>
     </div>)}
     {readOnly && !visibleFiles.length && !listError && <p>无附件</p>}
-    <Modal title={active?.fileName || '附件预览'} open={!!active} onCancel={close} footer={null} width={1100} destroyOnHidden mask={{ closable: !dirty }}>
-      {!bytes ? <Spin /> : active?.mimeType.startsWith('image/') ? <Image src={url} alt={active.fileName} style={{ maxHeight: '70vh' }} /> : active?.mimeType === 'application/pdf' ? <iframe title="PDF 材料预览" src={url} style={{ width: '100%', height: '70vh', border: 0 }} /> : active && <Suspense fallback={<Spin />}><OfficeEditor key={active.id} bytes={bytes.buffer} fileName={active.fileName} readOnly={readOnly} onDirty={setDirty} onSave={async (file, exportCopy) => { const saved = await upload([file], active.id); if (exportCopy) await download(saved[0]); setActive(undefined); setBytes(undefined); setDirty(false); }} /></Suspense>}
+    <Modal title={active?.fileName || '编辑附件副本'} open={!!active} onCancel={close} footer={null} width={filePreviewWidth} destroyOnHidden mask={{ closable: !dirty }}>
+      {!bytes ? <Spin /> : active && <Suspense fallback={<Spin />}><OfficeEditor key={active.id} bytes={bytes.buffer} fileName={active.fileName} readOnly={readOnly} onDirty={setDirty} onSave={async (file, exportCopy) => { const saved = await upload([file], active.id); if (exportCopy) await download(saved[0]); setActive(undefined); setBytes(undefined); setDirty(false); }} /></Suspense>}
     </Modal>
   </div>;
 }
