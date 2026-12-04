@@ -1,5 +1,6 @@
 import { leaveDateFields, leaveDateRange } from '../../domain/workflow/leave-dates';
-import { caseRefundField, lockCaseRefundRecord } from './case-refund-review';
+import { applyRefundChanges, correctableRefund, prepareRefundChanges } from './case-refund-correction';
+import { caseRefundField, lockCaseRefundRecord, refreshCaseRefundRecord } from './case-refund-review';
 import { caseRefundMissingFields, caseRefundRequiredFields } from '../../domain/workflow/case-refund-fields';
 import { registrationRecallInfo } from '../case/registration-recall';
 import { OfficeService, finalizeOffice } from '../office/office-service';
@@ -215,6 +216,7 @@ export class WorkflowService {
       targetRecordId?: string;
       correctionOf?: string;
       caseRefundVersion?: number;
+      caseRefundChanges?: Values;
       payrollBatchId?: string;
       payrollVersion?: number;
     },
@@ -290,11 +292,18 @@ export class WorkflowService {
           );
           const refundField = await caseRefundField(tx, s);
           const caseRefund = refundField ? await this.prepareCaseRefund(tx, refundField, content, input.caseRefundVersion) : null;
+          let refundChanges: Values | undefined;
           if (caseRefund && refundField) {
+            if (original) {
+              check(original.caseRefundRecordId === caseRefund.id && original.caseRefundVersion === caseRefund.version,
+                '请从当前版本的原退费审批发起更正', 409);
+              await correctableRefund(tx, caseRefund.id, caseRefund.version);
+              refundChanges = await this.refundChanges(this.actor, refundField.tableId!, caseRefund.id, input.caseRefundChanges);
+            }
             check(!s.binding && !payroll, '案件退费审批须使用退费业务联动');
             const duplicate = await tx.workflowInstance.findFirst({ where: { OR: [
               { caseRefundRecordId: caseRefund.id, status: 'PENDING' },
-              { caseRefundRecordId: caseRefund.id, caseRefundVersion: caseRefund.version, status: 'APPROVED' },
+              ...(!refundChanges ? [{ caseRefundRecordId: caseRefund.id, caseRefundVersion: caseRefund.version, status: 'APPROVED' }] : []),
               { definitionId: d.id, caseRefundRecordId: null, status: 'PENDING',
                 content: { path: [refundField.key], equals: caseRefund.id } },
             ] }, select: { id: true } });
@@ -313,7 +322,9 @@ export class WorkflowService {
             );
             selections[node] = ids.map((id) => str(id));
           }
-          selections._relationSnapshots = await this.captureRelations(s, content, content);
+          check(input.caseRefundChanges === undefined || refundChanges, '只有退费更正申请可提交更正字段');
+          if (refundChanges) selections._caseRefundChanges = refundChanges;
+          selections._relationSnapshots = await this.captureRelations(s, content, content, {}, refundField?.key, refundChanges);
           if (s.binding) {
             const c = new CollaborationService(this.db, this.actor);
             check((await c.tableAccess(s.binding.tableId, tx, 2)).access.automate !== false, '当前角色无自动化权限');
@@ -353,6 +364,7 @@ export class WorkflowService {
             await this.log(tx, original, 'CORRECTION_STARTED', `更正申请：${i.id}`);
           }
           await this.advance(tx, i, this.next(s, start.id, content));
+          if (refundChanges && i.caseRefundRecordId) await refreshCaseRefundRecord(tx, i.caseRefundRecordId, this.actor.userId);
           return i.id;
         },
         { timeout: 30000 },
@@ -644,6 +656,24 @@ export class WorkflowService {
           );
         if (i.businessType === 'PAYROLL') await checkSettlementApprovals(tx, i.id, true);
         validateValues(s.fields, i.content as Values);
+        const refundChanges = (i.selections as Values)._caseRefundChanges as Values | undefined;
+        if (i.caseRefundRecordId && refundChanges) {
+          const field = await caseRefundField(tx, s);
+          check(field && i.caseRefundVersion !== null, '退费更正缺少原记录', 409);
+          const owner = await new AuthorizationContextLoader(tx).load(i.applicantId);
+          const collab = new CollaborationService(this.db, owner);
+          const schema = await collab.describe(field.tableId!);
+          const { record } = await collab.record(field.tableId!, i.caseRefundRecordId);
+          const changes = prepareRefundChanges(schema.fields, record, refundChanges);
+          i.caseRefundVersion = await applyRefundChanges(tx, {
+            recordId: i.caseRefundRecordId, version: i.caseRefundVersion, workflowId: i.id,
+            actorId: this.actor.userId, changes, fields: schema.fields,
+          });
+          const selections = i.selections as Values;
+          const references = selections._relationSnapshots as RelationSnapshots;
+          references[field.key].version = i.caseRefundVersion;
+          i.selections = json(selections) as Prisma.JsonValue;
+        }
         i.status = 'APPROVED';
         await tx.workflowInstance.update({
           where: { id: i.id },
@@ -651,8 +681,10 @@ export class WorkflowService {
             status: 'APPROVED',
             finishedAt: new Date(),
             ...(i.businessType === 'PAYROLL' ? { syncStatus: 'SYNCED' } : {}),
+            ...(refundChanges ? { caseRefundVersion: i.caseRefundVersion, selections: i.selections as Prisma.InputJsonValue } : {}),
           },
         });
+        if (i.caseRefundRecordId) await refreshCaseRefundRecord(tx, i.caseRefundRecordId, this.actor.userId);
         await this.log(tx, i, 'COMPLETED');
         await this.sync(tx, i);
         if (s.webhook) await tx.workflowDelivery.create({ data: { instanceId: i.id, hook: s.webhook } });
@@ -766,7 +798,14 @@ export class WorkflowService {
       '退费记录已更新，请刷新资料并核对后提交', 409);
     return { id, version };
   }
-  private async captureRelations(s: WorkflowSchema, values: Values, changed: Values, previous: RelationSnapshots = {}) {
+  private async refundChanges(actor: AuthorizationContext, tableId: string, id: string, input: unknown) {
+    const collab = new CollaborationService(this.db, actor);
+    const schema = await collab.describe(tableId);
+    const { record } = await collab.record(tableId, id);
+    return prepareRefundChanges(schema.fields, record, input);
+  }
+  private async captureRelations(s: WorkflowSchema, values: Values, changed: Values, previous: RelationSnapshots = {},
+    refundField?: string, refundChanges?: Values) {
     const result: RelationSnapshots = { ...previous };
     const collab = new CollaborationService(this.db, this.actor);
     for (const f of s.fields.filter(f => f.type === 'relation' && f.key in changed)) {
@@ -776,7 +815,10 @@ export class WorkflowService {
       check([...(f.displayFieldIds ?? []), ...(f.referenceFieldIds ?? [])].every(id => schema.fields.some(field => field.id === id)),
         `${f.label}：关联字段已停用或无权读取，请联系流程管理员`);
       const { record } = await collab.record(f.tableId!, String(values[f.key]));
-      result[f.key] = relationSnapshot(f, schema.fields, record as unknown as RelationRecord);
+      const source = refundChanges && f.key === refundField ? {
+        ...record, values: { ...record.values, ...refundChanges },
+      } : record;
+      result[f.key] = relationSnapshot(f, schema.fields, source as unknown as RelationRecord);
     }
     return result;
   }
@@ -837,6 +879,7 @@ export class WorkflowService {
       returnNode?: string;
       targetVersion?: number;
       caseRefundVersion?: number;
+      caseRefundChanges?: Values;
       nextApproverIds?: string[];
     },
     key: string,
@@ -949,14 +992,21 @@ export class WorkflowService {
           if (['APPROVE', 'RESUBMIT'].includes(input.action)) {
             const values = await this.merge(tx, s, n, i.content as Values, input.values ?? {});
             const refundField = await caseRefundField(tx, s);
+            let refundChanges = (i.selections as Values)._caseRefundChanges as Values | undefined;
             if (refundField) {
               const originalRecord = i.caseRefundRecordId ?? (i.content as Values)[refundField.key];
               check(values[refundField.key] === originalRecord, '请在原关联退费记录上补录资料', 409);
               if (input.action === 'RESUBMIT') {
                 const refund = await this.prepareCaseRefund(tx, refundField, values, input.caseRefundVersion);
+                if (refundChanges) {
+                  check(i.caseRefundVersion === refund.version, '原退费审批已不是当前版本', 409);
+                  await correctableRefund(tx, refund.id, refund.version);
+                  refundChanges = await this.refundChanges(this.actor, refundField.tableId!, refund.id, input.caseRefundChanges ?? refundChanges);
+                  i.selections = json({ ...(i.selections as Values), _caseRefundChanges: refundChanges }) as Prisma.JsonValue;
+                }
                 check(!await tx.workflowInstance.count({
                   where: { id: { not: i.id }, caseRefundRecordId: refund.id, OR: [
-                    { status: 'PENDING' }, { status: 'APPROVED', caseRefundVersion: refund.version },
+                    { status: 'PENDING' }, ...(!refundChanges ? [{ status: 'APPROVED', caseRefundVersion: refund.version }] : []),
                   ] },
                 }), '这条退费记录已有进行中或当前版本已通过的案件退费审批', 409);
                 i.caseRefundRecordId = refund.id;
@@ -990,7 +1040,7 @@ export class WorkflowService {
               ? Object.fromEntries(s.fields.filter(f => f.type === 'relation' && fieldMode(n, f.key, currentRoles) === 'EDIT').map(f => [f.key, values[f.key]]))
               : Object.fromEntries(Object.entries(input.values ?? {}).filter(([k, v]) => digest(v) !== digest((i.content as Values)[k] ?? null)));
             if (refundField && input.action === 'RESUBMIT') changed[refundField.key] = values[refundField.key];
-            const relations = await this.captureRelations(s, values, changed, prior);
+            const relations = await this.captureRelations(s, values, changed, prior, refundField?.key, refundChanges);
             i.selections = json({ ...(i.selections as Values), _relationSnapshots: relations }) as Prisma.JsonValue;
             i.content = json(values) as Prisma.JsonValue;
             i.decidedBy = this.actor.userId;
@@ -1116,6 +1166,8 @@ export class WorkflowService {
           }
         }
         if (isOffice(i.businessType) && ['REJECT','WITHDRAW'].includes(input.action)) await tx.officeRequest.update({ where: { workflowId: id }, data: { status: input.action === 'REJECT' ? 'REJECTED' : 'WITHDRAWN', version: { increment: 1 } } });
+        if (i.caseRefundRecordId && ['REJECT', 'WITHDRAW'].includes(input.action))
+          await refreshCaseRefundRecord(tx, i.caseRefundRecordId, this.actor.userId);
         await syncManagedReview(tx, id, { actorUserId: this.actor.userId });
         // Log the node that was acted upon, even when advance changed currentNode.
         await this.log(
@@ -1229,7 +1281,7 @@ export class WorkflowService {
     const i = await this.db.workflowInstance.findUnique({
       where: { id },
       include: {
-        caseRegistration: { select: { tableId: true, caseId: true } },
+        caseRegistration: { select: { tableId:true, caseId:true, reviewerId:true, contractRequired:true, submittedContractFiles:true, id:true } },
         tasks: { orderBy: { createdAt: 'asc' } },
         logs: { orderBy: { createdAt: 'asc' } },
         deliveries: { select: { id: true, status: true, attempts: true, error: true } },
@@ -1274,6 +1326,12 @@ export class WorkflowService {
     void _refundVersion;
     return {
       ...view,
+      caseRegistration: i.caseRegistration ? {tableId:i.caseRegistration.tableId,caseId:i.caseRegistration.caseId} : null,
+      contractReview: i.caseRegistration && Array.isArray(i.caseRegistration.submittedContractFiles) ? {
+        files:i.caseRegistration.submittedContractFiles,
+        canConfirm:i.status==='APPROVED' && i.caseRegistration.contractRequired && i.caseRegistration.reviewerId===this.actor.userId &&
+          !await this.db.caseSealRequest.count({where:{registrationId:i.caseRegistration.id,status:{notIn:['RECALLED','TEXT_RETURNED']}}}),
+      } : null,
       registrationRecall: i.businessType === 'CASE_REGISTRATION' ? await registrationRecallInfo(this.db, this.actor, i.id) : null,
       payrollVoidStatus: i.businessType === 'PAYROLL' ? (await this.db.payrollVoidRequest.findFirst({
         where: { batch: { workflowInstanceId: i.id }, status: { in: ['PENDING', 'APPROVED'] } },
@@ -1297,10 +1355,17 @@ export class WorkflowService {
         })),
       content,
       editable,
+      caseRefundReview: Boolean(i.caseRefundRecordId),
+      caseRefundChanges: i.applicantId === this.actor.userId && i.status === 'PENDING'
+        ? (i.selections as Values)._caseRefundChanges : undefined,
       correctionOf: (i.selections as Values)._corrects ?? null,
       canCorrect:
         i.applicantId === this.actor.userId &&
         i.status === 'APPROVED' &&
+        (!i.caseRefundRecordId || Boolean(await this.db.refundRequest.count({ where: {
+          sourceRecordId: i.caseRefundRecordId, status: { in: ['PENDING', 'REJECTED'] }, paidAt: null, executedAt: null, actualAmount: null,
+          sourceRecord: { version: i.caseRefundVersion ?? undefined, archived: false },
+        } }))) &&
         s.settings?.allowCorrection !== false &&
         (!s.binding || i.syncStatus === 'SYNCED') &&
         !(await this.db.workflowInstance.count({

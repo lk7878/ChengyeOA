@@ -218,16 +218,19 @@ async function officeStockSql(
       }
       const product = selected.fields.find(f => !selected.access.masked?.includes(f.id) && !selected.access.conditional?.includes(f.id) && object(f.options).inventoryKey === '产品名称');
       const quantity = selected.fields.find(f => !selected.access.masked?.includes(f.id) && !selected.access.conditional?.includes(f.id) && object(f.options).inventoryKey === (kind === 'OFFICE_INBOUND' ? '入库数量' : '出库数量'));
-      if (!product || !quantity) continue;
+      const dimension = (key: string) => selected.fields.find(f => object(f.options).inventoryKey === key &&
+        !selected.access.masked?.includes(f.id) && !selected.access.conditional?.includes(f.id));
+      const spec = dimension('产品规格'), unit = dimension('单位');
+      if (!product || !quantity || !spec || !unit) continue;
       allowed = true;
       const sum = Prisma.sql`COALESCE(sum((s.values ->> ${quantity.id})::numeric), 0)`;
-      branches.push(Prisma.sql`SELECT s.values ->> ${product.id} AS name,
+      branches.push(Prisma.sql`SELECT s.values ->> ${product.id} AS name, s.values ->> ${spec.id} AS spec, s.values ->> ${unit.id} AS unit,
         ${kind === 'OFFICE_INBOUND' ? sum : Prisma.sql`0::numeric`} AS incoming,
         ${kind === 'OFFICE_OUTBOUND' ? sum : Prisma.sql`0::numeric`} AS outgoing
         FROM collab_record s WHERE s."tableId"=${source.id} AND s.archived=false
         AND ${selected.access.rowIds ? Prisma.sql`s.id=ANY(${selected.access.rowIds}::text[])` : Prisma.sql`TRUE`}
         AND ${selected.access.selfOnly ? Prisma.sql`s."createdBy"=${actorId}` : Prisma.sql`TRUE`}
-        GROUP BY 1`);
+        GROUP BY 1,2,3`);
     }
     if (!allowed) fail('COLLAB_FORBIDDEN', 403);
   }
@@ -237,7 +240,8 @@ async function officeStockSql(
   return Prisma.sql`SELECT r.id, r."tableId", r."createdBy", r."updatedBy", r."ownerId", r.version, r.archived, r."createdAt", r."updatedAt",
     r.values || jsonb_build_object(${Prisma.join(values)}) AS values
     FROM collab_record r LEFT JOIN LATERAL (
-      SELECT COALESCE(sum(m.incoming),0) AS incoming, COALESCE(sum(m.outgoing),0) AS outgoing
+      SELECT CASE WHEN count(DISTINCT (m.spec,m.unit)) <= 1 THEN COALESCE(sum(m.incoming),0) END AS incoming,
+             CASE WHEN count(DISTINCT (m.spec,m.unit)) <= 1 THEN COALESCE(sum(m.outgoing),0) END AS outgoing
       FROM (${Prisma.join(branches, ' UNION ALL ')}) m WHERE m.name=r.values ->> ${name.id}
     ) q ON TRUE WHERE r."tableId"=${table.id}`;
 }

@@ -40,6 +40,7 @@ export interface Definition {
   enabled: boolean;
 }
 export interface Instance {
+  contractReview?: {files:{id:string;fileName:string}[];canConfirm:boolean}|null;
   registrationRecall?: import('@/features/workspaces/RegistrationRecallAction').RecallInfo | null;
   nextApproverIds?: string[];
   relationSnapshots?: import('../../../../../server/app/domain/workflow/relation-display').RelationSnapshots;
@@ -50,6 +51,8 @@ export interface Instance {
   definitionId: string;
   correctionOf?: string;
   canCorrect?: boolean;
+  caseRefundReview?: boolean;
+  caseRefundChanges?: Values;
   title: string;
   applicantId: string;
   status: string;

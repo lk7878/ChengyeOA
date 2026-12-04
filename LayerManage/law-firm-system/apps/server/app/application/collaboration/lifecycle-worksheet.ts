@@ -1,3 +1,4 @@
+import { isCaseRefundApproved } from '../workflow/case-refund-review';
 import { caseRefundPlaceholderReason } from '../../domain/workflow/case-refund-fields';
 import { INTAKE_OPTIONS } from '../case/intake-contract';
 import { nextRefundNo } from '../contract/contract-number-service';
@@ -287,6 +288,18 @@ export class LifecycleWorksheet {
       expressions.refundRequestNo=Prisma.sql`(SELECT f."requestNo" FROM refund_request f WHERE f."sourceRecordId"=r.id)`;
       expressions.refundStatus=Prisma.sql`CASE WHEN x.status='CANCELLED' THEN '已取消' WHEN x.status='AUTO_WITHDRAWN' THEN '已撤回' WHEN x.status='AUTO_PENDING' THEN '待补充退款信息' ELSE (SELECT CASE f.status WHEN 'EXECUTED' THEN '已退款' WHEN 'REJECTED' THEN '已驳回' WHEN 'APPROVED' THEN '待退款（已审批）' ELSE '待退款（待审批）' END FROM refund_request f WHERE f."sourceRecordId"=r.id) END`;
     }
+    const refundApproved = table.lifecycleKind === 'CASE_REFUNDS'
+      ? Prisma.sql`EXISTS (SELECT 1 FROM workflow_instance i WHERE i."caseRefundRecordId"=r.id AND i."caseRefundVersion"=r.version AND i.status='APPROVED')`
+      : Prisma.sql`FALSE`;
+    if (table.lifecycleKind === 'CASE_REFUNDS') {
+      const status = expressions.refundStatus;
+      expressions.refundStatus = Prisma.sql`CASE
+        WHEN ${refundApproved} AND EXISTS (SELECT 1 FROM workflow_instance i WHERE i."caseRefundRecordId"=r.id AND i.status='PENDING')
+          THEN '更正审批中 · 财务办理暂停'
+        WHEN ${refundApproved} AND EXISTS (SELECT 1 FROM refund_request f WHERE f."sourceRecordId"=r.id AND f.status='PENDING')
+          THEN '案件审批已通过 · 待财务核准'
+        ELSE ${status} END`;
+    }
     const visibleKeys = fields.map(lifecycleKey);
     const label = Prisma.sql`concat_ws(' · ', ${visibleKeys.includes('contractNo') || visibleKeys.includes('upstreamId') ? expressions.contractNo : Prisma.sql`NULL`}, ${visibleKeys.includes('caseNo') ? expressions.caseNo : Prisma.sql`NULL`}, ${visibleKeys.includes('caseTitle') ? expressions.caseTitle : Prisma.sql`NULL`})`;
     const writeScope =
@@ -298,7 +311,7 @@ export class LifecycleWorksheet {
       .filter((f) => syncedLifecycleKeys.includes(lifecycleKey(f)))
       .flatMap((f) => [Prisma.sql`${f.id}::text`, Prisma.sql`to_jsonb(${expressions[lifecycleKey(f)]})`]);
     return Prisma.sql`SELECT r.id, r."tableId", r."createdBy", r."updatedBy", r."ownerId", r.version, r.archived, r."createdAt", r."updatedAt",
-      r.values || jsonb_build_object('_lifecycleCaseId', b.id, '_lifecycleCaseNo', ${visibleKeys.includes('caseNo') ? expressions.caseNo : Prisma.sql`NULL`}, '_lifecycleContractId', ${visibleKeys.includes('contractNo') || visibleKeys.includes('upstreamId') ? Prisma.sql`ct.id` : Prisma.sql`NULL`}, '_lifecycleWritable', (${writeScope}), '_lifecycleLabel', ${label}) || ${pairs.length ? Prisma.sql`jsonb_build_object(${Prisma.join(pairs)})` : Prisma.sql`'{}'::jsonb`} AS values
+      r.values || jsonb_build_object('_lifecycleCaseId', b.id, '_lifecycleCaseNo', ${visibleKeys.includes('caseNo') ? expressions.caseNo : Prisma.sql`NULL`}, '_lifecycleContractId', ${visibleKeys.includes('contractNo') || visibleKeys.includes('upstreamId') ? Prisma.sql`ct.id` : Prisma.sql`NULL`}, '_lifecycleWritable', (${writeScope}), '_refundApproved', (${refundApproved}), '_lifecycleLabel', ${label}) || ${pairs.length ? Prisma.sql`jsonb_build_object(${Prisma.join(pairs)})` : Prisma.sql`'{}'::jsonb`} AS values
       FROM collab_record r JOIN collab_lifecycle_link x ON x."recordId" = r.id
       JOIN "case" b ON b.id = x."caseId"
       LEFT JOIN collab_record p ON p.id = x."parentRecordId"
@@ -363,6 +376,8 @@ export class LifecycleWorksheet {
     deleting: boolean,
   ) {
     this.authorize(table.lifecycleKind!, deleting);
+    if (table.lifecycleKind === 'CASE_REFUNDS' && previous && await isCaseRefundApproved(tx, previous.id, previous.version))
+      fail('CASE_REFUND_APPROVED_LOCKED', 409);
     const domain = new WorkspaceDomainSource(this.db, this.actor);
     const get = (key: string) => values[fields.find((f) => lifecycleKey(f) === key)?.id ?? ''];
     if (previous) {
@@ -398,6 +413,8 @@ export class LifecycleWorksheet {
     // Match registration recall's contract -> case order before changing linked business state.
     const lockCase = await tx.case.findUnique({ where: { id: caseId }, select: { contractId: true } });
     if (lockCase?.contractId) await tx.$queryRaw`SELECT id FROM contract WHERE id=${lockCase.contractId} FOR UPDATE`;
+    if (table.lifecycleKind === 'CASE_REFUNDS' && previous && await isCaseRefundApproved(tx, previous.id, previous.version))
+      fail('CASE_REFUND_APPROVED_LOCKED', 409);
     await tx.$queryRaw`SELECT id FROM "case" WHERE id = ${caseId} FOR UPDATE`;
     const rows = await tx.$queryRaw<Array<{ id: string; contractId: string | null; status: string }>>(
       Prisma.sql`SELECT b.id, b."contractId", b.status FROM "case" b WHERE b.id = ${caseId} AND ${await domain.scope('CASES', access)} AND ${await domain.scope('CASES', access, deleting && table.lifecycleKind === 'AFTER_SALES' ? 'delete' : 'update')}`,
@@ -472,6 +489,7 @@ export class LifecycleWorksheet {
     });
     if (status !== 'REFUND_REQUIRED' || source.archived) {
       for (const child of children.filter(c => !c.record.archived)) {
+        if (await isCaseRefundApproved(tx, child.recordId, child.record.version)) fail('CASE_REFUND_APPROVED_LOCKED', 409);
         // Serialize against finance approval/execution, not just table edits.
         await tx.$queryRaw`SELECT id FROM refund_request WHERE "sourceRecordId"=${child.recordId} FOR UPDATE`;
         const financial = await tx.refundRequest.findUnique({ where: { sourceRecordId: child.recordId } });

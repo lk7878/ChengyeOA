@@ -105,3 +105,24 @@ test('refund supplement updates the selected worksheet record and refreshes its 
   expect(await screen.findByText('123.45')).toBeInTheDocument();
   await waitFor(() => expect(onRefundReady).toHaveBeenLastCalledWith(expect.objectContaining({ recordId: refund.id, version: 4 })));
 });
+
+test('refund correction stages the proposed amount without saving the locked worksheet row', async () => {
+  const refund = { ...row, writable: false, refundApproved: true, refundCorrectionWritable: true,
+    values: { amount: '80.00' } };
+  const amount = { id: 'amount', name: '申请退款金额', type: 'CURRENCY', writable: true, options: { lifecycleKey: 'amount' } };
+  const onChange = vi.fn();
+  vi.mocked(get).mockImplementation(async url => url.includes('/records/') ? { record: refund } : {
+    table: { id: 't', baseId: 'base', schemaVersion: 2, lifecycleKind: 'CASE_REFUNDS' }, fields: [amount],
+  });
+  vi.mocked(post).mockResolvedValue({ records: [refund], total: 1 });
+  render(<RelationPicker tableId="t" field={{ ...field, referenceFieldIds: ['amount'] }} value={refund.id}
+    onChange={vi.fn()} onRefundReady={vi.fn()} refundAmendment={{ values: {}, onChange }} />);
+  expect(screen.queryByRole('button', { name: '补录退费资料' })).not.toBeInTheDocument();
+  fireEvent.click(await screen.findByRole('button', { name: '填写拟更正资料' }));
+  const editor = await screen.findByRole('dialog');
+  fireEvent.change(within(editor).getByRole('spinbutton', { name: '申请退款金额' }), { target: { value: '70.00' } });
+  fireEvent.click(within(editor).getByRole('button', { name: '确认拟更正资料' }));
+  expect(onChange).toHaveBeenCalledWith({ amount: '70' });
+  expect(saveWorkspaceRecord).not.toHaveBeenCalled();
+  expect(refund.values.amount).toBe('80.00');
+});

@@ -368,6 +368,8 @@ export class CaseService {
     let persisted = false;
     try {
       return await createOnce(this.prisma, { actorId: this.actor.actorUserId, key: idempotencyKey, operation: 'case.create', normalized: input }, async (tx) => {
+        if (!intakeData.contractSigning || (contractId && intakeData.contractSigning === '无需签署'))
+          throw new MasterDataError('VALIDATION_FAILED', 400);
         await validateNewCaseSource(tx, intakeData.caseSource);
         if (workspaceId || worksheetId) {
           const { CollaborationService } = await import('../collaboration/collaboration-service');
@@ -548,6 +550,8 @@ export class CaseService {
       await this.validateIntakeUsers(intakeData, (existing.intakeData ?? {}) as CaseIntake);
       await validateCaseSource(this.prisma, intakeData.caseSource, ((existing.intakeData ?? {}) as CaseIntake).caseSource);
       const previous = (existing.intakeData ?? {}) as Record<string, string>;
+      if (!intakeData.contractSigning && previous.contractSigning) intakeData.contractSigning=previous.contractSigning;
+      if (existing.contractId && intakeData.contractSigning==='无需签署') throw new MasterDataError('VALIDATION_FAILED',400);
       if (intakeData.businessDepartment === undefined && previous.businessDepartment !== undefined)
         intakeData.businessDepartment = previous.businessDepartment;
       for (const key of FORMULA_KEYS) {

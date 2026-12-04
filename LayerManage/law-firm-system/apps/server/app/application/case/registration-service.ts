@@ -1,6 +1,8 @@
+import { prepareAttachments, persistAttachments, cleanAttachments } from './case-intake';
+import { createFinanceHandoff } from '../finance/case-finance-service';
 import { registrationRecallInfo } from './registration-recall';
 import { assertNoCaseBusinessReferences } from './case-business-references';
-import { sealReviewers } from './seal-service';
+import { createSealRequest, sealReviewers } from './seal-service';
 import { numberingOptions, numberPrefix } from './registration-number';
 import { PrismaClient, Prisma, type Case } from '@prisma/client';
 import { AuthorizationContext } from '../authorization/authorization-service';
@@ -10,10 +12,10 @@ import { worksheetContext } from '../collaboration/worksheet-business-grants';
 import { WorkflowService } from '../workflow/workflow-service';
 import { check } from '../../domain/workflow/schema';
 import { requireCaseAccess } from './case-scope';
-import { isCaseRegistrar } from './registration-policy';
+import { guardRegistration, lockRegistration, isCaseRegistrar } from './registration-policy';
 import { notifyDeliveryChange } from '../collaboration/delivery-change';
 import { ownRegistrationDraftWhere } from './own-registration-draft';
-import { registrationContractAmount } from './registration-fee';
+import { recordedContractAmount, registrationContractAmount } from './registration-fee';
 
 export class CaseRegistrationService {
   constructor(readonly db: PrismaClient, readonly actor: AuthorizationContext) {}
@@ -68,9 +70,48 @@ export class CaseRegistrationService {
       canSubmit: row.status === 'PENDING' && !pending && record.record.writable !== false && actor.permissionCodes.includes('case.update') && actor.permissionCodes.includes('approval.apply'),
       history: history.map(r => ({ id: r.id, status: r.status, createdAt: r.createdAt, workflowInstanceId: r.workflowInstanceId })),
       reviewers: await this.reviewers(actor.userId, tableId, caseId),
-      needsNumber: !row.contractId, numberingOptions, sealReviewers: await sealReviewers(this.db),
+      signing: (row.intakeData as Prisma.JsonObject)?.contractSigning ?? null, needsNumber: !row.contractId, numberingOptions, sealReviewers: await sealReviewers(this.db),
       contractAmount: (await this.contractAmount(row))?.toFixed(2) ?? null,
     };
+  }
+  async submittedFile(id:string,fileId:string) {
+    await guardRegistration(this.db,this.actor,id,'READ');
+    const registration=await this.db.caseRegistration.findUniqueOrThrow({where:{workflowInstanceId:id}});
+    check(Array.isArray(registration.submittedContractFiles) && (registration.submittedContractFiles as {id:string}[]).some(f=>f.id===fileId),'文件不在本次送审清单',404);
+    return this.db.caseFile.findFirstOrThrow({where:{id:fileId,caseId:registration.caseId}});
+  }
+  async confirmContract(id: string, input: {amount: string; fileIds: string[]; attachments?: unknown}) {
+    check(input && Object.keys(input).every(k=>['amount','fileIds','attachments'].includes(k)) && Array.isArray(input.fileIds) &&
+      input.fileIds.every(f=>typeof f==='string') && new Set(input.fileIds).size===input.fileIds.length, '审定文本参数无效');
+    const amount = recordedContractAmount(input.amount);
+    check(amount, '请填写确认合同金额');
+    const uploads = prepareAttachments(input.attachments);
+    check(uploads.every(f=>f.category==='合同附件') && input.fileIds.length + uploads.length > 0, '请核对或补传最终合同文本');
+    try {
+      return await this.db.$transaction(async tx => {
+        await lockRegistration(tx,id);
+        await guardRegistration(tx,this.actor,id,'READ');
+        const request = await tx.caseRegistration.findUniqueOrThrow({where:{workflowInstanceId:id},include:{workflow:true,case:true}});
+        const fresh = await new AuthorizationContextLoader(tx).load(this.actor.userId);
+        check(request.reviewerId===fresh.userId && await isCaseRegistrar(tx,fresh), '仅指定案件管理员可以确认合同',403);
+        check(request.status==='APPROVED' && request.contractRequired && Array.isArray(request.submittedContractFiles) &&
+          ['ACCEPTED','PROCESSING'].includes(request.case.status), '登记状态不允许发起用章',409);
+        const files = await tx.caseFile.findMany({where:{caseId:request.caseId,id:{in:input.fileIds},category:'合同附件',retiredAt:null},select:{id:true,fileName:true}});
+        const submitted = request.submittedContractFiles as {id:string}[];
+        check(files.length===input.fileIds.length && files.every(f=>submitted.some(s=>s.id===f.id)), '合同文本版本已变化，请重新核对',409);
+        const returned=await tx.caseSealRequest.findFirst({where:{registrationId:request.id,status:'TEXT_RETURNED'}});
+        check(!returned || uploads.length>0,'换版后请上传本次审定的最终合同文本');
+        const submittedAmount=recordedContractAmount((request.workflow?.content as Prisma.JsonObject)?.contractAmount);
+        check(!amount.isZero() || submittedAmount?.isZero(),'如需改为零元合同，请重新登记零元原因');
+        persistAttachments(uploads);
+        for(const f of uploads) files.push(await tx.caseFile.create({data:{caseId:request.caseId,fileName:f.fileName,filePath:f.filePath,fileType:f.fileType,fileSize:f.buffer.length,category:'审定合同',uploadedBy:fresh.userId},select:{id:true,fileName:true}}));
+        await createSealRequest(tx,request,fresh.userId,{amount,files});
+        await createFinanceHandoff(tx,request.caseId,request.id,request.submittedBy);
+        await tx.operationLog.create({data:{targetType:'CASE',targetId:request.caseId,userId:fresh.userId,action:'CASE_CONTRACT_TEXT_CONFIRMED',
+          newValues:JSON.stringify({registrationId:request.id,fileIds:files.map(f=>f.id),amount:amount.toFixed(2)})}});
+        return {saved:true};
+      },{timeout:30000});
+    } catch(error) { cleanAttachments(uploads); throw error; }
   }
   async deleteOwnDraft(tableId: string, caseId: string, input: { version: number }) {
     check(input && Object.keys(input).every(k => k === 'version') && Number.isInteger(input.version), '删除草稿参数无效');
@@ -93,7 +134,7 @@ export class CaseRegistrationService {
   async submit(tableId: string, caseId: string, input: { version: number; reviewerId: string; numberCode?: string; sealReviewerId?: string; contractRequired?: boolean; zeroAmountReason?: string }) {
     check(input && Object.keys(input).every(k => ['version', 'reviewerId', 'numberCode', 'sealReviewerId', 'contractRequired', 'zeroAmountReason'].includes(k)) && Number.isInteger(input.version), '登记提交参数无效');
     check(input.contractRequired === undefined || typeof input.contractRequired === 'boolean', '合同办理方式无效');
-    const contractRequired = input.contractRequired !== false;
+
     return this.db.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM "case" WHERE id=${caseId} FOR UPDATE`;
       const { actor, row, record, fields } = await this.access(tableId, caseId, true, tx);
@@ -101,6 +142,10 @@ export class CaseRegistrationService {
       check(row.status === 'PENDING', '仅待受理案件可提交登记审批', 409);
       check(!await tx.caseRegistration.count({ where: { caseId, status: 'PENDING' } }), '该案件已有登记申请待审批，请勿重复提交', 409);
       check((await this.reviewers(actor.userId, tableId, caseId)).some(u => u.id === input.reviewerId), '请选择有效的案件管理员', 403);
+      const signing = (row.intakeData as Prisma.JsonObject)?.contractSigning;
+      const contractRequired = signing === '需要签署' ? true : signing === '无需签署' ? false : input.contractRequired;
+      check(typeof contractRequired === 'boolean', '请明确选择是否需要签署合同');
+      check(input.contractRequired === undefined || input.contractRequired === contractRequired, '请按建案时保存的合同办理方式提交');
       check(contractRequired || !row.contractId, '已关联合同的案件不能选择无需合同', 409);
       check(contractRequired || (!input.numberCode && !input.sealReviewerId), '无需合同不应指定编号或印章管理员');
       if (contractRequired) check((await sealReviewers(tx)).some(u => u.id === input.sealReviewerId), '请选择有效的印章管理员', 403);
@@ -112,24 +157,29 @@ export class CaseRegistrationService {
         if (amount.isZero()) check(zeroReason && zeroReason.length <= 300, '请说明合同约定金额为零的原因');
       }
       const values = record.record.values as Record<string, unknown>;
-      const registration = fields.filter(f => f.id in values).map(f => `${f.name}：${typeof values[f.id] === 'object' ? JSON.stringify(values[f.id]) : String((record.record as { displayValues?: Record<string, unknown> }).displayValues?.[f.id] ?? values[f.id] ?? '')}`).join('\n');
+      const projected = (key:string) => {
+        const field=fields.find(f=>(f.options as Prisma.JsonObject)?.businessKey===key);
+        return field && typeof values[field.id]==='string' ? String(values[field.id]) : '—';
+      };
+      const customer = await tx.customer.findUniqueOrThrow({where:{id:row.customerId},select:{name:true}});
+      const submittedContractFiles = await tx.caseFile.findMany({where:{caseId,category:'合同附件',retiredAt:null},orderBy:{id:'asc'},select:{id:true,fileName:true}});
       for (const field of fields.filter(f => f.required && f.id in values)) {
         const value = values[field.id];
         check(value !== null && value !== undefined && value !== '' && (!Array.isArray(value) || value.length > 0), `请先填写${field.name}`);
       }
       await tx.case.update({ where: { id: caseId }, data: { registrationRequired: true } });
-      const request = await tx.caseRegistration.create({ data: { contractRequired, caseId, tableId, caseVersion: row.version, recordVersion: record.record.version, submittedBy: actor.userId, reviewerId: input.reviewerId, numberCode: row.contractId ? null : input.numberCode, sealReviewerId: input.sealReviewerId } });
+      const request = await tx.caseRegistration.create({ data: { submittedContractFiles, contractRequired, caseId, tableId, caseVersion: row.version, recordVersion: record.record.version, submittedBy: actor.userId, reviewerId: input.reviewerId, numberCode: row.contractId ? null : input.numberCode, sealReviewerId: input.sealReviewerId } });
       const workflowInstanceId = await new WorkflowService(this.db, actor).startManaged(tx, {
         businessType: 'CASE_REGISTRATION', sourceId: request.id,
         title: `案件登记审批 · ${row.caseNo}`, reviewerId: input.reviewerId,
-        content: { caseNo: row.caseNo, title: row.title,
-          ...(amount ? { contractAmount: amount.toFixed(2) } : {}),
-          ...(amount?.isZero() ? { zeroAmountReason: zeroReason } : {}),
-          registration: registration + '\n合同编号类别：' + (!contractRequired ? '无需合同；审批通过后转财务待办' : row.contractId ? '沿用关联合同' : input.numberCode) },
-        fields: [{ key: 'caseNo', label: '案件编号', type: 'text' }, { key: 'title', label: '案件名称', type: 'text' },
-          ...(amount ? [{ key: 'contractAmount', label: '审批确认的合同金额（元）', type: 'text' as const, required: true }] : []),
-          ...(amount?.isZero() ? [{ key: 'zeroAmountReason', label: '零元合同说明', type: 'text' as const, maxLength: 300, required: true }] : []),
-          { key: 'registration', label: '提交的案件登记信息', type: 'textarea', maxLength: 20000 }],
+        content: { party: customer.name, cause: row.caseType, contact: projected('intake.customerPhone'),
+          region: projected('intake.region'), agency: projected('intake.feeCollectionMethod'), signing: contractRequired ? '需要签署' : '无需签署',
+          ...(amount ? { contractAmount: amount.toFixed(2) } : {}), ...(amount?.isZero() ? {zeroAmountReason:zeroReason} : {}) },
+        fields: [{key:'party',label:'当事人',type:'text'}, {key:'cause',label:'案由',type:'text'},
+          {key:'contact',label:'联系方式',type:'text'}, {key:'region',label:'案件地',type:'text'},
+          {key:'agency',label:'代理方式',type:'text'}, {key:'signing',label:'是否需要签署合同',type:'text'},
+          ...(amount ? [{key:'contractAmount',label:'登记约定金额（元）',type:'text' as const}] : []),
+          ...(amount?.isZero() ? [{key:'zeroAmountReason',label:'零元合同说明',type:'text' as const}] : [])],
       });
       await notifyDeliveryChange(tx, actor.userId, caseId);
       return { workflowInstanceId };

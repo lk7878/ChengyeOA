@@ -167,6 +167,8 @@ test('stock joins exact product names across visible movement rows; formulas, pe
   values = await lookup();
   assert.equal(values[stock.f['库存数量']], 10);
   assert.equal(values[stock.f['备注']], '保存新备注');
+  await save(inbound, { ...move, '单位': '箱', '入库数量': 1, '入库人': '甲' });
+  assert.equal((await lookup())[stock.f['库存数量']], null);
 });
 
 test('office migration retains identities and grants, imports complete catalogs once, and stocktake edits are reversible', async () => {

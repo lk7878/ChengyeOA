@@ -31,9 +31,9 @@ async function reimb() {
  const f=await applicant.upload('凭证.pdf',Buffer.from('%PDF-1.4 synthetic voucher'));
  return applicant.startOffice({kind:'REIMBURSEMENT',organizationId:org,content:{reason:'回归报销',date:new Date().toISOString().slice(0,10),category:'交通费',amount:100,payee:'申请人',bank:'测试银行',account:'test-only',vouchers:[f.id]}},key());
 }
-async function stock(n:number) {
+async function stock(n:number, spec='常规', unit='个') {
  const detail=await drive.describe(inbound), f=Object.fromEntries(detail.fields.map(f=>[f.name,f.id]));
- return drive.saveRecord(inbound,undefined,{schemaVersion:detail.table.schemaVersion,values:{[f['日期']]:new Date().toISOString(),[f['产品名称']]:officeItems[0],[f['产品规格']]:'常规',[f['单位']]:'个',[f['入库数量']]:n,[f['入库人']]:'测试管理员'}},key());
+ return drive.saveRecord(inbound,undefined,{schemaVersion:detail.table.schemaVersion,values:{[f['日期']]:new Date().toISOString(),[f['产品名称']]:officeItems[0],[f['产品规格']]:spec,[f['单位']]:unit,[f['入库数量']]:n,[f['入库人']]:'测试管理员'}},key());
 }
 test.before(()=>{db=createTestPrisma();});
 test.beforeEach(async()=>{
@@ -99,6 +99,8 @@ test('all-sign, return/resubmit, immutable approved cost, partial payments and s
 
 test('supplies approval never consumes stock; partial issue is atomic, serialized, idempotent and read scoped',async()=>{
  await stock(5);
+ await stock(100,'大号');
+ await stock(100,'常规','箱');
  const input={kind:'OFFICE_SUPPLIES' as const,organizationId:org,content:{reason:'办公',lines:[{item:officeItems[0],spec:'常规',unit:'个',quantity:8}]}};
  const k=key(),i=await applicant.startOffice(input,k);assert.equal((await applicant.startOffice(input,k)).id,i.id);
  await act(reviewer,i.id,'APPROVE');assert.equal(await db.collabRecord.count({where:{tableId:outbound}}),0);

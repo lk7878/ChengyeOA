@@ -1,3 +1,4 @@
+import { notifyApprovedCaseRefunds } from './case-refund-finance-notice';
 import { createHmac } from 'node:crypto';
 import https from 'node:https';
 import { PrismaClient } from '@prisma/client';
@@ -159,4 +160,5 @@ export async function tickWorkflows(db: PrismaClient, now = new Date(), send = s
       });
     }
   }
+  await notifyApprovedCaseRefunds(db);
 }

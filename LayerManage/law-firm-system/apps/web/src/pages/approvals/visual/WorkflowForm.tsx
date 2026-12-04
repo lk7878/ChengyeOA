@@ -27,6 +27,7 @@ export default function WorkflowForm({
   instanceId,
   relationSnapshots,
   onRefundReady,
+  refundAmendment,
   preview = false,
 }: {
   fields: FormField[];
@@ -37,6 +38,7 @@ export default function WorkflowForm({
   instanceId?: string;
   relationSnapshots?: RelationSnapshots;
   onRefundReady?: (reference: RefundReference | undefined) => void;
+  refundAmendment?: { values: Record<string, unknown>; onChange: (changes: Record<string, unknown>) => void };
   preview?: boolean;
 }) {
   const leaveRule = leaveDateFields(fields);
@@ -127,6 +129,7 @@ export default function WorkflowForm({
                     field={f}
                     saved={relationSnapshots?.[f.key]}
                     onRefundReady={onRefundReady}
+                    refundAmendment={refundAmendment}
                     tableId={f.tableId}
                     disabled={disabled}
                     value={value as string}

@@ -7,6 +7,7 @@ import { Alert, Button, Input, Select, Space, Statistic, Table, Tabs, Tag, messa
 import DraggableModal from '@/components/DraggableModal';
 import { useAuthStore } from '@/stores/authStore';
 import WorkflowDesigner from './WorkflowDesigner';
+import RegistrationContractReview from './RegistrationContractReview';
 import WorkflowForm, { RecordPicker } from './WorkflowForm';
 import type { RefundReference } from './RelationPicker';
 import ApprovalPrint from './ApprovalPrint';
@@ -79,6 +80,8 @@ export default function VisualApprovals() {
   const startPayload = useRef('');
   const [startRefund, setStartRefund] = useState<RefundReference>();
   const [returnedRefund, setReturnedRefund] = useState<RefundReference>();
+  const [startRefundAmendment, setStartRefundAmendment] = useState<Values>({});
+  const [returnedRefundAmendment, setReturnedRefundAmendment] = useState<Values>();
   const [correction, setCorrection] = useState<Instance>(),
     [printing, setPrinting] = useState<Instance>();
   const startKey = useRef(crypto.randomUUID()),
@@ -152,6 +155,7 @@ export default function VisualApprovals() {
     try {
       const d = await get<Instance>(`/workflows/instances/${id}`);
       setDetail(d);
+      setReturnedRefundAmendment(undefined);
       setDraft(d.businessType === 'REIMBURSEMENT' && d.currentNode === 'review' ? {...d.content,approvedAmount:d.content.approvedAmount??d.content.amount} : d.content);
       setNextApprovers(d.nextApproverIds??[]);
       setRemark('');
@@ -170,6 +174,7 @@ export default function VisualApprovals() {
       .then((d) => {
         if (!live) return;
         setDetail(d);
+        setReturnedRefundAmendment(undefined);
         setDraft(d.businessType === 'REIMBURSEMENT' && d.currentNode === 'review' ? {...d.content,approvedAmount:d.content.approvedAmount??d.content.amount} : d.content);
       setNextApprovers(d.nextApproverIds??[]);
         setRemark('');
@@ -224,6 +229,8 @@ export default function VisualApprovals() {
       );
       const refund = startRefund && Object.values(content).includes(startRefund.recordId) ? startRefund : undefined;
       if (refund?.missing.length) throw new Error('请先补齐退费资料：' + refund.missing.join('、'));
+      if (correction?.caseRefundReview && !Object.keys(startRefundAmendment).length)
+        throw new Error('请填写拟更正资料');
       const payload = {
         definitionId,
         title,
@@ -231,6 +238,7 @@ export default function VisualApprovals() {
         selections,
         ...(refund ? { caseRefundVersion: refund.version } : {}),
         ...(correction ? { correctionOf: correction.id } : {}),
+        ...(correction?.caseRefundReview ? { caseRefundChanges: startRefundAmendment } : {}),
         ...(target ? { targetRecordId: target } : {}),
         ...(payroll && !correction ? { payrollBatchId: payroll.id, payrollVersion: payroll.version } : {}),
       };
@@ -287,10 +295,13 @@ export default function VisualApprovals() {
           ...(action === 'RETURN' ? { returnNode } : {}),
           ...(targetVersion ? { targetVersion } : {}),
           ...(refund ? { caseRefundVersion: refund.version } : {}),
+          ...(action === 'RESUBMIT' && detail.caseRefundChanges && returnedRefundAmendment
+            ? { caseRefundChanges: returnedRefundAmendment } : {}),
         },
         actionKey.current,
       );
       setDetail(result);
+      setReturnedRefundAmendment(undefined);
       setDraft(result.content);
       setRemark('');
       setTargets([]);
@@ -557,8 +568,9 @@ export default function VisualApprovals() {
           <Alert
             type="info"
             showIcon
-            title="更正单将重新审批，通过后更新原业务记录"
-            description={`原单：${correction.title}。沿用原单的表单和流程版本，保留完整历史。`}
+            title={correction.caseRefundReview ? '拟更正资料须重新审批' : '更正单将重新审批，通过后更新原业务记录'}
+            description={correction.caseRefundReview ? '更正提交后暂停财务办理，审批通过才更新原退费单。'
+              : `原单：${correction.title}。沿用原单的表单和流程版本，保留完整历史。`}
           />
         )}
         <div className="wf-property">
@@ -611,6 +623,7 @@ export default function VisualApprovals() {
               users={options.users}
               editable={editable}
               onRefundReady={setStartRefund}
+              refundAmendment={correction?.caseRefundReview ? { values: startRefundAmendment, onChange: setStartRefundAmendment } : undefined}
             />
             {chosen.schema.nodes
               .filter((n) => recipientRules(n).some((r) => r.type === 'SELECT'))
@@ -686,6 +699,7 @@ export default function VisualApprovals() {
                 <Button
                   onClick={() => {
                     setCorrection(detail);
+                    setStartRefundAmendment({});
                     setDefinitionId(detail.definitionId);
                     setValues(detail.content);
                     setTitle(`更正：${detail.title}`.slice(0, 200));
@@ -695,7 +709,7 @@ export default function VisualApprovals() {
                     setStartOpen(true);
                   }}
                 >
-                  提交更正申请
+                  {detail.caseRefundReview ? '发起退费更正' : '提交更正申请'}
                 </Button>
               )}
             </Space>
@@ -709,7 +723,7 @@ export default function VisualApprovals() {
                 </Button>
               </p>
             )}
-            <div className="wf-summary">
+            {!detail.contractReview && <div className="wf-summary">
               {(detail.snapshot.settings?.summaryFields?.length
                 ? detail.snapshot.settings.summaryFields
                 : detail.snapshot.fields.slice(0, 3).map((f) => f.key)
@@ -722,7 +736,7 @@ export default function VisualApprovals() {
                   </div>
                 ) : null;
               })}
-            </div>
+            </div>}
             {detail.syncStatus === 'FAILED' && (
               <Alert
                 type="error"
@@ -747,7 +761,7 @@ export default function VisualApprovals() {
                   children: (
                     <>
                       <WorkflowForm
-                        fields={detail.snapshot.fields}
+                        fields={detail.contractReview ? detail.snapshot.fields.filter(f=>f.key!=='contractAmount') : detail.snapshot.fields}
                         values={draft}
                         onChange={setDraft}
                         users={options.users}
@@ -755,7 +769,10 @@ export default function VisualApprovals() {
                         instanceId={detail.id}
                         relationSnapshots={detail.relationSnapshots}
                         onRefundReady={pending && node?.type === 'START' && apply ? setReturnedRefund : undefined}
+                        refundAmendment={pending && node?.type === 'START' && apply && detail.caseRefundChanges
+                          ? { values: returnedRefundAmendment ?? detail.caseRefundChanges, onChange: setReturnedRefundAmendment } : undefined}
                       />
+                      {detail.contractReview && <RegistrationContractReview key={detail.id} detail={detail} onSaved={()=>open(detail.id)}/>}
                       {pending && (process || (node?.type === 'START' && apply)) && (
                         <div className="wf-actions">
                           <Input.TextArea

@@ -2033,7 +2033,8 @@ export class CollaborationService {
     return {
       ...record,
       values,
-      ...(typeof original._lifecycleWritable === 'boolean' ? { writable: original._lifecycleWritable } : {}),
+      ...(typeof original._lifecycleWritable === 'boolean' ? { writable: original._lifecycleWritable && !original._refundApproved } : {}),
+      ...(original._refundApproved ? { refundApproved: true, refundCorrectionWritable: original._lifecycleWritable === true } : {}),
       ...(link && original._lifecycleLabel
         ? {
             displayValues: { [link.id]: String(original._lifecycleLabel) },

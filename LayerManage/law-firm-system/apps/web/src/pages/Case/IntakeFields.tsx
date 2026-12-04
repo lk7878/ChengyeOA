@@ -29,7 +29,7 @@ export default function IntakeFields({
   updatedAt?: string;
 }) {
   const activeFields = INTAKE_FIELDS.filter(([key]) => CASE_FIELD_ORDER.includes('intake.' + key) &&
-    (key === 'caseSource' && creating || key === 'businessDepartment' && !!businessDepartment || !worksheetFields ||
+    ((key === 'caseSource' || key === 'contractSigning') && creating || key === 'businessDepartment' && !!businessDepartment || !worksheetFields ||
       worksheetFields.some(f => f.options.businessKey === 'intake.' + key)));
   const procedure = Form.useWatch(['intakeData', 'agencyProcedure']);
   return (
@@ -59,7 +59,7 @@ export default function IntakeFields({
                       label={column?.name || label}
                       valuePropName={kind === 'boolean' ? 'checked' : 'value'}
                       rules={[
-                        ...(column?.required && !locked ? [{required:true}] : []),
+                        ...((column?.required || (creating && key === 'contractSigning')) && !locked ? [{required:true}] : []),
                         ...(key === 'customProcedure'
                           ? [{ required: true, whitespace: true, message: '请输入自定义代理程序' }]
                           : []),

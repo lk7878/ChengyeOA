@@ -18,11 +18,14 @@ export default (app: Application) => {
   router.post('/api/v1/case-finance/:id/requirement', controller.caseFinance.requirement);
   router.post('/api/v1/case-finance-payments/:id/invoice', controller.caseFinance.invoice);
   router.get('/api/v1/case-finance-payments/:id/files/:fileId', controller.caseFinance.file);
+  router.post('/api/v1/registration-contracts/:id/confirm',requirePermission('approval.process'),controller.collaboration.confirmRegistrationContract);
+  router.get('/api/v1/registration-contracts/:id/files/:fileId',requirePermission('approval.read'),controller.collaboration.registrationContractFile);
   router.get('/api/v1/case-seals', controller.caseSeal.index);
   router.get('/api/v1/case-seals/for-case/:caseId', controller.caseSeal.forCase);
   router.post('/api/v1/case-seals/:id/attachments', controller.caseSeal.attachments);
   router.get('/api/v1/case-seals/:id', controller.caseSeal.detail);
   router.post('/api/v1/case-seals/:id/number', controller.caseSeal.correct);
+  router.post('/api/v1/case-seals/:id/return-text',controller.caseSeal.returnText);
   router.post('/api/v1/case-seals/:id/stamp', controller.caseSeal.stamp);
   router.get('/api/v1/case-seals/:id/files/:fileId', controller.caseSeal.file);
   router.get('/api/v1/case-performance', casePayAccess, controller.casePerformance.index);

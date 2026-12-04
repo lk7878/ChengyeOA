@@ -1,3 +1,4 @@
+import { appendCollaborationChange } from '../collaboration/collaboration-change';
 import { Prisma } from '@prisma/client';
 import { check, type FormField, type WorkflowSchema } from '../../domain/workflow/schema';
 
@@ -68,7 +69,20 @@ export async function requireCaseRefundReview(tx: Tx, sourceRecordId: string | n
   check(!record.archived && !record.table.archived && link.status === 'OPEN' &&
     link.parent && !link.parent.archived && link.parent.lifecycleLink?.status === 'REFUND_REQUIRED',
   '退费来源记录已取消或撤回', 409);
-  check(await tx.workflowInstance.count({
-    where: { caseRefundRecordId: sourceRecordId, caseRefundVersion: record.version, status: 'APPROVED' },
-  }), '请先完成当前版本的案件退费审批，再办理财务退费', 409);
+  check(!await tx.workflowInstance.count({ where: { caseRefundRecordId: sourceRecordId, status: 'PENDING' } }),
+    '案件退费更正或审批进行中，财务办理已暂停', 409);
+  check(await isCaseRefundApproved(tx, sourceRecordId, record.version), '请先完成当前版本的案件退费审批，再办理财务退费', 409);
+}
+
+export async function isCaseRefundApproved(tx: Tx, recordId: string, version: number) {
+  return Boolean(await tx.workflowInstance.count({
+    where: { caseRefundRecordId: recordId, caseRefundVersion: version, status: 'APPROVED' },
+  }));
+}
+
+export async function refreshCaseRefundRecord(tx: Tx, recordId: string, actorId: string) {
+  const record = await tx.collabRecord.findUnique({
+    where: { id: recordId }, select: { table: { select: { baseId: true } } },
+  });
+  if (record) await appendCollaborationChange(tx, actorId, record.table.baseId, 'refund.review.changed', recordId);
 }
