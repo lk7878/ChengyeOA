@@ -174,22 +174,31 @@ export class OfficeService {
         await tx.$queryRaw`SELECT id FROM collab_base WHERE id=${policy.suppliesBaseId} FOR UPDATE`;
         const inbound = tables.find(t => t.inventoryKind === 'OFFICE_INBOUND')!, outbound = tables.find(t => t.inventoryKind === 'OFFICE_OUTBOUND')!, register = tables.find(t => t.inventoryKind === 'OFFICE_REGISTER')!;
         const pending = new Map<string, Prisma.Decimal>();
-        for (const x of issues) pending.set(String(x.line.item), (pending.get(String(x.line.item)) ?? decimal(0)).add(x.quantity));
+        const stockKey = (item: unknown, spec: unknown, unit: unknown) => JSON.stringify([item, spec, unit]);
+        for (const x of issues) {
+          const key = stockKey(x.line.item, x.line.spec, x.line.unit);
+          pending.set(key, (pending.get(key) ?? decimal(0)).add(x.quantity));
+        }
         const balance = new Map<string, Prisma.Decimal>();
         for (const t of [inbound,outbound]) {
           const name = t.fields.find(f => object(f.options).inventoryKey === '产品名称')?.id, qty = t.fields.find(f => object(f.options).inventoryKey === (t.id === inbound.id ? '入库数量':'出库数量'))?.id;
-          check(name && qty, '库存台账缺少必要字段');
+          const spec = t.fields.find(f => object(f.options).inventoryKey === '产品规格')?.id;
+          const unit = t.fields.find(f => object(f.options).inventoryKey === '单位')?.id;
+          check(name && qty && spec && unit, '库存台账缺少必要字段');
           const records = await tx.collabRecord.findMany({ where: { tableId: t.id, archived:false }, select: { values:true } });
-          for (const row of records) { const v = object(row.values), product = String(v[name]); if (pending.has(product)) balance.set(product, (balance.get(product) ?? decimal(0)).add(new Prisma.Decimal(String(v[qty] ?? 0)).mul(t.id === inbound.id ? 1 : -1))); }
+          for (const row of records) { const v = object(row.values), product = stockKey(v[name], v[spec], v[unit]); if (pending.has(product)) balance.set(product, (balance.get(product) ?? decimal(0)).add(new Prisma.Decimal(String(v[qty] ?? 0)).mul(t.id === inbound.id ? 1 : -1))); }
         }
-        for (const [item,n] of pending) check((balance.get(item) ?? decimal(0)).gte(n), `${item}库存不足，本次未出库`,409);
+        for (const [item,n] of pending) check((balance.get(item) ?? decimal(0)).gte(n), `${JSON.parse(item).join(" / ")} 库存不足，本次未出库`,409);
         const ledgerIds: string[] = [];
         for (const x of issues) {
           ledgerIds.push(await writeOfficeLedger(tx, outbound.id, { '日期': when.toISOString(), '产品名称':x.line.item,'产品规格':x.line.spec,'单位':x.line.unit,'出库数量':x.quantity.toNumber(),'出库人':r.applicantName,'备注':`申请 ${r.id} / 执行 ${executionId}` }, this.actor.userId, r.id));
           fulfilled[x.k] = decimal(fulfilled[x.k] ?? 0,3).add(x.quantity).toString();
         }
         const usage: Values = { '领取日期':when.toISOString(),'领取部门':r.organizationName,'领用人':r.applicantName };
-        for (const [item,n] of pending) usage[item] = n.toNumber();
+        for (const x of issues) {
+          const item = String(x.line.item);
+          usage[item] = decimal(usage[item] ?? 0, 3).add(x.quantity).toNumber();
+        }
         ledgerIds.push(await writeOfficeLedger(tx, register.id, usage, this.actor.userId, r.id));
         status = lines.every((l,k) => decimal(fulfilled[k] ?? 0,3).equals(decimal(l.quantity,3))) ? 'COMPLETED':'PARTIAL';
         payload = { ...payload, quantities: Object.fromEntries(issues.map(x=>[x.k,x.quantity.toString()])), ledgerIds };
