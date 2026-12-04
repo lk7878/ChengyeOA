@@ -1,3 +1,4 @@
+import { requirePayrollPermission } from '../performance/payroll-access';
 import { guardSopApproval } from '../quality/managed-approval-policy';
 import { createHash } from 'node:crypto';
 import { Prisma, PrismaClient } from '@prisma/client';
@@ -27,11 +28,15 @@ export class ApprovalAttachmentService {
     return instance;
   }
   private async readable(db: Db, id: string) {
-    const row = await db.approvalAttachment.findUnique({ where: { id }, select: attachmentSelect });
+    const row = await db.approvalAttachment.findUnique({
+      where: { id }, select: { ...attachmentSelect, payrollDisbursement: { select: { batchId: true } } },
+    });
     if (!row) fileError('APPROVAL_FILE_NOT_FOUND', 404);
     if (row.instanceId) await this.readableInstance(db, row.instanceId);
     else { this.requireApply(); if (row.ownerUserId !== this.actor.actorUserId) fileError('APPROVAL_FILE_NOT_FOUND', 404); }
-    return row;
+    const { payrollDisbursement, ...attachment } = row;
+    if (payrollDisbursement) requirePayrollPermission(this.context, 'read');
+    return attachment;
   }
   private async audit(db: Db, action: string, id: string, data: Record<string, unknown> = {}) {
     await db.operationLog.create({ data: { userId: this.actor.actorUserId, action, targetType: 'APPROVAL_ATTACHMENT', targetId: id, newValues: JSON.stringify(data), ip: this.actor.ip } });
@@ -102,7 +107,7 @@ export async function bindApprovalAttachments(tx: Db, ids: string[], instanceId:
   await tx.$queryRaw(Prisma.sql`SELECT id FROM approval_attachment WHERE id IN (${Prisma.join([...ids].sort())}) ORDER BY id FOR UPDATE`);
   const held = await tx.payrollBatch.count({ where: { attachmentId: { in: ids }, OR: [{ instanceId: null }, { instanceId: { not: instanceId } }] } });
   if (held) fileError('APPROVAL_FILE_BIND_INVALID', 409);
-  const rows = await tx.approvalAttachment.findMany({ where: { id: { in: ids }, ownerUserId: actor.actorUserId, instanceId: null }, select: { id: true, fileSize: true } });
+  const rows = await tx.approvalAttachment.findMany({ where: { id: { in: ids }, ownerUserId: actor.actorUserId, instanceId: null, payrollDisbursement: null }, select: { id: true, fileSize: true } });
   if (rows.length !== ids.length || rows.reduce((sum, row) => sum + row.fileSize, 0) > 100 * 1024 * 1024) fileError('APPROVAL_FILE_BIND_INVALID', 409);
   const bound = await tx.approvalAttachment.updateMany({ where: { id: { in: ids }, ownerUserId: actor.actorUserId, instanceId: null }, data: { instanceId } });
   if (bound.count !== ids.length) fileError('APPROVAL_FILE_BIND_INVALID', 409);

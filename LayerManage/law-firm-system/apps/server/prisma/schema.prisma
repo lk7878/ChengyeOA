@@ -1633,6 +1633,7 @@ model OperationLog {
 
 // SPEC-APPR-20260911：材料在绑定审批后不可变；原件与编辑副本分别保存。
 model ApprovalAttachment {
+  payrollDisbursement PayrollDisbursement?
   payrollBatches PayrollBatch[]
   id             String               @id @default(uuid())
   ownerUserId    String
@@ -1677,6 +1678,7 @@ model ApprovalSyncRecord {
 }
 
 model PayrollBatch {
+  disbursement PayrollDisbursement?
   voidRequests PayrollVoidRequest[] @relation("PayrollVoidOriginal")
   correctionOf PayrollVoidRequest? @relation("PayrollVoidReplacement")
   caseSettlements CaseSettlement[]
@@ -1697,6 +1699,18 @@ model PayrollBatch {
 
   @@index([ownerUserId, createdAt])
   @@map("payroll_batch")
+}
+
+model PayrollDisbursement {
+  batchId      String             @id
+  batch        PayrollBatch       @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  attachmentId String             @unique
+  attachment   ApprovalAttachment @relation(fields: [attachmentId], references: [id], onDelete: Restrict)
+  paidOn       DateTime           @db.Date
+  registeredBy String
+  registeredAt DateTime           @default(now())
+
+  @@map("payroll_disbursement")
 }
 
 model PayrollVoidRequest {
@@ -3188,6 +3202,13 @@ model CaseSource {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@map("case_source")
+}
+
+model CaseSourcePolicy {
+  id String @id
+  requiredForNewCases Boolean @default(false)
+  version Int @default(1)
+  @@map("case_source_policy")
 }
 
 // Approved registration financial handoff; never a receipt or invoice by itself.

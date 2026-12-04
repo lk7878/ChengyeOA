@@ -6,6 +6,7 @@ import Table from '@/components/ResizableTable';
 import FilePreviewButton, { filePreviewWidth } from '@/features/files/FilePreviewButton';
 import { showRequestError } from '@/api/errors';
 import { PayrollCorrectionHistory, PayrollCorrectionRequest } from './PayrollCorrection';
+import { disbursementCounts, PayrollDisbursementProof, RegisterPayrollDisbursement } from './PayrollDisbursement';
 import { integrationApi, type PayrollBatch } from '@/api/business-integration';
 import {
   approvalMaterialsApi,
@@ -40,6 +41,8 @@ export default function PayrollPanel() {
   const [correctedPeriod, setCorrectedPeriod] = useState<string>();
   const [deleting, setDeleting] = useState<PayrollBatch>();
   const [voiding, setVoiding] = useState<PayrollBatch>();
+  const [registering, setRegistering] = useState<PayrollBatch>();
+  const [proofBatch, setProofBatch] = useState<PayrollBatch>();
   const [historyId, setHistoryId] = useState<string>();
   const [open, setOpen] = useState(false),
     [file, setFile] = useState<ApprovalAttachment>();
@@ -237,13 +240,14 @@ export default function PayrollPanel() {
           },
           { title: '当前文件', key: 'file', width: 240, render: (_, r) => r.attachment.fileName },
           {
-            title: '审批状态',
+            title: '办理状态',
             key: 'status',
             width: 150,
             render: (_, r) => (
               <Tag color={r.voidRequest?.status === 'PENDING' ? 'orange' : undefined}>
                 {r.voidRequest?.status === 'APPROVED' ? '已作废' : r.voidRequest?.status === 'PENDING' ? '作废审核中' :
-                  r.hasPayment ? '已有发放登记' : r.instance ? labels[r.instance.status] || r.instance.status : '草稿'}
+                  r.disbursement ? '已登记发放' : disbursementCounts(r).proofOnly ? '关联明细已登记' :
+                    r.hasPayment ? '已有发放登记' : r.instance ? labels[r.instance.status] || r.instance.status : '草稿'}
               </Tag>
             ),
           },
@@ -266,6 +270,12 @@ export default function PayrollPanel() {
                 {r.draftEditable && canUpdate && r.canDeleteDraft !== false && (
                   <Button type="link" danger disabled={busy} onClick={() => setDeleting(r)}>删除草稿</Button>
                 )}
+                {r.canRegisterDisbursement && canUpdate && (
+                  <Button type="link" disabled={busy} onClick={() => setRegistering(r)}>
+                    {disbursementCounts(r).proofOnly ? '补录发放凭证' : '整批登记发放'}
+                  </Button>
+                )}
+                {r.disbursement && <Button type="link" onClick={() => setProofBatch(r)}>查看发放凭证</Button>}
                 {r.canRequestVoid && canUpdate && <Button type="link" danger disabled={busy} onClick={() => setVoiding(r)}>申请作废并更正</Button>}
                 {(r.voidRequest || r.correctionOf) && <Button type="link" onClick={() => setHistoryId(r.id)}>更正记录</Button>}
                 {r.voidRequest?.status === 'PENDING' && canUpdate && <Button type="link" onClick={() => {
@@ -284,7 +294,7 @@ export default function PayrollPanel() {
                     },
                   });
                 }}>撤回作废申请</Button>}
-                {canCreate && !r.hasPayrollHistory && r.voidRequest?.status !== 'PENDING' && r.voidRequest?.status !== 'APPROVED' && (
+                {canCreate && !r.disbursement && !r.hasPayrollHistory && r.voidRequest?.status !== 'PENDING' && r.voidRequest?.status !== 'APPROVED' && (
                   <Button
                     type="link"
                     disabled={busy}
@@ -314,6 +324,9 @@ export default function PayrollPanel() {
           },
         ]}
       />
+      {registering && <RegisterPayrollDisbursement batch={registering} close={() => setRegistering(undefined)}
+        saved={() => { setRegistering(undefined); void load(); }} />}
+      {proofBatch?.disbursement && <PayrollDisbursementProof record={proofBatch.disbursement} close={() => setProofBatch(undefined)} />}
       {voiding && <PayrollCorrectionRequest batch={voiding} close={() => setVoiding(undefined)}
         saved={() => { setVoiding(undefined); void load(); }} />}
       {historyId && <PayrollCorrectionHistory key={historyId} id={historyId} close={() => setHistoryId(undefined)} navigateTo={setHistoryId} />}

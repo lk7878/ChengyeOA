@@ -24,22 +24,23 @@ export async function checkSettlementApprovals(tx: Prisma.TransactionClient, id:
   const directors = new Set([...rows.map(r => (r.snapshot as { directorId: string }).directorId),
     ...adjustments.map(row => row.directorId)]);
   if (!directors.size) return;
-  const signed = workflow
-    ? (
-        await tx.workflowTask.findMany({
-          where: { instanceId: id, status: 'APPROVED' },
-          select: { assigneeId: true },
-        })
-      ).map((t) => t.assigneeId)
-    : (
-        await tx.approvalTask.findMany({
-          where: { instanceId: id, status: 'APPROVED' },
-          select: { processedBy: true },
-        })
-      ).map((t) => t.processedBy);
+  const signed = await signedPayrollDirectors(tx, id, workflow);
   check(
-    [...directors].every((d) => d && signed.includes(d)),
+    [...directors].every((d) => d && signed.has(d)),
     '此工资表含案件绩效，须由结算规则指定的主任完成审核',
     409,
   );
+}
+
+export async function signedPayrollDirectors(tx: Prisma.TransactionClient, id: string, workflow: boolean) {
+  if (workflow) {
+    const tasks = await tx.workflowTask.findMany({
+      where: { instanceId: id, status: 'APPROVED' }, select: { assigneeId: true },
+    });
+    return new Set(tasks.map(task => task.assigneeId));
+  }
+  const tasks = await tx.approvalTask.findMany({
+    where: { instanceId: id, status: 'APPROVED' }, select: { processedBy: true },
+  });
+  return new Set(tasks.map(task => task.processedBy));
 }

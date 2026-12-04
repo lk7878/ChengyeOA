@@ -1,3 +1,5 @@
+import { registerPayrollDisbursement } from '../application/performance/payroll-disbursement';
+import { SettlementService } from '../application/performance/settlement-service';
 import { PayrollVoidService } from '../application/performance/payroll-void';
 import { Controller } from 'egg';
 import { PayrollService, SavePayrollInput } from '../application/performance/payroll-service';
@@ -44,6 +46,13 @@ export default class BusinessIntegrationController extends Controller {
   }
   async payrollVoidDecision() {
     this.respond(await this.payrollVoid().decide(this.ctx.params.id, this.ctx.request.body));
+  }
+  async payrollRegisterDisbursement() {
+    this.respond(await registerPayrollDisbursement(
+      new SettlementService(this.ctx.prisma, this.ctx.state.authorization),
+      this.ctx.params.id,
+      this.ctx.request.body,
+    ));
   }
   async bindCase() {
     this.respond(

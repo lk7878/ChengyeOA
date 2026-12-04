@@ -7,6 +7,8 @@ import dayjs from 'dayjs';
 import {
   calculate,
   matches,
+  leaveDateFields,
+  leaveDateRange,
   upload,
   download,
   errorText,
@@ -37,19 +39,26 @@ export default function WorkflowForm({
   onRefundReady?: (reference: RefundReference | undefined) => void;
   preview?: boolean;
 }) {
-  let display = values;
+  const leaveRule = leaveDateFields(fields);
+  const leave = leaveRule && [leaveRule.start, leaveRule.end].some(key => editable.includes(key)) ? leaveRule : undefined;
+  const range = leave && leaveDateRange(leave, values);
+  let display = leave && range ? { ...values, [leave.days]: range.days } : values;
   try {
-    display = calculate(fields, values);
+    display = calculate(fields, display);
   } catch {
     /* Invalid intermediate input stays editable. */
   }
-  const change = (key: string, value: unknown) => onChange({ ...values, [key]: value });
+  const change = (key: string, value: unknown) => {
+    const next = { ...values, [key]: value };
+    if (leave) next[leave.days] = leaveDateRange(leave, next).days;
+    onChange(next);
+  };
   return (
     <div className="wf-form">
       {fields
         .filter((f) => matches(f.visibleWhen, display))
         .map((f) => {
-          const disabled = !editable.includes(f.key) || ['formula', 'moneyUpper'].includes(f.type),
+          const disabled = !editable.includes(f.key) || f.key === leave?.days || ['formula', 'moneyUpper'].includes(f.type),
             value = display[f.key];
           let control;
           if (f.businessLookup === 'case') control = <OfficeCasePicker value={typeof value === 'string' ? value : undefined} onChange={v=>change(f.key,v)} disabled={disabled || preview}/>;
@@ -57,6 +66,7 @@ export default function WorkflowForm({
             case 'number':
               control = (
                 <InputNumber
+                  aria-label={f.label}
                   placeholder={f.placeholder}
                   style={{ width: '100%' }}
                   disabled={disabled}
@@ -65,10 +75,14 @@ export default function WorkflowForm({
                 />
               );
               break;
-            case 'date':
+            case 'date': {
+              const start = leave && f.key === leave.end ? values[leave.start] : undefined;
               control = (
                 <DatePicker
-                  placeholder={f.placeholder}
+                  aria-label={f.label}
+                  placeholder={f.placeholder ?? (leave && (f.key === leave.start || f.key === leave.end) ? '请选择日期' : undefined)}
+                  disabledDate={typeof start === 'string' ? day => day.format('YYYY-MM-DD') < start : undefined}
+                  status={leave?.end === f.key && range?.error ? 'error' : undefined}
                   style={{ width: '100%' }}
                   disabled={disabled}
                   value={value ? dayjs(String(value)) : null}
@@ -76,6 +90,7 @@ export default function WorkflowForm({
                 />
               );
               break;
+            }
             case 'select':
             case 'multi':
               control = (
@@ -247,6 +262,8 @@ export default function WorkflowForm({
                 {disabled && <small> · 只读</small>}
               </label>
               {control}
+              {leave?.end === f.key && range?.error && <p className="wf-field-help" role="alert">{range.error}</p>}
+              {leave?.days === f.key && <p className="wf-field-help">按自然日自动计算，含开始和结束日期。</p>}
               {f.description && <p className="wf-field-help">{f.description}</p>}
             </div>
           );

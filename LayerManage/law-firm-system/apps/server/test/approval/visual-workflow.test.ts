@@ -211,6 +211,32 @@ async function action(svc: WorkflowService, id: string, action = 'APPROVE', extr
   return svc.act(id, { action, version: i.version, ...extra }, key());
 }
 
+test('leave submission and resubmission validate both dates and store inclusive calendar days', async () => {
+  const leave = schema();
+  leave.fields = [
+    { key: 'kind', label: '假期类型', type: 'select', required: true, options: ['事假'] },
+    { key: 'startOn', label: '开始时间', type: 'date', required: true },
+    { key: 'endOn', label: '结束时间', type: 'date', required: true },
+    { key: 'days', label: '请假时长（天）', type: 'number', required: true },
+  ];
+  const definition = await admin.saveDefinition(undefined, { name: '请假', schema: leave, publish: true });
+  const sameDay = { kind: '事假', startOn: '2026-12-10', endOn: '2026-12-10', days: 99 };
+
+  await assert.rejects(start(definition, { ...sameDay, endOn: '2026-12-09' }), /结束时间不能早于开始时间/);
+  await assert.rejects(start(definition, { ...sameDay, endOn: '2026-12-32' }), /有效的请假日期/);
+  assert.equal(await db.workflowInstance.count(), 0);
+
+  const instance = await start(definition, sameDay);
+  assert.equal(instance.content.days, 1);
+  await action(reviewer, instance.id, 'RETURN', { returnNode: 'start', remark: '请更正日期' });
+  await assert.rejects(action(applicant, instance.id, 'RESUBMIT', { values: { endOn: '2026-12-09' } }),
+    /结束时间不能早于开始时间/);
+  const resubmitted = await action(applicant, instance.id, 'RESUBMIT', {
+    values: { startOn: '2026-12-31', endOn: '2027-01-02' },
+  });
+  assert.equal(resubmitted.content.days, 3);
+});
+
 test('CC combines multiple recipient sources, deduplicates deliveries and preserves recipient authorization', async () => {
   const s = schema();
   const role = await db.userRole.findFirstOrThrow({ where: { userId: reader.actor.userId } });

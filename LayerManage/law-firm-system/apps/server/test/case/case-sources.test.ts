@@ -40,6 +40,21 @@ test('source dictionary is global business metadata; only superadmin maintains i
     const service = new CaseService(db,{actorUserId:a.userId},caseCustomerContext(a));
     const input={customerId:customer.customer.id,lawyerId:a.employeeId!,caseType:'合成纠纷',branchId:org.id,intakeData:{caseSource:'侵权中心'}};
     await seedCaseNumbering(db, [org.id]);
+    const withoutSource = { ...input, intakeData: {}, idempotencyKey: key() };
+    const oldDraft = await service.createCase(withoutSource);
+    assert.equal(oldDraft.intakeData.caseSource, undefined);
+    assert.equal((await ordinary.list()).policy.requiredForNewCases, false);
+    await assert.rejects(ordinary.savePolicy({ requiredForNewCases: true, version: 0 }), { status: 403 });
+    await assert.rejects(forged.savePolicy({ requiredForNewCases: true, version: 0 }), { status: 403 });
+    const required = await sources.savePolicy({ requiredForNewCases: true, version: 0 });
+    assert.equal((await ordinary.list()).policy.requiredForNewCases, true);
+    await assert.rejects(sources.savePolicy({ requiredForNewCases: false, version: 0 }), { status: 409 });
+    const countBefore = await db.caseNumberReservation.count();
+    await assert.rejects(service.createCase({ ...withoutSource, idempotencyKey: key() }), /请选择案件来源/);
+    assert.equal(await db.caseNumberReservation.count(), countBefore);
+    assert.equal((await service.createCase(withoutSource)).id, oldDraft.id);
+    const historicalEdit = await service.updateCase(oldDraft.id, { version: oldDraft.version, intakeData: { region: '历史案件仍可编辑' } });
+    assert.deepEqual(historicalEdit.intakeData, { region: '历史案件仍可编辑' });
     const row=await service.createCase(input);
     assert.equal(row.intakeData.caseSource,'侵权中心');
     assert.equal((await db.case.findUniqueOrThrow({where:{id:row.id}})).branchId,org.id);
@@ -68,6 +83,25 @@ test('source dictionary is global business metadata; only superadmin maintains i
     await assert.rejects(owner.saveRecord(table.id,row.id,{values:{[field.id]:'伪造来源'},version:grid.record.version,schemaVersion:description.table.schemaVersion},key()),/案件来源/);
     assert.equal((await db.case.findUniqueOrThrow({where:{id:row.id}})).branchId,org.id);
     assert.ok(await db.operationLog.count({where:{action:'CASE_SOURCE_SAVE'}})>=7);
+
+    // A case saved through a worksheet uses the same server-side requirement.
+    await assert.rejects(service.createCase({ ...withoutSource, worksheetId: table.id, idempotencyKey: key() }), /请选择案件来源/);
+
+    for (const option of (await sources.list()).items.filter(item => !['个人', '门市'].includes(item.name)))
+      await sources.save({ name: option.name, version: option.version, enabled: false });
+    const concurrentStops = await Promise.allSettled(
+      (await sources.list()).items.filter(item => item.enabled).map(item =>
+        sources.save({ name: item.name, version: item.version, enabled: false })),
+    );
+    assert.equal(concurrentStops.filter(result => result.status === 'fulfilled').length, 1);
+    const remaining = (await ordinary.list()).items;
+    assert.equal(remaining.length, 1);
+    const optional = await sources.savePolicy({ requiredForNewCases: false, version: required.version });
+    await sources.save({ name: remaining[0].name, version: remaining[0].version, enabled: false });
+    await assert.rejects(sources.savePolicy({ requiredForNewCases: true, version: optional.version }), /请先启用至少一个案件来源/);
+    const audit = await db.operationLog.findMany({ where: { action: 'CASE_SOURCE_POLICY_SAVE' }, orderBy: { createdAt: 'asc' } });
+    assert.equal(audit.length, 2);
+    assert.ok(audit.every(entry => entry.userId === root.id && entry.createdAt instanceof Date));
   } finally {await clearTestApplicationData(db);await db.$disconnect();}
 });
 

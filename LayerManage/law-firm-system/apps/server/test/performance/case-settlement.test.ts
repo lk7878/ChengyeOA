@@ -16,6 +16,8 @@ import {
   releaseEarnings,
 } from '../../app/application/performance/settlement-payroll';
 import { PayrollVoidService } from '../../app/application/performance/payroll-void';
+import { registerPayrollDisbursement } from '../../app/application/performance/payroll-disbursement';
+import { ApprovalAttachmentService } from '../../app/application/approval/approval-attachment-service';
 import { PayrollService } from '../../app/application/performance/payroll-service';
 import { WorkflowService } from '../../app/application/workflow/workflow-service';
 import { PerformanceService } from '../../app/application/performance/performance-service';
@@ -579,6 +581,35 @@ test('team and personal case selection, unique master, allocation, sharing and a
     assert.match(String(outcomes.find(r=>r.status==='rejected')?.reason),/已有结算主单/);
     assert.equal(await db.caseSettlement.count({where:{caseId:raceCase.id}}),1);
     await recordPayment(id, replacementId);
+    const files = new ApprovalAttachmentService(db, { actorUserId: f.actor.userId }, f.actor);
+    const proof1 = await files.upload('合成发放回单.pdf', Buffer.from('%PDF-1.4 synthetic'));
+    const registeredInput = {
+      version: (await payroll.get(replacementId)).version, paidOn: '2020-12-01',
+      attachmentId: proof1.id, confirmedPaid: true,
+    };
+    await assert.rejects(registerPayrollDisbursement(admin, replacementId, registeredInput), /不可访问/);
+    await assert.rejects(registerPayrollDisbursement(f, replacementId, { ...registeredInput, confirmedPaid: false }), /确认整批/);
+    await assert.rejects(registerPayrollDisbursement(f, replacementId, { ...registeredInput, version: 99 }), /批次已变化/);
+    const earlier = await db.caseSettlement.findUniqueOrThrow({ where: { id } });
+    const otherPayment = await db.payment.findFirstOrThrow({ where: { caseId: otherCase.id } });
+    await db.payment.update({ where: { id: otherPayment.id }, data: { amount: 800 } });
+    await assert.rejects(registerPayrollDisbursement(f, replacementId, registeredInput),
+      new RegExp(otherCase.caseNo + '：案件净到账'));
+    assert.equal(await db.payrollDisbursement.count({ where: { batchId: replacementId } }), 0);
+    assert.equal((await db.caseSettlement.findUniqueOrThrow({ where: { id: idB } })).status, 'IN_PAYROLL');
+    await db.payment.update({ where: { id: otherPayment.id }, data: { amount: otherPayment.amount } });
+    const disbursements = await Promise.all([1, 2].map(() => registerPayrollDisbursement(f, replacementId, registeredInput)));
+    assert.deepEqual(disbursements, [{ batchId: replacementId }, { batchId: replacementId }]);
+    assert.deepEqual(await db.caseSettlement.findUniqueOrThrow({ where: { id } }), earlier);
+    assert.equal((await db.caseSettlement.findUniqueOrThrow({ where: { id: idB } })).status, 'PAID');
+    assert.deepEqual((await payroll.get(replacementId)).paymentSummary, { settlements: 2, adjustments: 0, settled: 2, adjusted: 0 });
+    assert.equal((await payroll.get(replacementId)).disbursement?.attachment.id, proof1.id);
+    assert.equal((await payroll.get(replacementId)).disbursement?.registeredByName, '财务');
+    assert.equal(await db.operationLog.count({ where: { targetId: replacementId, action: 'PAYROLL_DISBURSEMENT' } }), 1);
+    assert.equal(await db.operationLog.count({ where: { targetId: id, action: 'CASE_PAY_PAID' } }), 1);
+    assert.equal((await files.download(proof1.id)).fileName, '合成发放回单.pdf');
+    await assert.rejects(files.remove(proof1.id), { code: 'APPROVAL_FILE_FROZEN' });
+    await assert.rejects(registerPayrollDisbursement(f, replacementId, { ...registeredInput, paidOn: '2020-12-02' }), /已登记发放/);
     assert.equal((await f.view(period)).rows.find(row => row.id === id)?.status, 'PAID');
     await assert.rejects(submitVoid(replacementId), /已有发放登记/);
     assert.equal(await db.operationLog.count({ where: { action: 'CASE_PAY_PAYROLL' } }), 3);
@@ -721,12 +752,43 @@ test('team and personal case selection, unique master, allocation, sharing and a
       await recordAdjustment(adjustmentReplacement.id, restored.version + 1);
     }
     await assert.rejects(submitVoid(adjustmentReplacement.id), /已有发放登记/);
+    const finishedAdjustment = await db.casePayAdjustment.findUniqueOrThrow({ where: { id: correctionId } });
+    const historicalBatch = await payroll.get(adjustmentReplacement.id);
+    assert.deepEqual(historicalBatch.paymentSummary, { settlements: 0, adjustments: 1, settled: 0, adjusted: 1 });
+    assert.equal(historicalBatch.canRegisterDisbursement, true);
+    const proof2 = await files.upload('合成历史回单.pdf', Buffer.from('%PDF-1.4 historical'));
+    const historicalInput = { ...registeredInput, version: historicalBatch.version };
+    await assert.rejects(registerPayrollDisbursement(f, adjustmentReplacement.id, historicalInput), /凭证不可用/);
+    await registerPayrollDisbursement(f, adjustmentReplacement.id, { ...historicalInput, attachmentId: proof2.id });
+    assert.deepEqual(await db.casePayAdjustment.findUniqueOrThrow({ where: { id: correctionId } }), finishedAdjustment);
+    assert.equal((await payroll.get(adjustmentReplacement.id)).canRegisterDisbursement, false);
+    assert.equal((await payroll.get(adjustmentReplacement.id)).disbursement?.attachment.id, proof2.id);
     assert.equal((await db.casePayAdjustment.findUniqueOrThrow({ where: { id: correctionId } })).status, 'RECORDED');
     const adjustedMetrics = await new PerformanceService(db, { actorUserId: admin.actor.userId }, admin.actor)
       .getBusinessMetrics(rec.id);
     assert.equal(adjustedMetrics.caseEarnings, '8300.00');
     assert.deepEqual((await db.casePayLine.findMany({ where: { settlementId: id }, orderBy: { employeeNo: 'asc' } }))
       .map(line => line.amount.toFixed(2)), ['8400.00', '3600.00']);
+
+    const bulkAdjustment = await adjustmentDraft([{ employeeId: author, amount: -1, reason: '批量登记测试' }]);
+    await adjustCasePay(f, id, { action: 'finance-confirm', id: bulkAdjustment, version: 1, reason: '财务已核对' });
+    await adjustCasePay(reviewer, id, { action: 'approve', id: bulkAdjustment, version: 2, reason: '审核通过' });
+    const monthlyAdjustment = await payroll.save({ period: '2026-12', title: '整批登记调整测试', attachmentId: file.id });
+    await bindEarnings(f, monthlyAdjustment.id, { adjustmentIds: [bulkAdjustment], version: 1 });
+    const toPay = await new WorkflowService(db, f.actor).start({
+      definitionId: definition.id, title: '整批登记调整测试', content: { title: '工资' },
+      payrollBatchId: monthlyAdjustment.id, payrollVersion: (await payroll.get(monthlyAdjustment.id)).version,
+    }, randomUUID());
+    await new WorkflowService(db, reviewer.actor).act(toPay.id, { action: 'APPROVE', version: toPay.version }, randomUUID());
+    const proof3 = await files.upload('合成调整回单.pdf', Buffer.from('%PDF-1.4 adjustment'));
+    const pendingBulk = await submitVoid(monthlyAdjustment.id);
+    const registerAdjustments = async () => registerPayrollDisbursement(f, monthlyAdjustment.id, {
+      ...registeredInput, version: (await payroll.get(monthlyAdjustment.id)).version, attachmentId: proof3.id,
+    });
+    await assert.rejects(registerAdjustments(), /作废审核/);
+    await financeVoid.decide(pendingBulk.id, { action: 'withdraw', version: 1 });
+    await registerAdjustments();
+    assert.equal((await db.casePayAdjustment.findUniqueOrThrow({ where: { id: bulkAdjustment } })).status, 'RECORDED');
 
   } finally {
     await clearTestApplicationData(db);

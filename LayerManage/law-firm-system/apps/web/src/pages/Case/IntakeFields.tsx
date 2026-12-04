@@ -7,6 +7,7 @@ import dayjs from 'dayjs';
 
 export default function IntakeFields({
   contractLinked = false,
+  creating = false,
   handlingLawyer,
   handlingLawyerName,
   worksheetFields,
@@ -17,6 +18,7 @@ export default function IntakeFields({
   updatedAt,
 }: {
   contractLinked?: boolean;
+  creating?: boolean;
   handlingLawyer?: string;
   handlingLawyerName?: string;
   worksheetFields?: Field[];
@@ -26,7 +28,9 @@ export default function IntakeFields({
   createdAt?: string;
   updatedAt?: string;
 }) {
-  const activeFields = INTAKE_FIELDS.filter(([key]) => CASE_FIELD_ORDER.includes('intake.' + key) && (key === 'businessDepartment' && !!businessDepartment || !worksheetFields || worksheetFields.some(f=>f.options.businessKey==='intake.'+key)));
+  const activeFields = INTAKE_FIELDS.filter(([key]) => CASE_FIELD_ORDER.includes('intake.' + key) &&
+    (key === 'caseSource' && creating || key === 'businessDepartment' && !!businessDepartment || !worksheetFields ||
+      worksheetFields.some(f => f.options.businessKey === 'intake.' + key)));
   const procedure = Form.useWatch(['intakeData', 'agencyProcedure']);
   return (
     <>
@@ -39,6 +43,10 @@ export default function IntakeFields({
               .map(([key, label, kind]) => {
                 if (key === 'customProcedure' && !intakeSelections(procedure).includes('自定义')) return null;
                 const column=worksheetFields?.find(f=>f.options.businessKey==='intake.'+key);
+                if (kind === 'source')
+                  return <CaseSourceSelect key={key} label={column?.name || label} creating={creating}
+                    disabled={column?.writable === false} masked={!!(column?.options.worksheetMasked || column?.options.conditionalField)}
+                    unavailable={!!worksheetFields && !column} worksheetRequired={column?.required} />;
                 if(column?.options.worksheetMasked || column?.options.conditionalField)
                   return <Col key={key} xs={24} md={12}><Form.Item label={column.name}><Input disabled value="******" aria-label={column.name}/></Form.Item></Col>;
                 if (key === 'businessDepartment' && businessDepartment)
@@ -60,9 +68,7 @@ export default function IntakeFields({
                           : []),
                       ]}
                     >
-                      {kind === 'source' ? (
-                        <CaseSourceSelect disabled={locked} />
-                      ) : kind.startsWith('formula') ? (
+                      {kind.startsWith('formula') ? (
                         <Input disabled aria-label={label} placeholder="待配置计算口径；已有数值保留" />
                       ) : kind === 'boolean' ? (
                         <Checkbox disabled={locked} aria-label={label} />
