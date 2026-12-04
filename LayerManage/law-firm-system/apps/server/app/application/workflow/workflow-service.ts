@@ -1354,9 +1354,9 @@ export class WorkflowService {
           createdAt: true,
           updatedAt: true,
         },
-        orderBy: { createdAt: 'desc' },
-        take: 30,
-        skip: (Math.max(1, page) - 1) * 30,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 10,
+        skip: (Math.max(1, page) - 1) * 10,
       }),
       this.db.workflowInstance.count({ where }),
     ]);

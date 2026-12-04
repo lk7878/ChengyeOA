@@ -115,9 +115,17 @@ export class CaseSealService {
     const row = await this.access(id);
     const approved = sealAmounts(row.snapshot);
     const changes = await this.db.operationLog.findMany({ where: { targetId: id, targetType: 'CASE_SEAL' }, orderBy: { createdAt: 'asc' }, select: { action: true, oldValues: true, newValues: true, createdAt: true } });
-    return { id: row.id, caseId: row.caseId, version: row.version, status: row.status, canCorrectNumber: row.status === 'PENDING' && row.contract.status === 'PENDING_SIGN', canChangeAttachments: row.status === 'STAMPED' && ['ACCEPTED','PROCESSING'].includes(row.case.status), contractNo: row.contract.contractNo, snapshot: row.snapshot,
+    const retiredFiles = await this.db.caseFile.findMany({
+      where: { caseId: row.caseId, category: '合同附件', retiredAt: { not: null } },
+      select: { id: true, fileName: true, fileType: true, retiredAt: true },
+    });
+    const stampedIds = new Set([...(row.stampedFileIds as string[]), ...retiredFiles.map(file => file.id)]);
+    const snapshot = row.snapshot as {files?: {id: string; fileName: string; category?: string}[]};
+    const originals = (snapshot.files ?? []).filter(file =>
+      (!file.category || file.category === '合同附件') && !stampedIds.has(file.id));
+    return { id: row.id, caseId: row.caseId, version: row.version, status: row.status, canCorrectNumber: row.status === 'PENDING' && row.contract.status === 'PENDING_SIGN', canChangeAttachments: row.status === 'STAMPED' && ['ACCEPTED','PROCESSING'].includes(row.case.status), contractNo: row.contract.contractNo, snapshot: { ...snapshot, files: originals },
       approvedAmount: approved.amount?.toFixed(2) ?? null, contractAmount: row.contract.amount.toFixed(2), zeroAmountReason: approved.zeroReason,
-      retiredFiles: await this.db.caseFile.findMany({ where: { caseId: row.caseId, retiredAt: { not: null } }, select: { id: true, fileName: true, fileType: true, retiredAt: true } }),
+      retiredFiles,
       stampedAt: row.stampedAt, stampedFiles: await this.db.caseFile.findMany({ where: { caseId: row.caseId, id: { in: row.stampedFileIds as string[] } }, select: { id: true, fileName: true, fileType: true } }), changes };
   }
   async forCase(caseId: string) {

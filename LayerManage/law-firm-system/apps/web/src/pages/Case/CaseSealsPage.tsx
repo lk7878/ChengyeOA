@@ -109,10 +109,11 @@ export default function CaseSealsPage() {
         </Form>}
         <Typography.Title level={5}>审核通过的登记信息</Typography.Title>
         <div style={{maxHeight:300,overflowY:'auto',whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{detail.snapshot.registration.registration}</div>
-        <List header="原合同与案件材料" dataSource={detail.snapshot.files} locale={{emptyText:'未上传材料'}} renderItem={f=>
+        <List header={<strong>合同（未盖章版）</strong>} dataSource={detail.snapshot.files} locale={{emptyText:'未上传材料'}} renderItem={f=>
           <List.Item actions={[<Button key="download" type="link" onClick={() => void download(f)}>下载</Button>]}>
             <FilePreviewButton link name={f.fileName} url={`/api/v1/case-seals/${detail.id}/files/${f.id}`}>{f.fileName}</FilePreviewButton>
           </List.Item>}/>
+        <Typography.Title level={5}>合同（盖章版）</Typography.Title>
         {detail.status==='PENDING'?<>
           <Form layout="vertical">
             <Form.Item label="签署合同金额（元）" required>

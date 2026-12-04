@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Badge, Button, Space, Tabs, Tag, message } from 'antd';
-import { Link } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import Table from '@/components/ResizableTable';
 import { notificationApi } from '@/api/organization';
 import { requestErrorMessage } from '@/api/errors';
@@ -8,11 +8,13 @@ import { useAuthStore } from '@/stores/authStore';
 import { notificationTarget } from './notification-target';
 import type { Notification } from '@/types';
 
+const pageSize = 10;
+
 export default function NotificationPage() {
+  const navigate = useNavigate();
   const authorization = useAuthStore((s) => s.authorization),
     userId = useAuthStore((s) => s.userInfo?.id);
   const [page, setPage] = useState(1),
-    [pageSize, setPageSize] = useState(20),
     [tab, setTab] = useState('all');
   const [data, setData] = useState<{
       userId: string | undefined;
@@ -53,7 +55,7 @@ export default function NotificationPage() {
     } finally {
       if (alive.current && sequence.current === seq) setLoading(false);
     }
-  }, [page, pageSize, tab, userId]);
+  }, [page, tab, userId]);
   useEffect(() => {
     alive.current = true;
     const counter = sequence;
@@ -130,11 +132,8 @@ export default function NotificationPage() {
           current: page,
           pageSize,
           total: visible?.total || 0,
-          showSizeChanger: true,
-          onChange: (p, size) => {
-            setPage(p);
-            setPageSize(size);
-          },
+          showSizeChanger: false,
+          onChange: setPage,
         }}
         columns={[
           { title: '通知', dataIndex: 'title', width: 220 },
@@ -158,7 +157,18 @@ export default function NotificationPage() {
               const to = notificationTarget(row, authorization);
               return (
                 <Space wrap>
-                  {to && <Link to={to}>打开关联记录</Link>}
+                  {to && <Link to={to} onClick={async event => {
+                    if (row.isRead) return;
+                    const newTab = event.ctrlKey || event.metaKey || event.shiftKey || event.altKey;
+                    if (!newTab) event.preventDefault();
+                    try {
+                      await notificationApi.read(row.id);
+                      if (alive.current && !newTab) navigate(to);
+                      else if (alive.current) await refresh();
+                    } catch (cause) {
+                      if (alive.current) setError(requestErrorMessage(cause));
+                    }
+                  }}>打开关联记录</Link>}
                   {!row.isRead && (
                     <Button type="link" disabled={mutating} onClick={() => void read(row.id)}>
                       标为已读
