@@ -37,11 +37,11 @@ export async function buildCaseScopeWhere(
   actor: AuthorizationContext,
   permission: PermissionCode,
   reader: Prisma.TransactionClient = db,
-  options: { includeWorksheetLead?: boolean } = {},
+  options: { scopeResource?: 'analytics'; includeWorksheetLead?: boolean } = {},
 ): Promise<Prisma.CaseWhereInput> {
   const authorization = new AuthorizationService(new DataScopeService(db));
   authorization.requireAction(actor, permission);
-  const resolved = await authorization.resolveScopeTargets(actor, 'case', permission);
+  const resolved = await authorization.resolveScopeTargets(actor, options.scopeResource ?? 'case', permission);
   if (resolved.all) return { deletedAt: null };
   const clauses: Prisma.CaseWhereInput[] = [];
   if (options.includeWorksheetLead && ['case.read', 'case.update'].includes(permission) && actor.employeeId && resolved.employeeIds.includes(actor.employeeId)) {

@@ -107,3 +107,10 @@ test('branding changes labels while every original global route remains unchange
   const service=readFileSync(resolve('../server/app/application/collaboration/navigation-menu.ts'),'utf8');
   for(const node of defaults.filter(n=>n.target))expect(service).toContain("'"+node.target+"'");
 });
+
+test('经营概览 requires its own grant for both discovery and direct navigation', () => {
+  const entry = findEntry('/analytics/overview')!;
+  expect(canOpen(entry, { ...summary, permissions: ['payment.read'] })).toBe(false);
+  expect(visibleEntries(summary, 'analytics')).not.toContain(entry);
+  expect(visibleEntries({ ...summary, permissions: ['analytics.overview.read'] }, 'analytics')).toContain(entry);
+});

@@ -6,7 +6,7 @@ import { Prisma, PrismaClient } from '@prisma/client';
 
 import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
 import { buildOrganizationScopeWhere } from '../authorization/resource-scope-resolvers';
-import { PermissionCode } from '../../domain/authorization/authorization-types';
+import { PermissionCode, ResourceCode } from '../../domain/authorization/authorization-types';
 
 /**
  * lead 数据范围（SPEC-009 设计 §1.2：branchId/professionalTeamId 用于数据范围隔离）：
@@ -23,10 +23,11 @@ export async function buildLeadScopeWhere(
   authorization: AuthorizationService,
   context: AuthorizationContext,
   permissionCode: PermissionCode,
+  resource: ResourceCode = 'lead',
 ): Promise<Prisma.LeadWhereInput> {
   const resolution = await authorization.resolveScopeTargets(
     context,
-    'lead',
+    resource,
     permissionCode,
   );
   if (resolution.all) return {};

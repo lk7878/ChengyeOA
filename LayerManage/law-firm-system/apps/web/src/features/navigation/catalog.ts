@@ -399,7 +399,7 @@ export const entries: NavigationEntry[] = [
     group: '绩效分析',
     anyOf: [['payroll.read'], ['performance.read']],
   },
-  { path: '/analytics/overview', title: '经营概览', area: 'analytics', group: '经营分析' },
+  { path: '/analytics/overview', title: '经营概览', area: 'analytics', group: '经营分析', required: ['analytics.overview.read'] },
   {
     path: '/performances',
     title: '绩效管理',

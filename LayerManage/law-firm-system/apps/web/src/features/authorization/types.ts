@@ -146,6 +146,7 @@ export const PERMISSION_CODES = [
   'contract.sign',
   'contract.effect',
   'contract.terminate',
+  'analytics.overview.read',
   'payment.read',
   'payment.create',
   // SPEC-011 Task 2 追加（镜像服务端 authorization-types.ts PERMISSION_CODES 尾段，仅追加不改动既有行；

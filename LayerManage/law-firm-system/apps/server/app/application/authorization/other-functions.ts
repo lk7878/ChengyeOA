@@ -3,6 +3,7 @@ import type { PermissionCode } from '../../domain/authorization/authorization-ty
 
 // No worksheet-backed operations here. Table grants remain resource-local.
 export const otherFunctionGroups = [
+  { id: 'analytics', name: '经营分析', resources: ['analytics'], codes: ['analytics.overview.read'], menus: [] },
   { id: 'case_seal', name: '合同核对与盖章', resources: [], codes: ['case.seal.manage'], menus: [] },
   { id: 'invoice_review', name: '开票指定审核', resources: [], codes: ['invoice.review.assigned', 'invoice.review.materials'], menus: [] },
   { id: 'payroll', name: '工资办理', resources: [], codes: ['payroll.read', 'payroll.create', 'payroll.update'], menus: [] },
