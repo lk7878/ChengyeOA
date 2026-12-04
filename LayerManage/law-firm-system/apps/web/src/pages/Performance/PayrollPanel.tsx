@@ -3,6 +3,7 @@ import { Alert, Button, Form, Input, Space, Spin, Tag, Upload, message } from 'a
 import Modal from '@/components/DraggableModal';
 import { Link } from 'react-router';
 import Table from '@/components/ResizableTable';
+import FilePreviewButton, { filePreviewWidth } from '@/features/files/FilePreviewButton';
 import { showRequestError } from '@/api/errors';
 import { PayrollCorrectionHistory, PayrollCorrectionRequest } from './PayrollCorrection';
 import { integrationApi, type PayrollBatch } from '@/api/business-integration';
@@ -78,7 +79,7 @@ export default function PayrollPanel() {
       message.error('文件下载失败');
     }
   };
-  const preview = async (row: PayrollBatch) => {
+  const openEditor = async (row: PayrollBatch) => {
     setBusy(true);
     try {
       const res = await approvalMaterialsApi.download(row.attachmentId, 'PREVIEW');
@@ -252,9 +253,9 @@ export default function PayrollPanel() {
             width: 350,
             render: (_, r) => (
               <Space wrap>
-                <Button type="link" disabled={busy} onClick={() => void preview(r)}>
-                  {!r.draftEditable || !canUpdate ? '预览' : '预览 / 编辑'}
-                </Button>
+                <FilePreviewButton link payroll disabled={busy} name={r.attachment.fileName}
+                  url={'/api/v1/approval-files/' + encodeURIComponent(r.attachmentId)} />
+                {r.draftEditable && canUpdate && <Button type="link" disabled={busy} onClick={() => void openEditor(r)}>编辑工资表</Button>}
                 <Button type="link" onClick={() => void download(r)}>
                   下载
                 </Button>
@@ -403,7 +404,7 @@ export default function PayrollPanel() {
         open={!!editing}
         onCancel={closeEditor}
         footer={null}
-        width="95vw"
+        width={filePreviewWidth}
         destroyOnHidden
         maskClosable={false}
       >

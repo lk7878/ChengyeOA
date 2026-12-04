@@ -1,0 +1,20 @@
+.oa-file-toolbar { margin-bottom: 10px; }
+.oa-preview-note { color: var(--ant-color-text-secondary, #64748b); font-size: 13px; margin-bottom: 10px; }
+.oa-workbook-scroll { max-height: min(58vh, 38rem); overflow: auto; border: 1px solid var(--ant-color-border, #d9d9d9); border-radius: 6px; margin-bottom: 10px; }
+.oa-workbook table { border-collapse: separate; border-spacing: 0; table-layout: fixed; min-width: 100%; }
+.oa-workbook th, .oa-workbook td { box-sizing: border-box; border-right: 1px solid var(--ant-color-border-secondary, #ddd); border-bottom: 1px solid var(--ant-color-border-secondary, #ddd); padding: 5px 9px; }
+.oa-workbook th { color: var(--ant-color-text, #334155); background: var(--ant-color-fill-secondary, #eef2f6); text-align: center; }
+.oa-workbook thead th { position: sticky; top: 0; z-index: 2; background: var(--ant-color-bg-layout, #eef2f6); }
+.oa-workbook th:first-child { position: sticky; left: 0; background: var(--ant-color-bg-layout, #eef2f6); z-index: 1; }
+.oa-workbook thead th:first-child { z-index: 3; }
+.oa-workbook td > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oa-workbook tbody tr:nth-child(even) td { background: var(--ant-color-fill-quaternary, #f6f8fb); }
+.oa-workbook-number { text-align: right; font-variant-numeric: tabular-nums; }
+.oa-workbook thead:has(.oa-payroll-heading) tr:first-child th { height: 32px; }
+.oa-workbook thead .oa-payroll-heading th { top: 32px; background: #234366; color: #fff; }
+.oa-workbook thead .oa-payroll-heading th:first-child { z-index: 3; }
+.oa-payroll-take-home { font-weight: 700; }
+.oa-workbook-empty { text-align: center; margin: 16px; }
+.oa-file-preview { max-height: 76vh; overflow: auto; }
+.oa-pdf-scroll { overflow: auto; height: min(66vh, 52rem); padding: 8px; box-sizing: border-box; background: var(--ant-color-bg-layout, #e9eef5); border-radius: 6px; }
+.oa-pdf-scroll canvas { display: block; height: auto; margin-inline: auto; background: white; box-shadow: 0 1px 6px #0002; }

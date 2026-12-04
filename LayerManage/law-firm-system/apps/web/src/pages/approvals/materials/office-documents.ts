@@ -1,4 +1,3 @@
-import type { Workbook, CellValue, Worksheet } from 'exceljs';
 export interface TextBlock { kind: 'paragraph'; text: string }
 export interface TableBlock { kind: 'table'; rows: string[][] }
 export type WordBlock = TextBlock | TableBlock;
@@ -29,33 +28,4 @@ export async function writeWord(blocks: WordBlock[]): Promise<Blob> {
     if (!rows.length) return [];
     return [new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, rows: rows.map(row => new TableRow({ children: row.map(cell => new TableCell({ children: paragraphs(cell) })) })) })] as Array<InstanceType<typeof Paragraph> | InstanceType<typeof Table>>;
   }) }] }));
-}
-
-export async function readWorkbook(buffer: ArrayBuffer): Promise<Workbook> {
-  const { default: ExcelJS } = await import('exceljs');
-  const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.load(buffer);
-  if (!workbook.worksheets.length || workbook.worksheets.length > 30 || workbook.worksheets.some(sheet => sheet.rowCount > 5000 || sheet.columnCount > 100 || sheet.rowCount * sheet.columnCount > 100000)) throw new Error('表格超出在线编辑范围，请下载原件使用 Excel/WPS 编辑');
-  return workbook;
-}
-export function cellText(value: CellValue, modified = false): string {
-  if (value === null || value === undefined) return '';
-  if (value instanceof Date) return value.toISOString().slice(0, 10);
-  if (typeof value !== 'object') return String(value);
-  if ('formula' in value || 'sharedFormula' in value) return '=' + ('formula' in value ? value.formula : value.sharedFormula) + (modified ? '（待重算）' : value.result !== undefined ? `（${String(value.result)}）` : '');
-  if ('richText' in value) return value.richText.map(run => run.text).join('');
-  if ('text' in value) return value.text;
-  if ('error' in value) return value.error;
-  return '';
-}
-export function setCellText(sheet: Worksheet, row: number, column: number, text: string): void {
-  const cell = sheet.getCell(row, column);
-  if (cell.formula || cell.isMerged) throw new Error('公式或合并单元格请在 Excel/WPS 中修改');
-  // Deliberately treat =/+/@ input as text; users cannot inject formulas through a text cell.
-  cell.value = text === '' ? null : /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(text) && Number.isFinite(Number(text)) ? Number(text) : text;
-}
-export async function writeWorkbook(workbook: Workbook): Promise<Blob> {
-  workbook.calcProperties.fullCalcOnLoad = true;
-  const buffer = await workbook.xlsx.writeBuffer();
-  return new Blob([new Uint8Array(buffer)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
 }

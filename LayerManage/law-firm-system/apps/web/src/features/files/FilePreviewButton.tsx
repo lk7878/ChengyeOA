@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Alert, Button, Spin } from 'antd';
+import { Alert, Button, Segmented, Spin } from 'antd';
 import Modal from '@/components/DraggableModal';
 import { inPreviewFrame } from '@/features/authorization/preview-frame';
 import { authenticatedFetch } from '../workspaces/api';
+import './file-preview.css';
 
 function decodeText(buffer: ArrayBuffer) {
   const bytes = new Uint8Array(buffer);
@@ -37,19 +38,23 @@ const errors: Record<string, string> = {
   FILE_PREVIEW_CONVERSION_FAILED: '无法生成预览，请检查文件是否加密、损坏或过于复杂。',
 };
 
-function Preview({ url, name }: { url: string; name: string }) {
+function Preview({ url, name, presentation, onWorkbook, payroll }: {
+  url: string; name: string; presentation: 'sheet' | 'print'; onWorkbook: (found: boolean) => void; payroll: boolean;
+}) {
   const [content, setContent] = useState<ReactNode>(null);
   const [error, setError] = useState('');
   useEffect(() => {
     const controller = new AbortController();
     let objectUrl: string | undefined;
     async function load() {
-      const response = await authenticatedFetch(url + (url.includes('?') ? '&' : '?') + 'preview=1', controller.signal);
+      const response = await authenticatedFetch(url + (url.includes('?') ? '&' : '?') +
+        'preview=1' + (presentation === 'sheet' ? '&presentation=sheet' : ''), controller.signal);
       if (!response.ok) {
         const body = await response.json().catch(() => ({}));
         throw new Error(errors[body.message] || ([401, 403, 404].includes(response.status) ? '文件不存在或当前账号没有阅读权限。' : '预览加载失败，请重新打开。'));
       }
       const format = response.headers.get('X-OA-Preview') || '';
+      if (payroll && format !== 'spreadsheet') throw new Error('此工资表无法读取原件保存的结果，请下载原件查看。');
       const style = { width: '100%', height: '68vh', border: 0, background: '#fff' };
       let view: ReactNode;
       if (['text', 'markdown', 'html'].includes(format)) {
@@ -58,13 +63,21 @@ function Preview({ url, name }: { url: string; name: string }) {
           ? <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: 0 }}>{text || '空文件'}</pre>
           : <iframe sandbox="" referrerPolicy="no-referrer" title={name} srcDoc={await readingPage(text, format === 'markdown')} style={style} />;
       } else {
-        if (!['pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif'].includes(format)) throw new Error('服务未返回可用的文件预览。');
+        if (!['spreadsheet', 'pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif'].includes(format)) throw new Error('服务未返回可用的文件预览。');
         const blob = await response.blob();
         if (format === 'pdf' && !(await blob.slice(0, 1024).text()).includes('%PDF-')) throw new Error('PDF 文件内容无效。');
         if (controller.signal.aborted) return;
-        if (format === 'pdf') {
+        if (format === 'spreadsheet') {
+          const { default: SpreadsheetPreview } = await import('./SpreadsheetPreview');
+          if (controller.signal.aborted) return;
+          onWorkbook(true);
+          view = <SpreadsheetPreview bytes={blob} payroll={payroll} />;
+        } else if (format === 'pdf') {
           const { default: PdfPages } = await import('./PdfPages');
-          view = <PdfPages bytes={blob} name={name} />;
+          view = <>
+            {response.headers.get('X-OA-Preview-Fallback') === 'print' && <div className="oa-preview-note">此工作簿使用打印版式预览。</div>}
+            <PdfPages bytes={blob} name={name} />
+          </>;
         } else {
           objectUrl = URL.createObjectURL(blob.slice(0, blob.size, format));
           view = <img alt={name} src={objectUrl} style={{ display: 'block', maxWidth: '100%', maxHeight: '68vh', margin: 'auto' }} onError={() => setError('无法显示此图片，请下载原件查看。')} />;
@@ -74,16 +87,30 @@ function Preview({ url, name }: { url: string; name: string }) {
     }
     void load().catch(reason => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : '文件预览失败。'); });
     return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [url, name]);
-  return <div style={{ maxHeight: '72vh', overflow: 'auto' }}>{error ? <Alert type="warning" showIcon title={error} /> : content || <Spin aria-label="正在加载文件预览" />}</div>;
+  }, [url, name, presentation, onWorkbook, payroll]);
+  return <div className="oa-file-preview">{error ? <Alert type="warning" showIcon title={error} /> : content || <Spin aria-label="正在加载文件预览" />}</div>;
 }
 
-export default function FilePreviewButton({ url, name, children = '预览', link = false }: { url: string; name: string; children?: ReactNode; link?: boolean }) {
+export const filePreviewWidth = 'min(96vw, 1360px)';
+
+export function FilePreviewContent({ url, name, payroll = false }: { url: string; name: string; payroll?: boolean }) {
+  const [workbook, setWorkbook] = useState(/\.xlsx$/i.test(name));
+  const [presentation, setPresentation] = useState<'sheet' | 'print'>('sheet');
+  return <>
+    {workbook && !payroll && <Segmented className="oa-file-toolbar" aria-label="Excel 预览方式" value={presentation}
+      options={[{ label: '工作表', value: 'sheet' }, { label: '打印版式', value: 'print' }]} onChange={setPresentation} />}
+    <Preview key={presentation} url={url} name={name} presentation={presentation} onWorkbook={setWorkbook} payroll={payroll} />
+  </>;
+}
+
+export default function FilePreviewButton({ url, name, children = '预览', link = false, disabled = false, size, payroll }: {
+  url: string; name: string; children?: ReactNode; link?: boolean; disabled?: boolean; size?: 'small' | 'middle' | 'large'; payroll?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   return <>
-    <Button type={link ? 'link' : 'default'} disabled={inPreviewFrame} title={inPreviewFrame ? '权限模拟中无法读取文件内容' : '在线预览'} onClick={() => setOpen(true)} style={link ? { maxWidth: '100%', whiteSpace: 'normal', height: 'auto', overflowWrap: 'anywhere' } : undefined}>{children}</Button>
-    {open && <Modal open title={'预览 · ' + name} footer={null} width={1000} onCancel={() => setOpen(false)}>
-      <Preview key={url + name} url={url} name={name} />
+    <Button type={link ? 'link' : 'default'} size={size} disabled={disabled || inPreviewFrame} title={inPreviewFrame ? '权限模拟中无法读取文件内容' : '在线预览'} onClick={() => setOpen(true)} style={link ? { maxWidth: '100%', whiteSpace: 'normal', height: 'auto', overflowWrap: 'anywhere' } : undefined}>{children}</Button>
+    {open && <Modal open title={'预览 · ' + name} footer={null} width={filePreviewWidth} onCancel={() => setOpen(false)}>
+      <FilePreviewContent key={url + name} url={url} name={name} payroll={payroll} />
     </Modal>}
   </>;
 }

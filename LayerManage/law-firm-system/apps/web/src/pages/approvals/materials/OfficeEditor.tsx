@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Alert, Button, Input, InputNumber, Pagination, Select, Space, Spin, message } from 'antd';
+import { Alert, Button, Input, Space, Spin, message } from 'antd';
 import type { Workbook } from 'exceljs';
-import { cellText, readWord, readWorkbook, setCellText, writeWord, writeWorkbook, type WordBlock } from './office-documents';
-
+import { WorkbookGrid } from '@/features/files/SpreadsheetPreview';
+import { readWorkbook, writeWorkbook } from '@/features/files/workbook';
+import { readWord, writeWord, type WordBlock } from './office-documents';
+import './materials.css';
 
 export default function OfficeEditor({ bytes, fileName, readOnly, onSave, onDirty }: {
   bytes: ArrayBuffer; fileName: string; readOnly: boolean; onSave: (file: File, exportCopy?: boolean) => Promise<void>; onDirty: (dirty: boolean) => void;
@@ -11,10 +13,6 @@ export default function OfficeEditor({ bytes, fileName, readOnly, onSave, onDirt
   const [blocks, setBlocks] = useState<WordBlock[]>();
   const [html, setHtml] = useState('');
   const [editing, setEditing] = useState(false);
-  const [sheetIndex, setSheetIndex] = useState(0);
-  const [page, setPage] = useState(1);
-  const [rowNumber, setRowNumber] = useState(1);
-  const [colNumber, setColNumber] = useState(1);
   const [query, setQuery] = useState('');
   const [modified, setModified] = useState(false);
   const [, rerender] = useState(0);
@@ -43,47 +41,16 @@ export default function OfficeEditor({ bytes, fileName, readOnly, onSave, onDirt
   };
   if (error) return <Alert type="error" title={error} description="原始文件仍可通过附件列表下载。" />;
   if (!workbook && !blocks) return <Spin description="正在解析文档" />;
-  const sheet = workbook?.worksheets[sheetIndex];
   const changeBlock = (index: number, value: WordBlock) => { setBlocks(current => current?.map((block, i) => i === index ? value : block)); changed(); };
-  const changeStructure = (type: 'row' | 'column', remove: boolean) => {
-    if (!sheet) return;
-    let hasFormula = false; sheet.eachRow(row => row.eachCell(cell => { if (cell.formula) hasFormula = true; }));
-    if (hasFormula || sheet.model.merges?.length || sheet.rowCount * sheet.columnCount > 100000) { message.warning('含公式、合并单元格或大型表格，请使用 Excel/WPS 调整行列结构以保留引用关系'); return; }
-    if (type === 'row') {
-      if (!remove && sheet.rowCount >= 5000) return message.warning('在线编辑最多 5000 行');
-      sheet.spliceRows(Math.min(rowNumber, sheet.rowCount + 1), remove ? 1 : 0, ...(!remove ? [[]] : []));
-    } else {
-      if (!remove && sheet.columnCount >= 100) return message.warning('在线编辑最多 100 列');
-      sheet.spliceColumns(Math.min(colNumber, sheet.columnCount + 1), remove ? 1 : 0, ...(!remove ? [[]] : []));
-    }
-    setPage(1); changed();
-  };
-  const rowIds = sheet ? Array.from({ length: Math.max(sheet.rowCount, 1) }, (_, i) => i + 1).filter(row => !query || Array.from({ length: Math.max(sheet.columnCount, 1) }, (_, col) => cellText(sheet.getCell(row, col + 1).value, modified)).some(text => text.toLowerCase().includes(query.toLowerCase()))) : [];
   return <div className="approval-office">
-    <Alert type="info" showIcon title={isExcel ? '支持单元格及行列的基本编辑。公式只读，修改数据后请在 Excel/WPS 中重算。原件保留。' : '预览正文与表格；基本编辑导出不保留复杂排版、图片及页眉页脚。原件保留，可随时下载。'} />
-    <Space wrap style={{ margin: '12px 0' }}>
-      <Input aria-label="搜索文档内容" placeholder="搜索内容" value={query} onChange={event => { setQuery(event.target.value); setPage(1); }} allowClear style={{ width: 220 }} />
+    {!readOnly && <Alert type="info" showIcon title={isExcel ? '可编辑单元格及行列，公式为只读。修改版与原件分别保存。' : '正文编辑可导出副本。复杂排版、图片和页眉页脚请通过原件预览核对。'} />}
+    {(!readOnly || !isExcel) && <Space wrap style={{ margin: '12px 0' }}>
+      {!isExcel && <Input aria-label="搜索文档内容" placeholder="搜索内容" value={query} onChange={event => setQuery(event.target.value)} allowClear style={{ width: 220 }} />}
       {!readOnly && !isExcel && <Button onClick={() => setEditing(value => !value)}>{editing ? '查看编辑结果' : '编辑正文与表格'}</Button>}
       {!readOnly && <Button onClick={() => void exportFile(false)} loading={saving}>保存并导出修改版</Button>}
       {!readOnly && <Button type="primary" disabled={!modified} onClick={() => void exportFile(true)} loading={saving}>保存修改版为附件</Button>}
-    </Space>
-    {sheet && <>
-      <Space wrap style={{ marginBottom: 12 }}>
-        <Select aria-label="工作表" value={sheetIndex} onChange={value => { setSheetIndex(value); setPage(1); }} options={workbook!.worksheets.map((item, i) => ({ value: i, label: item.name }))} style={{ minWidth: 150 }} />
-        {!readOnly && <>
-          <span>行号</span><InputNumber aria-label="操作行号" min={1} max={sheet.rowCount + 1} value={rowNumber} onChange={value => setRowNumber(value || 1)} />
-          <Button onClick={() => changeStructure('row', false)}>插入行</Button><Button danger onClick={() => changeStructure('row', true)}>删除行</Button>
-          <span>列号</span><InputNumber aria-label="操作列号" min={1} max={sheet.columnCount + 1} value={colNumber} onChange={value => setColNumber(value || 1)} />
-          <Button onClick={() => changeStructure('column', false)}>插入列</Button><Button danger onClick={() => changeStructure('column', true)}>删除列</Button>
-        </>}
-      </Space>
-      <div className="approval-sheet-scroll"><table><thead><tr><th>行号</th>{Array.from({ length: Math.max(sheet.columnCount, 1) }, (_, col) => <th key={col}>{sheet.getColumn(col + 1).letter}</th>)}</tr></thead>
-        <tbody>{rowIds.slice((page - 1) * 25, page * 25).map(row => <tr key={row}><th>{row}</th>{Array.from({ length: Math.max(sheet.columnCount, 1) }, (_, col) => {
-          const cell = sheet.getCell(row, col + 1);
-          return <td key={col}>{readOnly || cell.formula || cell.isMerged ? <span>{cellText(cell.value, modified)}</span> : <Input aria-label={`${sheet.name} ${cell.address}`} value={cellText(cell.value)} onChange={event => { setCellText(sheet, row, col + 1, event.target.value); changed(); }} />}</td>;
-        })}</tr>)}</tbody></table></div>
-      <Pagination current={page} pageSize={25} total={rowIds.length} onChange={setPage} showSizeChanger={false} />
-    </>}
+    </Space>}
+    {workbook && <WorkbookGrid workbook={workbook} modified={modified} onChange={readOnly ? undefined : changed} />}
     {blocks && !editing && !modified && !query && <div className="approval-word-preview" dangerouslySetInnerHTML={{ __html: html }} />}
     {blocks && (editing || modified || !!query) && <div className="approval-word-preview">{blocks.map((block, index) => {
       const text = block.kind === 'paragraph' ? block.text : block.rows.flat().join(' ');

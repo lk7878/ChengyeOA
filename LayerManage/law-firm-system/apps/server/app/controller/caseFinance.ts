@@ -1,4 +1,5 @@
 import { financeCaseChoices } from '../application/finance/finance-case-choices';
+import { servePreview } from '../application/files/preview';
 import { Controller } from 'egg';
 import { financeContractChoices, FinanceContractPermission } from '../application/contract/payment-contract-choices';
 import { check } from '../domain/workflow/schema';
@@ -47,6 +48,7 @@ export default class CaseFinanceController extends Controller {
   async invoice() { this.respond(await this.finance().invoice(this.ctx.params.id, this.ctx.request.body)); }
   async file() {
     const file = await this.finance().file(this.ctx.params.id, this.ctx.params.fileId);
+    if (this.ctx.query?.preview === '1') return servePreview(this.ctx, file.name, file.buffer);
     this.ctx.set('Content-Type', 'application/octet-stream');
     this.ctx.set('X-Content-Type-Options', 'nosniff');
     this.ctx.set('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`);

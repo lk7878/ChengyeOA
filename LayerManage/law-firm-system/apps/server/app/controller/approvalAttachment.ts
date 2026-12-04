@@ -3,6 +3,7 @@ import { ApprovalAttachmentService } from '../application/approval/approval-atta
 import { auditActor } from '../application/master-data/master-data-factory';
 import { AuthorizationContext } from '../application/authorization/authorization-service';
 import { APPROVAL_FILE_LIMIT, fileError } from '../domain/approval/approval-file-validation';
+import { servePreview } from '../application/files/preview';
 
 export default class ApprovalAttachmentController extends Controller {
   private attachmentService() { return new ApprovalAttachmentService(this.ctx.prisma, auditActor(this.ctx), this.ctx.state.authorization as AuthorizationContext); }
@@ -23,6 +24,10 @@ export default class ApprovalAttachmentController extends Controller {
   async download() {
     const purpose = this.ctx.query.purpose;
     if (purpose && !['PREVIEW', 'DOWNLOAD'].includes(purpose)) fileError();
+    if (this.ctx.query.preview === '1') {
+      const file = await this.attachmentService().download(this.ctx.params.id, 'PREVIEW');
+      return servePreview(this.ctx, file.fileName, Buffer.from(file.base64, 'base64'));
+    }
     this.respond(await this.attachmentService().download(this.ctx.params.id, purpose === 'PREVIEW' ? 'PREVIEW' : 'DOWNLOAD'));
   }
   async list() { this.respond(await this.attachmentService().list(this.ctx.params.id)); }
