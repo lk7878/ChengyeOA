@@ -5,8 +5,9 @@ import { buildEmployeeScopeWhere } from '../authorization/resource-scope-resolve
 import { buildLeadScopeWhere } from '../crm/lead-scope';
 import { buildContractScopeWhere, buildCustomerVisibilityWhere } from '../contract/contract-scope';
 import { buildCaseScopeWhere } from '../case/case-scope';
-import { buildFinancialRecordScopeWhere } from '../finance/financial-record-scope';
 import { PermissionCode } from '../../domain/authorization/authorization-types';
+
+const overview = 'analytics.overview.read';
 
 // Calendar boundaries are explicit China business time; database timestamps remain UTC.
 function calendar(now: Date) {
@@ -27,72 +28,32 @@ export class DashboardService {
     private readonly ctx: AuthorizationContext,
   ) {
     this.auth = new AuthorizationService(new DataScopeService(db));
+    this.auth.requireAction(ctx, overview);
   }
   private has(code: PermissionCode) {
     return this.ctx.permissionCodes.includes(code);
   }
-  private async lead(): Promise<Prisma.LeadWhereInput | null> {
-    return this.has('lead.read')
-      ? { AND: [{ deletedAt: null }, await buildLeadScopeWhere(this.db, this.auth, this.ctx, 'lead.read')] }
-      : null;
+  private async lead(): Promise<Prisma.LeadWhereInput> {
+    return { deletedAt: null, AND: [await buildLeadScopeWhere(this.db, this.auth, this.ctx, overview, 'analytics')] };
   }
-  private async customer(): Promise<Prisma.CustomerWhereInput | null> {
-    return this.has('customer.read')
-      ? {
-          AND: [
-            { deletedAt: null },
-            await buildCustomerVisibilityWhere(this.db, this.auth, this.ctx, 'customer.read'),
-          ],
-        }
-      : null;
+  private async customer(): Promise<Prisma.CustomerWhereInput> {
+    return { deletedAt: null, AND: [await buildCustomerVisibilityWhere(this.db, this.auth, this.ctx, overview, 'analytics')] };
   }
-  private async contract(): Promise<Prisma.ContractWhereInput | null> {
-    return this.has('contract.read')
-      ? {
-          AND: [
-            { deletedAt: null },
-            await buildContractScopeWhere(this.db, this.auth, this.ctx, 'contract.read'),
-          ],
-        }
-      : null;
+  private async contract(): Promise<Prisma.ContractWhereInput> {
+    return { deletedAt: null, AND: [await buildContractScopeWhere(this.db, this.auth, this.ctx, overview, 'analytics')] };
   }
-  private async payment(): Promise<Prisma.PaymentWhereInput | null> {
-    return this.has('payment.read')
-      ? {
-          AND: [
-            { deletedAt: null, contract: { deletedAt: null } },
-            await buildFinancialRecordScopeWhere(this.db, this.auth, this.ctx, 'payment.read', 'payment'),
-          ],
-        }
-      : null;
+  private async payment(): Promise<Prisma.PaymentWhereInput> {
+    const [contract, cases] = await Promise.all([this.contract(), this.cases()]);
+    return { deletedAt: null, OR: [{ contract }, { contractId: null, financeTask: { case: cases } }] };
   }
-  private async cases(): Promise<Prisma.CaseWhereInput | null> {
-    return this.has('case.read') ? buildCaseScopeWhere(this.db, this.ctx, 'case.read') : null;
+  private cases() {
+    return buildCaseScopeWhere(this.db, this.ctx, overview, this.db, { scopeResource: 'analytics' });
   }
-  private async employees(): Promise<Prisma.EmployeeWhereInput | null> {
-    return this.has('employee.read')
-      ? {
-          AND: [
-            { deletedAt: null },
-            buildEmployeeScopeWhere(
-              await this.auth.resolveScopeTargets(this.ctx, 'employee', 'employee.read'),
-            ),
-          ],
-        }
-      : null;
+  private async employees(): Promise<Prisma.EmployeeWhereInput> {
+    return { deletedAt: null, AND: [buildEmployeeScopeWhere(await this.auth.resolveScopeTargets(this.ctx, 'analytics', overview))] };
   }
-  private async plans(): Promise<Prisma.PaymentPlanWhereInput | null> {
-    const contract = await this.contract();
-    if (!contract || !this.has('payment.read')) return null;
-    // Plans are anchored to contracts; payment-record creator scope must not be applied to plan IDs.
-    return {
-      contract: {
-        AND: [
-          contract,
-          await buildContractScopeWhere(this.db, this.auth, this.ctx, 'payment.read', 'payment'),
-        ],
-      },
-    };
+  private async plans(): Promise<Prisma.PaymentPlanWhereInput> {
+    return { contract: await this.contract() };
   }
   private async paymentAmount(where: Prisma.PaymentWhereInput | null, time?: { gte: Date; lt?: Date }) {
     if (!where) return null;
@@ -150,7 +111,8 @@ export class DashboardService {
     return { leads, customers, contracts };
   }
   async teamMetrics() {
-    const employees = await this.employees();
+    const employees = this.has('employee.read') ? { AND: [await this.employees(), buildEmployeeScopeWhere(
+      await this.auth.resolveScopeTargets(this.ctx, 'employee', 'employee.read'))] } : null;
     if (!employees) return null;
     const people = await this.db.employee.findMany({
       where: {
@@ -257,10 +219,10 @@ export class DashboardService {
             where: { sopInstanceId: null, case: { AND: [cases!, tasks] }, status: { not: 'COMPLETED' }, dueDate: { lt: now } },
           })
         : null,
-      plans
+      this.has('contract.read') && this.has('payment.read')
         ? this.db.paymentPlan.findMany({
             where: {
-              AND: [plans, { status: { in: ['PENDING', 'PARTIAL', 'OVERDUE'] }, dueDate: { lt: now } }],
+              AND: [plans, { contract: { AND: [await buildContractScopeWhere(this.db, this.auth, this.ctx, 'contract.read'), await buildContractScopeWhere(this.db, this.auth, this.ctx, 'payment.read', 'payment')] } }, { status: { in: ['PENDING', 'PARTIAL', 'OVERDUE'] }, dueDate: { lt: now } }],
             },
             select: {
               id: true,
@@ -280,9 +242,9 @@ export class DashboardService {
             where: { AND: [leads, { assignedTo: null, status: { notIn: ['CONVERTED', 'LOST'] } }] },
           })
         : null,
-      cases
+      this.has('case.read')
         ? this.db.case.findMany({
-            where: { AND: [cases, { priority: 'URGENT', status: { notIn: ['CLOSED', 'ARCHIVED'] } }] },
+            where: { AND: [cases, await buildCaseScopeWhere(this.db, this.ctx, 'case.read'), { priority: 'URGENT', status: { notIn: ['CLOSED', 'ARCHIVED'] } }] },
             select: { id: true, caseNo: true, title: true, status: true, priority: true },
             orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
             take: 10,

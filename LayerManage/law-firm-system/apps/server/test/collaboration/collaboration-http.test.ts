@@ -3752,13 +3752,8 @@ test(
       await staff.getByRole('dialog').waitFor({ state: 'hidden' });
       assert.equal((await db.channel.findUniqueOrThrow({ where: { id: channel.id } })).version, 3);
       await staff.goto(address + 'analytics/overview');
-      await staff.getByRole('heading', { name: '经营概览', exact: true }).waitFor();
-      await staff.getByText('不可用', { exact: true }).first().waitFor();
-      const metrics = (await api('get', '/dashboard/metrics', editorToken).expect(200)).body.data;
-      assert.equal(metrics.overview.leadCount, null);
-      assert.equal(metrics.overview.customerCount, null);
-      assert.equal(metrics.overview.totalRevenue, null);
-      assert.equal(metrics.overview.employeeCount, 3);
+      await staff.getByText('无权访问此页面', { exact: true }).waitFor();
+      await api('get', '/dashboard/metrics', editorToken).expect(403);
       for (const width of [1440, 1024, 390]) {
         await staff.setViewportSize({ width, height: 1000 });
         await staff.screenshot({

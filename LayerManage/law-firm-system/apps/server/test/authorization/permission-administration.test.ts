@@ -109,3 +109,17 @@ test('Smart SSO may reach the narrow reviewer provisioning route but not general
  await assert.rejects(()=>ensureKnowledgeReviewers(db,{...actor,isSystemSuperAdmin:false},[userId]),hasCode('COLLAB_FORBIDDEN'));
  ctx.path='/api/v1/users';await assert.rejects(()=>authMiddleware()(ctx,async()=>{}),hasCode('TOKEN_INVALID'));
 });
+
+test('经营概览 can be granted with a dedicated scope and revoked independently', async () => {
+  const role = await service.create({ name: '经营汇总测试', basicOffice: false });
+  const scope = await db.dataScope.create({ data: { name: '经营范围', scopeType: 'SELF' } });
+  const configured = await service.saveOtherFunctions(role.id, {
+    version: role.version, groupId: 'analytics', permissionCodes: ['analytics.overview.read'], scopeIds: [scope.id],
+  });
+  assert.deepEqual(configured.permissionCodes, ['analytics.overview.read']);
+  assert.ok(configured.dataScopeBindings.some(s => s.resource === 'analytics' && s.dataScopeId === scope.id));
+  const revoked = await service.saveOtherFunctions(role.id, {
+    version: configured.version, groupId: 'analytics', permissionCodes: [], scopeIds: [],
+  });
+  assert.deepEqual(revoked.permissionCodes, []);
+});

@@ -27,6 +27,7 @@ import { writeAuthorizationAudit } from './authorization-audit';
 
 const RESERVED_ROLE_CODES = new Set(['SYSTEM_SUPER_ADMIN', 'SYSTEM_ADMIN']);
 const TEAM_RESOURCES = new Set<ResourceCode>([
+  'analytics',
   'employee', 'professional_team', 'professional_team_member', 'user',
 ]);
 

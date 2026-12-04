@@ -55,6 +55,7 @@ export const RESOURCE_CODES = [
   'case',
   // SPEC-037 追加（绩效域资源）。
   'performance',
+  'analytics',
   'payroll',
 ] as const;
 
@@ -228,6 +229,7 @@ export const PERMISSION_CODES = [
   'contract.sign',
   'contract.effect',
   'contract.terminate',
+  'analytics.overview.read',
   'payment.read',
   'payment.create',
 

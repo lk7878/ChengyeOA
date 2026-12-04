@@ -29,6 +29,7 @@ const context = (userId: string, employeeId: string): AuthorizationContext => {
     'channel.create',
     'channel.update',
     'channel.delete',
+    'analytics.overview.read',
     'lead.read',
     'lead.create',
     'customer.read',
@@ -252,14 +253,14 @@ test('CHANNELS use original IDs, precise values and the workspace creator restri
 test('dashboard returns unavailable per missing domain instead of whole-database counts', async () => {
   await business(owner.actor.userId);
   const ctx = { ...staff.actor, permissionCodes: [], grants: [] };
-  const dashboard = new DashboardService(db, ctx);
-  const metrics = await dashboard.metrics();
-  assert.ok(Object.values(metrics.overview).every((v) => v === null));
-  assert.ok(Object.values(await dashboard.funnel()).every((v) => v === null));
-  assert.equal(await dashboard.teamMetrics(), null);
-  assert.ok(Object.values(await dashboard.financeMetrics()).every((v) => v === null));
-  assert.ok(Object.values(await dashboard.caseMetrics()).every((v) => v === null));
-  assert.ok(Object.values(await dashboard.alerts()).every((v) => v === null));
+  assert.throws(() => new DashboardService(db, ctx), rejects('SPECIAL_PERMISSION_REQUIRED'));
+  await business(staff.actor.userId);
+  const only = scoped(selfId);
+  only.permissionCodes = ['analytics.overview.read'];
+  only.grants = only.grants.filter(g => g.permissionCode === 'analytics.overview.read');
+  const dashboard = new DashboardService(db, only);
+  assert.equal((await dashboard.metrics()).overview.contractCount, 1);
+  assert.equal((await dashboard.alerts()).overduePayments, null);
 });
 test('dashboard SELF totals and plan alerts respect creator scopes and preserve money', async () => {
   const own = await business(staff.actor.userId),

@@ -356,6 +356,7 @@ export const PERMISSION_CATALOG = Object.freeze([
   permission('contract.sign', '签署合同', 'ACTION', 'contract', 'sign', 'MEDIUM'),
   permission('contract.effect', '合同生效', 'ACTION', 'contract', 'effect', 'HIGH'),
   permission('contract.terminate', '终止合同', 'ACTION', 'contract', 'terminate', 'HIGH'),
+  permission('analytics.overview.read', '查看经营概览', 'SPECIAL', 'analytics', 'read', 'HIGH'),
   permission('payment.read', '查看收款', 'ACTION', 'payment', 'read', 'LOW'),
   permission('payment.create', '创建收款', 'ACTION', 'payment', 'create', 'MEDIUM'),
 
