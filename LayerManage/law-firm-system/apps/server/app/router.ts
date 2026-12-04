@@ -525,6 +525,7 @@ export default (app: Application) => {
   router.post('/api/v1/tables/:tableId/records/:recordId/case-registration/delete-draft', requirePermission('case.update'), controller.collaboration.deleteOwnCaseDraft);
   router.get('/api/v1/case-sources', controller.case.sources);
   router.post('/api/v1/case-sources', controller.case.saveSource);
+  router.patch('/api/v1/case-sources/policy', controller.case.saveSourcePolicy);
   router.post('/api/v1/cases/intake-customers/search', requirePermission('case.create'), controller.case.searchIntakeCustomers);
   router.post('/api/v1/cases/intake-customers', requirePermission('case.create'), controller.case.createIntakeCustomer);
   router.post('/api/v1/cases/conflict-screen', controller.case.screenConflict);
@@ -631,6 +632,7 @@ export default (app: Application) => {
   router.post('/api/v1/payroll-batches', requireAnyPermission(payrollPermissions.create), controller.businessIntegration.payrollSave);
   router.put('/api/v1/payroll-batches/:id', requireAnyPermission(payrollPermissions.update), controller.businessIntegration.payrollSave);
   router.patch('/api/v1/payroll-batches/:id/period', requireAnyPermission(payrollPermissions.update), controller.businessIntegration.payrollChangePeriod);
+  router.post('/api/v1/payroll-batches/:id/disbursement', requireAnyPermission(payrollPermissions.update), controller.businessIntegration.payrollRegisterDisbursement);
   router.delete('/api/v1/payroll-batches/:id', requireAnyPermission(payrollPermissions.update), controller.businessIntegration.payrollDelete);
   router.post('/api/v1/payroll-batches/:id/void-requests', requireAnyPermission(payrollPermissions.update), controller.businessIntegration.payrollVoidSubmit);
   router.get('/api/v1/payroll-void-requests', requirePermission('approval.process'), controller.businessIntegration.payrollVoidAssigned);

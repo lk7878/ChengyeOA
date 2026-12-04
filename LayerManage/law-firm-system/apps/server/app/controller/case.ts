@@ -35,6 +35,7 @@ export default class CaseController extends Controller {
   async saveNumbering() { this.respond(await new CaseNumberingService(this.ctx.prisma, this.ctx.state.authorization).save(this.ctx.request.body as never)); }
   async sources() { this.respond(await new CaseSourceService(this.ctx.prisma, this.ctx.state.authorization).list()); }
   async saveSource() { this.respond(await new CaseSourceService(this.ctx.prisma, this.ctx.state.authorization).save(this.ctx.request.body as never)); }
+  async saveSourcePolicy() { this.respond(await new CaseSourceService(this.ctx.prisma, this.ctx.state.authorization).savePolicy(this.ctx.request.body as never)); }
   /** GET /api/v1/cases（case.read）：案件列表（过滤 + 分页）。 */
   async searchIntakeCustomers() {
     this.respond(await new CaseIntakeCustomerService(this.ctx.prisma, auditActor(this.ctx), this.ctx.state.authorization).search(this.ctx.request.body as never));

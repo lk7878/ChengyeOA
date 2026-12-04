@@ -13,6 +13,7 @@ import { lockPayrollBatch, payrollVoidBlocksPayment } from './payroll-batch-lock
 
 const correctionBatchInclude = {
   attachment: true,
+  disbursement: { select: { batchId: true } },
   workflow: { select: { id: true, status: true, applicantId: true } },
   instance: { select: { id: true, status: true, applicantId: true } },
   caseSettlements: {
@@ -34,7 +35,7 @@ async function lockBatchSettlements(tx: Prisma.TransactionClient, batch: Correct
 function verifyApprovalAndPaymentState(batch: CorrectionBatch) {
   const approval = batch.workflow ?? batch.instance;
   check(approval?.status === 'APPROVED' && approval.applicantId === batch.ownerUserId, '仅可作废本人已审批的工资批次', 409);
-  check(batch.caseSettlements.every(row => row.status === 'IN_PAYROLL') &&
+  check(!batch.disbursement && batch.caseSettlements.every(row => row.status === 'IN_PAYROLL') &&
     batch.casePayAdjustments.every(row => row.status === 'IN_PAYROLL'),
   '该批次已有发放登记或入薪记录状态已变化', 409);
   const includedAdjustments = new Set(batch.casePayAdjustments.map(row => row.id));

@@ -1,3 +1,4 @@
+import { leaveDateFields, leaveDateRange } from '../../domain/workflow/leave-dates';
 import { caseRefundField, lockCaseRefundRecord } from './case-refund-review';
 import { caseRefundMissingFields, caseRefundRequiredFields } from '../../domain/workflow/case-refund-fields';
 import { registrationRecallInfo } from '../case/registration-recall';
@@ -787,6 +788,12 @@ export class WorkflowService {
       const f = s.fields.find((f) => f.key === key);
       check(f && !computed(f) && fieldMode(n, key, roles) === 'EDIT', '包含只读、隐藏或未知字段', 403);
       next[key] = value;
+    }
+    const leave = leaveDateFields(s.fields);
+    if (leave && (n.type === 'START' || [leave.start, leave.end, leave.days].some(key => Object.hasOwn(patch, key)))) {
+      const range = leaveDateRange(leave, next);
+      check(!range.error, range.error ?? '');
+      next[leave.days] = range.days;
     }
     for (const key of Object.keys(patch))
       check(

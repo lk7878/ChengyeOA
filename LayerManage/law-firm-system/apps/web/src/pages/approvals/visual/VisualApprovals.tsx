@@ -15,6 +15,8 @@ import {
   fieldMode,
   recipientRules,
   matches,
+  leaveDateFields,
+  leaveDateRange,
   starter,
   labels,
   get,
@@ -207,8 +209,10 @@ export default function VisualApprovals() {
           )
           .map((f) => f.key)
       : [];
+  const startLeave = chosen && leaveDateFields(chosen.schema.fields);
+  const startLeaveError = startLeave && leaveDateRange(startLeave, values).error;
   const start = async () => {
-    if (!chosen) return;
+    if (!chosen || startLeaveError) return;
     setBusy(true);
     try {
       const content = Object.fromEntries(
@@ -536,6 +540,7 @@ export default function VisualApprovals() {
           );
         }}
         onOk={start}
+        okButtonProps={{ disabled: !!startLeaveError }}
         confirmLoading={busy}
         okText="提交申请"
         destroyOnHidden

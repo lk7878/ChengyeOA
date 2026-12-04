@@ -14,7 +14,7 @@ vi.mock('@/api/customer', () => ({
 vi.mock('@/features/crm/BusinessWorkspacePage', () => ({ BusinessTableLinks: () => null }));
 vi.mock('@/features/workspaces/api', () => ({
   get: vi.fn(async (url: string) =>
-    url === '/case-sources' ? { items: [{name:'个人',enabled:true,version:1}], canManage:false } : url === '/workspaces'
+    url === '/case-sources' ? { items: [{name:'个人',enabled:true,version:1}], canManage:false, policy:{requiredForNewCases:false,version:0} } : url === '/workspaces'
       ? { workspaces: [{ id: 'workspace', name: '工作区' }] }
       : { organizations: [{ id: 'org', name: '本部' }], employees: [{ id: 'lawyer', name: '律师' }],
           caseOrganizations: [{ id: 'org', name: '本部', ancestors: [{ id: 'firm', name: '合成律所' }] }] },
@@ -179,13 +179,16 @@ test('lawyers without global contract access can open new case without requestin
 });
 
 
-test('worksheet-only creation returns to the authorized table and selects the new record', async () => {
+test('worksheet-only creation enforces the source policy before uploading and returns to the new record', async () => {
   const original = vi.mocked(get).getMockImplementation()!;
-  vi.mocked(get).mockImplementation(async (url, ...args) => url === '/tables/t' ? ({
+  vi.mocked(get).mockImplementation(async (url, ...args) => url === '/case-sources'
+    ? { items: [{ name: '个人', enabled: true, version: 1 }], canManage: false, policy: { requiredForNewCases: true, version: 1 } } as never
+    : url === '/tables/t' ? ({
     table: { id: 't', source: 'CASES' }, access: { level: 2, add: true, readonly: [] },
     businessPermissions: ['case.read', 'case.create', 'case.update', 'case.file.manage'],
     fields: [
       { id: 'customer', options: { businessKey: 'customerName' } }, { id: 'caseType', options: { businessKey: 'caseType' } },
+      { id: 'caseSource', options: { businessKey: 'intake.caseSource' }, writable: true },
       { id: 'files', options: { businessKey: 'files.合同附件' } },
     ],
   } as never) : original(url, ...args));
@@ -200,6 +203,14 @@ test('worksheet-only creation returns to the authorized table and selects the ne
   const dialog = await screen.findByRole('dialog');
   const save = within(dialog).getByRole('button', { name: '确 定' });
   await waitFor(() => expect(save).toBeEnabled());
+  const source = within(dialog).getByRole('combobox', { name: '案件来源' });
+  await waitFor(() => expect(source).toHaveAttribute('aria-required', 'true'));
+  fireEvent.click(save);
+  expect(await within(dialog).findByText('请选择案件来源')).toBeInTheDocument();
+  expect(source).toHaveAttribute('aria-invalid', 'true');
+  expect(api.create).not.toHaveBeenCalled();
+  fireEvent.mouseDown(source);
+  fireEvent.click(await screen.findByText('个人', { selector: '.ant-select-item-option-content' }));
   const picker = dialog.querySelector('input[type="file"][multiple]')!;
   expect(picker).toBeEnabled();
   fireEvent.change(picker, { target: { files: [
@@ -210,7 +221,7 @@ test('worksheet-only creation returns to the authorized table and selects the ne
   expect(within(dialog).getByText('合同补充.txt')).toBeInTheDocument();
   fireEvent.click(save);
   await waitFor(() => expect(api.create).toHaveBeenCalledWith(expect.objectContaining({
-    worksheetId: 't', customerId: 'customer-1', branchId: 'org',
+    worksheetId: 't', customerId: 'customer-1', branchId: 'org', intakeData: { caseSource: '个人' },
     attachments: [
       expect.objectContaining({ category: '合同附件', fileName: '合同正文.pdf' }),
       expect.objectContaining({ category: '合同附件', fileName: '合同补充.txt' }),

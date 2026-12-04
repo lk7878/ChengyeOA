@@ -1,8 +1,9 @@
 import { lockPayrollBatch, payrollVoidBlocksPayment } from './payroll-batch-lock';
 import { adjustmentLines, requireCurrentAdjustmentReceipts } from './settlement-adjustment';
 import { lockCaseReceiptLedger, readCaseReceiptTotals } from '../finance/case-net-receipts';
-import { requireCurrentSettlementReceipts, settlementReceiptIsCurrent } from './settlement-receipt-basis';
+import { requireCurrentSettlementReceipts, requireSettlementReadyForPayment } from './settlement-receipt-basis';
 import { createHash } from 'node:crypto';
+import { signedPayrollDirectors } from './settlement-approval';
 import { validateApprovalFile } from '../../domain/approval/approval-file-validation';
 import ExcelJS from 'exceljs';
 import { check } from '../../domain/workflow/schema';
@@ -181,28 +182,15 @@ export async function markPaid(service: SettlementService, id: string, raw: unkn
     check(!await payrollVoidBlocksPayment(tx, payrollId), '该工资批次正在作废审核或已作废，不能登记发放', 409);
     await lockCaseReceiptLedger(tx, [row.caseId]);
     const current = (await readCaseReceiptTotals(tx, [row.caseId])).get(row.caseId);
-    if (!settlementReceiptIsCurrent(row, current)) {
-      const correction = await tx.casePayAdjustment.findFirst({
-        where: { settlementId: id, status: 'RECORDED' },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { netAmount: true },
-      });
-      check(current && correction?.netAmount.eq(current.net),
-        '案件净到账已变化，请办理已审批工资的绩效调整后再登记原批次', 409);
-    }
+    await requireSettlementReadyForPayment(tx, row, current);
     const batch = await tx.payrollBatch.findUnique({
       where: { id: row.payrollId },
       include: { workflow: true, instance: true },
     });
     check((batch?.workflow ?? batch?.instance)?.status === 'APPROVED', '请先完成工资审批', 409);
     const directorId = text(object(row.snapshot).directorId);
-    const approved = batch.workflowInstanceId
-      ? await tx.workflowTask.count({
-          where: { instanceId: batch.workflowInstanceId, assigneeId: directorId, status: 'APPROVED' },
-        })
-      : await tx.approvalTask.count({
-          where: { instanceId: batch.instanceId, processedBy: directorId, status: 'APPROVED' },
-        });
-    check(approved, '该批次缺少结算规则指定主任的审批记录', 409);
+    const signed = await signedPayrollDirectors(tx, (batch.workflow ?? batch.instance)!.id, !!batch.workflowInstanceId);
+    check(signed.has(directorId), '该批次缺少结算规则指定主任的审批记录', 409);
     await tx.caseSettlement.update({ where: { id }, data: { status: 'PAID', version: { increment: 1 } } });
     await payLog(tx, service.actor, id, 'CASE_PAY_PAID', { batchId: batch.id, directorId });
   });

@@ -4,7 +4,7 @@ import { attachFinanceCase } from '../finance/financial-case-projection';
 import { createOnce } from '../finance/domain-mutation';
 import { randomUUID } from 'node:crypto';
 import { allocateCaseNumber, caseNumberSearch } from './case-numbering';
-import { validateCaseSource } from './case-sources';
+import { validateCaseSource, validateNewCaseSource } from './case-sources';
 import { assertRegistrationEditable, assertRegistrationApproved } from './registration-policy';
 import { check } from '../../domain/workflow/schema';
 import { checkHandlingLawyer } from './handling-lawyer';
@@ -310,7 +310,6 @@ export class CaseService {
     const lawyerId = normalizeRequiredText(input.lawyerId, 1, 100);
     const intakeData = normalizeIntake(input.intakeData);
     await this.validateIntakeUsers(intakeData);
-    await validateCaseSource(this.prisma, intakeData.caseSource);
     if (FORMULA_KEYS.some(key => intakeData[key] !== undefined)) throw new MasterDataError('VALIDATION_FAILED', 400);
     const branchId = normalizeOptionalText(input.branchId, 100) || intakeData.departmentId || null;
     if (
@@ -369,6 +368,7 @@ export class CaseService {
     let persisted = false;
     try {
       return await createOnce(this.prisma, { actorId: this.actor.actorUserId, key: idempotencyKey, operation: 'case.create', normalized: input }, async (tx) => {
+        await validateNewCaseSource(tx, intakeData.caseSource);
         if (workspaceId || worksheetId) {
           const { CollaborationService } = await import('../collaboration/collaboration-service');
           await new CollaborationService(this.prisma, this.authorizationContext)

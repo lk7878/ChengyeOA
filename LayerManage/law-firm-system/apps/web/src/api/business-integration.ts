@@ -29,6 +29,12 @@ export interface PayrollVoidReview {
   signed: number;
   required: number;
 }
+export interface PayrollDisbursement {
+  paidOn: string;
+  registeredAt: string;
+  registeredByName?: string;
+  attachment: { id: string; fileName: string };
+}
 export interface PayrollBatch {
   id: string;
   title: string;
@@ -39,6 +45,9 @@ export interface PayrollBatch {
   hasPayrollHistory?: boolean;
   canRequestVoid?: boolean;
   hasPayment?: boolean;
+  canRegisterDisbursement?: boolean;
+  disbursement?: PayrollDisbursement | null;
+  paymentSummary?: { settlements: number; adjustments: number; settled: number; adjusted: number };
   voidRequest?: PayrollVoidRecord | null;
   correctionOf?: PayrollBatchReference | null;
   attachmentId: string;
@@ -80,6 +89,8 @@ export const integrationApi = {
     request.patch<ApiResponse<PayrollBatch>>(`/v1/payroll-batches/${id}/period`, data),
   deletePayrollDraft: (id: string, version: number) =>
     request.delete<ApiResponse<{ id: string }>>(`/v1/payroll-batches/${id}`, { data: { version } }),
+  registerPayrollDisbursement: (id: string, data: { version: number; paidOn: string; attachmentId: string; confirmedPaid: boolean }) =>
+    request.post<ApiResponse<{ batchId: string }>>(`/v1/payroll-batches/${id}/disbursement`, data),
   submitPayrollVoid: (id: string, data: { version: number; reason: string; confirmedUnpaid: boolean }) =>
     request.post<ApiResponse<{ id: string }>>(`/v1/payroll-batches/${id}/void-requests`, data),
   payrollVoidInbox: () => request.get<ApiResponse<PayrollVoidReview[]>>('/v1/payroll-void-requests'),

@@ -883,6 +883,7 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
         <Form
           form={createForm}
           layout="vertical"
+          scrollToFirstError
           onFinish={handleCreate}
           disabled={createSubmitting || (!id && !canCreate) || (!!sourceTable && (!worksheet || !!worksheetError))}
         >
@@ -981,6 +982,7 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
           </Row>
           <IntakeFields
             contractLinked={Boolean(linkedIntakeContractId)}
+            creating={!editingCase}
             handlingLawyer={editingCase?.intakeData?.handlingLawyer}
             handlingLawyerName={editingCase?.handlingLawyerName}
             worksheetFields={worksheet?.fields}
@@ -990,7 +992,8 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
                     directory?.organizations.find(o => o.id === editingCase.branchId)?.name || ''} />
                 </Form.Item>
               : <Form.Item name="branchId" label="所属业务部门" rules={[{ required: true, message: '请选择所属业务部门' }]}>
-                  <TreeSelect key={directory ? 'loaded' : 'loading'} aria-label="所属业务部门" placeholder="搜索部门名称或组织路径" loading={!directory}
+                  <TreeSelect key={directory ? 'loaded' : 'loading'} aria-label="所属业务部门"
+                    placeholder="搜索部门名称或组织路径" loading={!directory}
                     treeData={caseOrganizationTree(directory?.caseOrganizations ?? [])} treeNodeLabelProp="path"
                     treeDefaultExpandAll showSearch={{ treeNodeFilterProp: 'path' }}
                     notFoundContent="当前工作区没有可登记的部门" />

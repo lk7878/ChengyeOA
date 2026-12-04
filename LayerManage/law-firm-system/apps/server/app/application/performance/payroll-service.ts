@@ -25,8 +25,9 @@ export const payrollInclude = {
 const payrollWithLinks = {
   ...payrollInclude,
   _count: { select: { caseSettlements: true, casePayAdjustments: true } },
-  caseSettlements: { where: { status: 'PAID' }, select: { id: true }, take: 1 },
-  casePayAdjustments: { where: { status: 'RECORDED' }, select: { id: true }, take: 1 },
+  caseSettlements: { select: { status: true } },
+  casePayAdjustments: { select: { status: true } },
+  disbursement: { include: { attachment: { select: { id: true, fileName: true } } } },
   voidRequests: {
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: 1,
@@ -55,9 +56,11 @@ function payrollImports(db: Prisma.TransactionClient, ids: string[]) {
   });
 }
 
-async function voidAccountNames(db: Prisma.TransactionClient, rows: PayrollWithLinks[]) {
-  const ids = [...new Set(rows.flatMap(row => row.voidRequests.flatMap(request =>
-    [request.requesterId, ...(request.decidedBy ? [request.decidedBy] : [])])))];
+async function payrollAccountNames(db: Prisma.TransactionClient, rows: PayrollWithLinks[]) {
+  const ids = [...new Set(rows.flatMap(row => [
+    ...row.voidRequests.flatMap(request => [request.requesterId, ...(request.decidedBy ? [request.decidedBy] : [])]),
+    ...(row.disbursement ? [row.disbursement.registeredBy] : []),
+  ]))];
   const users = await db.user.findMany({
     where: { id: { in: ids } }, select: { id: true, username: true, employee: { select: { name: true } } },
   });
@@ -69,7 +72,15 @@ function payrollView(row: PayrollWithLinks, previouslyImported: boolean, names =
   const instance = batch.workflow ?? batch.instance;
   const draftEditable = !hasBatchLinks(row) && !previouslyImported;
   const voidRequest = voidRequests[0] ?? null;
-  const hasPayment = caseSettlements.length > 0 || casePayAdjustments.length > 0;
+  const paymentSummary = {
+    settlements: caseSettlements.length,
+    adjustments: casePayAdjustments.length,
+    settled: caseSettlements.filter(row => row.status === 'PAID').length,
+    adjusted: casePayAdjustments.filter(row => row.status === 'RECORDED').length,
+  };
+  const hasPayment = !!batch.disbursement || paymentSummary.settled + paymentSummary.adjusted > 0;
+  const approvedAndActive = instance?.status === 'APPROVED' &&
+    voidRequest?.status !== 'PENDING' && voidRequest?.status !== 'APPROVED';
   return {
     ...batch, instance, draftEditable, canDeleteDraft: draftEditable && !correctionOf,
     hasPayrollHistory: previouslyImported || _count.caseSettlements > 0 || _count.casePayAdjustments > 0,
@@ -79,9 +90,13 @@ function payrollView(row: PayrollWithLinks, previouslyImported: boolean, names =
       requesterName: names.get(voidRequest.requesterId),
       deciderName: voidRequest.decidedBy ? names.get(voidRequest.decidedBy) : null,
     },
-    hasPayment,
-    canRequestVoid: instance?.status === 'APPROVED' && !hasPayment &&
-      voidRequest?.status !== 'PENDING' && voidRequest?.status !== 'APPROVED',
+    hasPayment, paymentSummary,
+    disbursement: batch.disbursement && {
+      ...batch.disbursement,
+      registeredByName: names.get(batch.disbursement.registeredBy),
+    },
+    canRegisterDisbursement: approvedAndActive && !batch.disbursement,
+    canRequestVoid: approvedAndActive && !hasPayment,
   };
 }
 
@@ -111,7 +126,7 @@ export class PayrollService {
         orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
       }),
     ]);
-    const [logs, names] = await Promise.all([payrollImports(this.prisma, list.map(row => row.id)), voidAccountNames(this.prisma, list)]);
+    const [logs, names] = await Promise.all([payrollImports(this.prisma, list.map(row => row.id)), payrollAccountNames(this.prisma, list)]);
     const imported = new Set(logs.map(log => log.targetId));
     return { list: list.map(row => payrollView(row, imported.has(row.id), names)), total, page };
   }
@@ -122,7 +137,7 @@ export class PayrollService {
       include: payrollWithLinks,
     });
     if (!row) fileError('APPROVAL_FILE_NOT_FOUND', 404);
-    const [logs, names] = await Promise.all([payrollImports(this.prisma, [row.id]), voidAccountNames(this.prisma, [row])]);
+    const [logs, names] = await Promise.all([payrollImports(this.prisma, [row.id]), payrollAccountNames(this.prisma, [row])]);
     return payrollView(row, logs.length > 0, names);
   }
 
@@ -197,7 +212,7 @@ export class PayrollService {
       const current = id ? await this.lockEditableDraft(tx, id, normalizeVersion(input.version)) : undefined;
       await tx.$queryRaw`SELECT id FROM approval_attachment WHERE id = ${attachmentId} FOR UPDATE`;
       const file = await tx.approvalAttachment.findFirst({
-        where: { id: attachmentId, ownerUserId: this.actor.actorUserId, instanceId: null },
+        where: { id: attachmentId, ownerUserId: this.actor.actorUserId, instanceId: null, payrollDisbursement: null },
       });
       if (!file || !file.fileName.toLowerCase().endsWith('.xlsx')) fileError('APPROVAL_FILE_INVALID', 400);
       const used = await tx.payrollBatch.findFirst({
