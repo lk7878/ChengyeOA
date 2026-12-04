@@ -1,3 +1,5 @@
+import { isPrintContractField } from '../case/seal-service';
+import { approvalContractAmount, caseRegistrationAmount, recordedContractAmount } from '../case/registration-fee';
 import { leaveDateFields, leaveDateRange } from '../../domain/workflow/leave-dates';
 import { applyRefundChanges, correctableRefund, prepareRefundChanges } from './case-refund-correction';
 import { caseRefundField, lockCaseRefundRecord, refreshCaseRefundRecord } from './case-refund-review';
@@ -882,6 +884,7 @@ export class WorkflowService {
       caseRefundVersion?: number;
       caseRefundChanges?: Values;
       nextApproverIds?: string[];
+      confirmedContractAmount?: string;
     },
     key: string,
     automatic = false,
@@ -1169,7 +1172,7 @@ export class WorkflowService {
         if (isOffice(i.businessType) && ['REJECT','WITHDRAW'].includes(input.action)) await tx.officeRequest.update({ where: { workflowId: id }, data: { status: input.action === 'REJECT' ? 'REJECTED' : 'WITHDRAWN', version: { increment: 1 } } });
         if (i.caseRefundRecordId && ['REJECT', 'WITHDRAW'].includes(input.action))
           await refreshCaseRefundRecord(tx, i.caseRefundRecordId, this.actor.userId);
-        await syncManagedReview(tx, id, { actorUserId: this.actor.userId });
+        await syncManagedReview(tx, id, { actorUserId: this.actor.userId }, input.confirmedContractAmount);
         // Log the node that was acted upon, even when advance changed currentNode.
         await this.log(
           tx,
@@ -1177,7 +1180,11 @@ export class WorkflowService {
           automatic ? 'TIMEOUT_APPROVE' : input.action,
           input.remark,
           requestKey,
-          { requestHash: hash, fields: Object.keys(input.values ?? {}) },
+          { requestHash: hash, fields: Object.keys(input.values ?? {}),
+            ...(i.businessType === 'CASE_REGISTRATION' && input.action === 'APPROVE' && input.confirmedContractAmount !== undefined
+              ? { confirmedContractAmount: recordedContractAmount(input.confirmedContractAmount)?.toFixed(2) ?? null }
+              : {}),
+          },
         );
         await tx.workflowInstance.update({ where: { id }, data: { version: { increment: 1 } } });
       },
@@ -1282,8 +1289,7 @@ export class WorkflowService {
       const actor = await worksheetContext(this.db, this.actor, tableId);
       const collab = new CollaborationService(this.db, actor);
       const { fields, table } = await collab.tableAccess(tableId);
-      const source = table.fields.find(f => !f.archived && f.type === 'FILE' &&
-        f.name.normalize('NFKC').trim() === '合同附件(打印)');
+      const source = table.fields.find(isPrintContractField);
       if (!source) return { tableId, ids: [] };
       const field = fields.find(f => f.id === source.id);
       if (!field) return null;
@@ -1347,15 +1353,33 @@ export class WorkflowService {
     void _selections;
     void _refundRecordId;
     void _refundVersion;
+    const registration = i.caseRegistration;
+    const canFinishContract = i.status === 'APPROVED' && registration?.contractRequired &&
+      registration.reviewerId === this.actor.userId && Array.isArray(registration.submittedContractFiles);
+    const seal = canFinishContract
+      ? await this.db.caseSealRequest.findUnique({ where: { caseId: registration.caseId }, select: { status: true } })
+      : null;
+    const pendingContractReview = i.status === 'PENDING' && registration?.contractRequired;
+    const registrationCase = pendingContractReview
+      ? await this.db.case.findUnique({ where: { id: registration.caseId }, select: { intakeData: true, fee: true, contractId: true } })
+      : null;
     return {
       ...view,
+      confirmedContractAmount: registration?.contractRequired
+        ? (i.logs.find(log => log.action === 'APPROVE')?.changes as Values | undefined)?.confirmedContractAmount ?? null : null,
+      registrationAmountReview: pendingContractReview ? {
+        amount: registrationCase
+          ? (await caseRegistrationAmount(this.db, registrationCase))?.toFixed(2) ?? null
+          : approvalContractAmount(i.content).amount?.toFixed(2) ?? null,
+        canEdit: own?.status === 'PENDING' && own.visit === i.visit && registration.reviewerId === this.actor.userId,
+      } : null,
       caseRegistration: i.caseRegistration ? {tableId:i.caseRegistration.tableId,caseId:i.caseRegistration.caseId} : null,
       registrationPrintFiles: i.caseRegistration
         ? await this.registrationPrintFiles(i.caseRegistration.tableId, i.caseRegistration.caseId) : null,
       contractReview: i.caseRegistration && Array.isArray(i.caseRegistration.submittedContractFiles) ? {
         files:i.caseRegistration.submittedContractFiles,
-        canConfirm:i.status==='APPROVED' && i.caseRegistration.contractRequired && i.caseRegistration.reviewerId===this.actor.userId &&
-          !await this.db.caseSealRequest.count({where:{registrationId:i.caseRegistration.id,status:{notIn:['RECALLED','TEXT_RETURNED']}}}),
+        canConfirm: Boolean(canFinishContract && (!seal || ['RECALLED', 'TEXT_RETURNED'].includes(seal.status))),
+        requiresNewText: seal?.status === 'TEXT_RETURNED',
       } : null,
       registrationRecall: i.businessType === 'CASE_REGISTRATION' ? await registrationRecallInfo(this.db, this.actor, i.id) : null,
       payrollVoidStatus: i.businessType === 'PAYROLL' ? (await this.db.payrollVoidRequest.findFirst({

@@ -46,10 +46,10 @@ export async function guardManagedReview(
   await sop.guardSopApproval(db, actor, id, operation, remark, 'workflow');
   await analysis.guardAnalysisApproval(db, actor, id, operation, remark, 'workflow');
 }
-export async function syncManagedReview(tx: Prisma.TransactionClient, id: string, actor: AuditActor) {
+export async function syncManagedReview(tx: Prisma.TransactionClient, id: string, actor: AuditActor, confirmedContractAmount?: unknown) {
   const i = await tx.workflowInstance.findUniqueOrThrow({ where: { id } });
   if (!isManagedReview(i.businessType) || i.status === 'PENDING') return;
-  if (i.businessType === 'CASE_REGISTRATION') await syncRegistration(tx, id, actor);
+  if (i.businessType === 'CASE_REGISTRATION') await syncRegistration(tx, id, actor, confirmedContractAmount);
   else if (i.businessType === 'SOP_REVIEW') await sop.syncSopReview(tx, id, actor, 'workflow');
   else await analysis.syncAnalysisApproval(tx, id, actor, 'workflow');
   await tx.workflowInstance.update({ where: { id }, data: { syncStatus: 'SYNCED', syncError: null } });

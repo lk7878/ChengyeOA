@@ -40,8 +40,10 @@ export interface Definition {
   enabled: boolean;
 }
 export interface Instance {
+  registrationAmountReview?: { amount: string | null; canEdit: boolean } | null;
+  confirmedContractAmount?: string | null;
   registrationPrintFiles?: {tableId: string; ids: string[]} | null;
-  contractReview?: {files:{id:string;fileName:string}[];canConfirm:boolean}|null;
+  contractReview?: {files:{id:string;fileName:string}[];canConfirm:boolean;requiresNewText?:boolean}|null;
   registrationRecall?: import('@/features/workspaces/RegistrationRecallAction').RecallInfo | null;
   nextApproverIds?: string[];
   relationSnapshots?: import('../../../../../server/app/domain/workflow/relation-display').RelationSnapshots;

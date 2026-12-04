@@ -29,7 +29,27 @@ export async function sealReviewers(db: DB) {
   return users.map(u => ({ id: u.id, label: `${u.employee?.name || u.username}（${u.username}）` }));
 }
 
-export async function createSealRequest(tx: Prisma.TransactionClient, request: CaseRegistration, actorId: string, review?: {amount: Prisma.Decimal; files:{id:string;fileName:string}[]}) {
+type SealOriginal = { id: string; fileName: string; category?: string; worksheetId?: string };
+
+export function isPrintContractField(field: { name: string; type: string; archived: boolean }) {
+  return !field.archived && field.type === 'FILE' && field.name.normalize('NFKC').trim() === '合同附件(打印)';
+}
+
+export async function sealPrintContracts(db: DB, tableId: string, caseId: string): Promise<SealOriginal[]> {
+  const table = await db.collabTable.findFirst({
+    where: { id: tableId, source: 'CASES', archived: false }, include: { fields: true },
+  });
+  const field = table?.fields.find(isPrintContractField);
+  if (!field) return [];
+  const extension = await db.collabExtension.findUnique({ where: { tableId_recordId: { tableId, recordId: caseId } } });
+  const value = (extension?.values as Prisma.JsonObject | undefined)?.[field.id];
+  const ids = Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
+  if (!ids.length) return [];
+  const files = await db.collabAttachment.findMany({ where: { tableId, id: { in: ids } }, select: { id: true, name: true } });
+  return files.map(file => ({ id: file.id, fileName: file.name, worksheetId: tableId }));
+}
+
+export async function createSealRequest(tx: Prisma.TransactionClient, request: CaseRegistration, actorId: string, review?: {amount: Prisma.Decimal; files?: SealOriginal[]}) {
   const row = await tx.case.findUniqueOrThrow({ where: { id: request.caseId }, include: { files: { where: { retiredAt: null } }, contract: true } });
   // Historical pending approvals created before this workflow retain their previous behavior.
   if (!request.sealReviewerId) return;
@@ -255,7 +275,14 @@ export class CaseSealService {
   }
   async file(id: string, fileId: string) {
     const row = await this.access(id);
-    const snapshot = row.snapshot as { files?: { id: string }[] };
+    const snapshot = row.snapshot as { files?: SealOriginal[] };
+    const print = snapshot.files?.find(file => file.id === fileId && file.worksheetId);
+    if (print) {
+      const attachment = await this.db.collabAttachment.findFirst({ where: { id: fileId, tableId: print.worksheetId } });
+      check(attachment && path.basename(attachment.storageKey) === attachment.storageKey, '打印版合同不存在', 404);
+      const buffer = await fs.readFile(path.join(process.cwd(), 'var/storage/collaboration', attachment.storageKey));
+      return { fileName: attachment.name, fileType: attachment.mimeType, base64: buffer.toString('base64') };
+    }
     const file = await this.db.caseFile.findFirst({ where: { id: fileId, caseId: row.caseId } });
     check(file && ['合同附件', '审定合同'].includes(file.category ?? '') && ([...(snapshot.files || []).map(f => f.id), ...row.stampedFileIds as string[]].includes(fileId) || !!file.retiredAt), '文件不属于此盖章待办', 404);
     check(file && path.basename(file.filePath) === file.filePath, '文件不存在', 404);

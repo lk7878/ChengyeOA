@@ -43,6 +43,12 @@ function approvalTab(value: string | null, manage: boolean, process: boolean): s
   const allowed = ['TODO', 'DONE', 'APPLIED', 'CC', ...(process ? ['PAYROLL_VOID'] : []), ...(manage ? ['ALL', 'DESIGN', 'MONITOR'] : [])];
   return value && allowed.includes(value) ? value : 'TODO';
 }
+function normalizedContractAmount(value: unknown) {
+  if (typeof value !== 'string' || !/^\d{1,16}(\.\d{1,2})?$/.test(value.trim())) return undefined;
+  const [integer, decimal = ''] = value.trim().split('.');
+  return integer.replace(/^0+(?=\d)/, '') + '.' + decimal.padEnd(2, '0');
+}
+
 export default function VisualApprovals() {
   const auth = useAuthStore(),
     manage = auth.hasPermission('approval.manage'),
@@ -291,6 +297,8 @@ export default function VisualApprovals() {
           version: detail.version,
           remark,
           ...(['APPROVE', 'RESUBMIT'].includes(action) ? { values: changes } : {}),
+          ...(action === 'APPROVE' && detail.registrationAmountReview?.canEdit
+            ? { confirmedContractAmount: String(draft.confirmedContractAmount ?? '') } : {}),
           ...(['ADD', 'FORWARD'].includes(action) ? { userIds: targets } : {}),
           ...(action === 'APPROVE' && detail.currentNode === 'review' && ['OFFICE_SUPPLIES','REIMBURSEMENT'].includes(detail.businessType??'') ? {nextApproverIds:nextApprovers} : {}),
           ...(action === 'RETURN' ? { returnNode } : {}),
@@ -379,6 +387,18 @@ export default function VisualApprovals() {
       (t) => t.assigneeId === auth.userInfo?.id && t.status === 'PENDING' && t.visit === detail.visit,
     ),
     node = detail?.snapshot.nodes.find((n) => n.id === detail.currentNode);
+  const amountReview = detail?.registrationAmountReview;
+  const needsConfirmation = Boolean(amountReview?.canEdit && process);
+  const enteredAmount = normalizedContractAmount(draft.confirmedContractAmount);
+  const amountMismatch = Boolean(enteredAmount && enteredAmount !== amountReview?.amount);
+  const confirmedAmountField = { key: 'confirmedContractAmount', label: '确认合同金额（元）', type: 'text' } as const;
+  const showConfirmedAmount = needsConfirmation || Boolean(detail?.confirmedContractAmount);
+  const approvalFields = detail?.snapshot.fields ?? [];
+  const displayFields = showConfirmedAmount
+    ? approvalFields.some(field => field.key === 'contractAmount')
+      ? approvalFields.map(field => field.key === 'contractAmount' ? confirmedAmountField : field)
+      : [...approvalFields, confirmedAmountField]
+    : approvalFields;
   return (
     <div className="wf-page">
       <header>
@@ -762,8 +782,14 @@ export default function VisualApprovals() {
                   children: (
                     <>
                       <WorkflowForm
-                        fields={detail.snapshot.fields}
-                        afterContractAmount={detail.registrationPrintFiles && (
+                        fields={displayFields}
+                        afterContractAmount={<>
+                          {needsConfirmation && <div className="wf-field">
+                            <span>案件管理表登记约定金额（元） {amountReview?.amount ?? '未填写'}</span>
+                            {amountMismatch && <Alert type="error" title="金额不一致，可驳回后由申请人核对修改。" />}
+                            {!!draft.confirmedContractAmount && !enteredAmount && <Alert type="error" title="请输入有效金额，最多两位小数。" />}
+                          </div>}
+                          {detail.registrationPrintFiles && (
                           <div className="wf-field">
                             <label>合同附件（打印版）<small> · 只读</small></label>
                             {detail.registrationPrintFiles.ids.length ? detail.registrationPrintFiles.ids.map(id => (
@@ -773,17 +799,18 @@ export default function VisualApprovals() {
                             )) : <span>未上传附件</span>}
                           </div>
                         )}
-                        values={draft}
+                        </>}
+                        values={detail.confirmedContractAmount ? { ...draft, confirmedContractAmount: detail.confirmedContractAmount } : draft}
                         onChange={setDraft}
                         users={options.users}
-                        editable={detail.editable}
+                        editable={needsConfirmation ? [...detail.editable, 'confirmedContractAmount'] : detail.editable}
                         instanceId={detail.id}
                         relationSnapshots={detail.relationSnapshots}
                         onRefundReady={pending && node?.type === 'START' && apply ? setReturnedRefund : undefined}
                         refundAmendment={pending && node?.type === 'START' && apply && detail.caseRefundChanges
                           ? { values: returnedRefundAmendment ?? detail.caseRefundChanges, onChange: setReturnedRefundAmendment } : undefined}
                       />
-                      {detail.contractReview && <RegistrationContractReview key={detail.id} detail={detail} onSaved={()=>open(detail.id)}/>}
+                      {detail.contractReview?.canConfirm && <RegistrationContractReview key={detail.id} detail={detail} onSaved={()=>open(detail.id)}/>}
                       {pending && (process || (node?.type === 'START' && apply)) && (
                         <div className="wf-actions">
                           <Input.TextArea
@@ -801,6 +828,7 @@ export default function VisualApprovals() {
                             <Button
                               type="primary"
                               loading={busy}
+                              disabled={needsConfirmation && (!enteredAmount || amountMismatch)}
                               onClick={() => act(node?.type === 'START' ? 'RESUBMIT' : 'APPROVE')}
                             >
                               {node?.type === 'START' ? '重新提交' : '同意'}

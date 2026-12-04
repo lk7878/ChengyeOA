@@ -5,11 +5,11 @@ import MainLayout from '@/components/Layout';
 import { useAuthStore } from '@/stores/authStore';
 import type { AuthorizationSummary } from '@/features/authorization/types';
 import VisualApprovals from './VisualApprovals';
-import { get } from './api';
+import { get, post } from './api';
 import { ApprovalRedirect } from '../ApprovalEntry';
 import { integrationApi } from '@/api/business-integration';
 
-vi.mock('./api', async (original) => ({ ...(await original<object>()), get: vi.fn() }));
+vi.mock('./api', async (original) => ({ ...(await original<object>()), get: vi.fn(), post: vi.fn() }));
 vi.mock('@/api/business-integration', () => ({ integrationApi: { payrollDetail: vi.fn() } }));
 const authorization: AuthorizationSummary = {
   userId: 'route-test',
@@ -139,4 +139,42 @@ test('payroll opens the same visual application form with a frozen-material expl
   expect(integrationApi.payrollDetail).toHaveBeenCalledWith('payroll-1');
   fireEvent.click(within(dialog).getByRole('button', { name: /cancel|取消/i }));
   expect(screen.getByLabelText('当前地址')).toHaveTextContent(/^\/approvals$/);
+});
+
+test('case registrar can reject a mismatch or approve using the matching contract amount', async () => {
+  useAuthStore.setState({
+    userInfo: { id: 'route-test', username: 'registrar', name: '案件管理员' },
+    authorization: { ...authorization, permissions: ['approval.read', 'approval.process'] },
+  });
+  const listRequests = vi.mocked(get).getMockImplementation()!;
+  const instance = {
+    id: 'registration', title: '案件登记审批', businessType: 'CASE_REGISTRATION', version: 1, visit: 1,
+    status: 'PENDING', applicantId: 'lawyer', currentNode: 'review', definitionVersion: 1,
+    snapshot: { fields: [{ key: 'contractAmount', label: '登记约定金额（元）', type: 'text' }],
+      edges: [], nodes: [{ id: 'review', name: '案件管理员审核', type: 'APPROVAL' }] },
+    content: { contractAmount: '100000.00' }, editable: [], logs: [], deliveries: [],
+    tasks: [{ id: 'task', assigneeId: 'route-test', status: 'PENDING', nodeId: 'review', visit: 1 }],
+    registrationAmountReview: { amount: '100000.00', canEdit: true },
+    registrationPrintFiles: { tableId: 'case-table', ids: [] },
+  };
+  vi.mocked(get).mockImplementation(async (url) => url === '/workflows/instances/registration' ? instance : listRequests(url));
+  vi.mocked(post).mockResolvedValue({ ...instance, version: 2, status: 'APPROVED', tasks: [],
+    registrationAmountReview: null, confirmedContractAmount: '100000.00' });
+  show('/approvals?instance=registration');
+  const dialog = within(await screen.findByRole('dialog'));
+  const amount = dialog.getByRole('textbox', { name: '确认合同金额（元）' });
+  const approve = dialog.getByRole('button', { name: /同\s*意/ });
+  expect(amount).toHaveValue('');
+  expect(approve).toBeDisabled();
+  expect(dialog.getByText('未上传附件')).toBeInTheDocument();
+  fireEvent.change(amount, { target: { value: '90000' } });
+  expect(dialog.getByText(/金额不一致/)).toBeInTheDocument();
+  expect(approve).toBeDisabled();
+  expect(dialog.getByRole('button', { name: /驳\s*回/ })).toBeEnabled();
+  fireEvent.change(amount, { target: { value: '100000.0' } });
+  expect(approve).toBeEnabled();
+  fireEvent.click(approve);
+  expect(post).toHaveBeenCalledWith('/workflows/instances/registration/actions',
+    expect.objectContaining({ action: 'APPROVE', confirmedContractAmount: '100000.0' }), expect.any(String));
+  expect(await dialog.findByDisplayValue('100000.00')).toBeDisabled();
 });

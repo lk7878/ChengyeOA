@@ -250,6 +250,7 @@ export default function WorkflowForm({
             default:
               control = (
                 <Input
+                  aria-label={f.label}
                   placeholder={f.placeholder}
                   disabled={disabled}
                   maxLength={f.maxLength ?? 2000}
@@ -271,10 +272,10 @@ export default function WorkflowForm({
               {leave?.end === f.key && range?.error && <p className="wf-field-help" role="alert">{range.error}</p>}
               {leave?.days === f.key && <p className="wf-field-help">按自然日自动计算，含开始和结束日期。</p>}
               {f.description && <p className="wf-field-help">{f.description}</p>}
-            </div>{f.key === 'contractAmount' && afterContractAmount}</Fragment>
+            </div>{['contractAmount', 'confirmedContractAmount'].includes(f.key) && afterContractAmount}</Fragment>
           );
         })}
-      {!fields.some(f => f.key === 'contractAmount' && matches(f.visibleWhen, display)) && afterContractAmount}
+      {!fields.some(f => ['contractAmount', 'confirmedContractAmount'].includes(f.key) && matches(f.visibleWhen, display)) && afterContractAmount}
     </div>
   );
 }

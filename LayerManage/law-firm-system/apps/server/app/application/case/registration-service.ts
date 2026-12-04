@@ -2,9 +2,9 @@ import { prepareAttachments, persistAttachments, cleanAttachments } from './case
 import { createFinanceHandoff } from '../finance/case-finance-service';
 import { registrationRecallInfo } from './registration-recall';
 import { assertNoCaseBusinessReferences } from './case-business-references';
-import { createSealRequest, sealReviewers } from './seal-service';
+import { createSealRequest, sealPrintContracts, sealReviewers } from './seal-service';
 import { numberingOptions, numberPrefix } from './registration-number';
-import { PrismaClient, Prisma, type Case } from '@prisma/client';
+import { PrismaClient, Prisma } from '@prisma/client';
 import { AuthorizationContext } from '../authorization/authorization-service';
 import { AuthorizationContextLoader } from '../authorization/authorization-context-loader';
 import { CollaborationService } from '../collaboration/collaboration-service';
@@ -15,7 +15,7 @@ import { requireCaseAccess } from './case-scope';
 import { guardRegistration, lockRegistration, isCaseRegistrar } from './registration-policy';
 import { notifyDeliveryChange } from '../collaboration/delivery-change';
 import { ownRegistrationDraftWhere } from './own-registration-draft';
-import { recordedContractAmount, registrationContractAmount } from './registration-fee';
+import { caseRegistrationAmount, recordedContractAmount } from './registration-fee';
 
 export class CaseRegistrationService {
   constructor(readonly db: PrismaClient, readonly actor: AuthorizationContext) {}
@@ -54,13 +54,6 @@ export class CaseRegistrationService {
     }
     return result;
   }
-  private async contractAmount(row: Pick<Case, 'intakeData' | 'fee' | 'contractId'>, tx: Prisma.TransactionClient = this.db) {
-    const amount = registrationContractAmount(row.intakeData, row.fee);
-    if (amount || !row.contractId) return amount;
-    const signed = await tx.contract.findFirst({ where: { id: row.contractId, deletedAt: null,
-      status: { in: ['SIGNED', 'EFFECTIVE'] } }, select: { amount: true } });
-    return signed?.amount ?? null;
-  }
   async detail(tableId: string, caseId: string) {
     const { actor, row, record } = await this.access(tableId, caseId);
     const history = await this.db.caseRegistration.findMany({ where: { caseId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20 });
@@ -71,7 +64,7 @@ export class CaseRegistrationService {
       history: history.map(r => ({ id: r.id, status: r.status, createdAt: r.createdAt, workflowInstanceId: r.workflowInstanceId })),
       reviewers: await this.reviewers(actor.userId, tableId, caseId),
       signing: (row.intakeData as Prisma.JsonObject)?.contractSigning ?? null, needsNumber: !row.contractId, numberingOptions, sealReviewers: await sealReviewers(this.db),
-      contractAmount: (await this.contractAmount(row))?.toFixed(2) ?? null,
+      contractAmount: (await caseRegistrationAmount(this.db, row))?.toFixed(2) ?? null,
     };
   }
   async submittedFile(id:string,fileId:string) {
@@ -86,7 +79,7 @@ export class CaseRegistrationService {
     const amount = recordedContractAmount(input.amount);
     check(amount, '请填写确认合同金额');
     const uploads = prepareAttachments(input.attachments);
-    check(uploads.every(f=>f.category==='合同附件') && input.fileIds.length + uploads.length > 0, '请核对或补传最终合同文本');
+    check(uploads.every(f=>f.category==='合同附件'), '请选择合同附件');
     try {
       return await this.db.$transaction(async tx => {
         await lockRegistration(tx,id);
@@ -102,13 +95,16 @@ export class CaseRegistrationService {
         const returned=await tx.caseSealRequest.findFirst({where:{registrationId:request.id,status:'TEXT_RETURNED'}});
         check(!returned || uploads.length>0,'换版后请上传本次审定的最终合同文本');
         const submittedAmount=recordedContractAmount((request.workflow?.content as Prisma.JsonObject)?.contractAmount);
-        check(!amount.isZero() || submittedAmount?.isZero(),'如需改为零元合同，请重新登记零元原因');
+        const registered = await caseRegistrationAmount(tx, request.case);
+        check(registered && amount.eq(registered) && (!submittedAmount || amount.eq(submittedAmount)), '金额不一致，请重新核对登记约定金额', 409);
+        const printed = returned ? [] : await sealPrintContracts(tx, request.tableId, request.caseId);
+        check(printed.length + files.length + uploads.length > 0, '请核对或补传最终合同文本');
         persistAttachments(uploads);
         for(const f of uploads) files.push(await tx.caseFile.create({data:{caseId:request.caseId,fileName:f.fileName,filePath:f.filePath,fileType:f.fileType,fileSize:f.buffer.length,category:'审定合同',uploadedBy:fresh.userId},select:{id:true,fileName:true}}));
-        await createSealRequest(tx,request,fresh.userId,{amount,files});
+        await createSealRequest(tx,request,fresh.userId,{amount,files:[...files, ...printed]});
         await createFinanceHandoff(tx,request.caseId,request.id,request.submittedBy);
         await tx.operationLog.create({data:{targetType:'CASE',targetId:request.caseId,userId:fresh.userId,action:'CASE_CONTRACT_TEXT_CONFIRMED',
-          newValues:JSON.stringify({registrationId:request.id,fileIds:files.map(f=>f.id),amount:amount.toFixed(2)})}});
+          newValues:JSON.stringify({registrationId:request.id,fileIds:[...files, ...printed].map(f=>f.id),amount:amount.toFixed(2)})}});
         return {saved:true};
       },{timeout:30000});
     } catch(error) { cleanAttachments(uploads); throw error; }
@@ -150,7 +146,7 @@ export class CaseRegistrationService {
       check(contractRequired || (!input.numberCode && !input.sealReviewerId), '无需合同不应指定编号或印章管理员');
       if (contractRequired) check((await sealReviewers(tx)).some(u => u.id === input.sealReviewerId), '请选择有效的印章管理员', 403);
       if (contractRequired && !row.contractId) numberPrefix(input.numberCode || '', new Date().getFullYear());
-      const amount = contractRequired ? await this.contractAmount(row, tx) : null;
+      const amount = contractRequired ? await caseRegistrationAmount(tx, row) : null;
       const zeroReason = typeof input.zeroAmountReason === 'string' ? input.zeroAmountReason.trim() : '';
       if (contractRequired) {
         check(amount, '请先在案件管理表填写并保存约定收费金额');

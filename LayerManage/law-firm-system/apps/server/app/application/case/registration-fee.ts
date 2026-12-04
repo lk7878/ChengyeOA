@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Prisma, type Case } from '@prisma/client';
 
 export function recordedContractAmount(value: unknown): Prisma.Decimal | null {
   return typeof value === 'string' && /^\d{1,16}(\.\d{1,2})?$/.test(value.trim())
@@ -26,4 +26,12 @@ export function approvalContractAmount(content: Prisma.JsonValue) {
 }
 export function registeredContractFee(terms: string | null): Prisma.Decimal | null {
   try { return registeredAgencyFee(JSON.parse(terms ?? 'null')); } catch { return null; }
+}
+
+export async function caseRegistrationAmount(db: Prisma.TransactionClient, row: Pick<Case, 'intakeData' | 'fee' | 'contractId'>) {
+  const amount = registrationContractAmount(row.intakeData, row.fee);
+  if (amount || !row.contractId) return amount;
+  const contract = await db.contract.findFirst({ where: { id: row.contractId, deletedAt: null,
+    status: { in: ['SIGNED', 'EFFECTIVE'] } }, select: { amount: true } });
+  return contract?.amount ?? null;
 }

@@ -1,5 +1,6 @@
 import { createFinanceHandoff } from '../finance/case-finance-service';
-import { createSealRequest } from './seal-service';
+import { approvalContractAmount, caseRegistrationAmount, recordedContractAmount } from './registration-fee';
+import { createSealRequest, sealPrintContracts } from './seal-service';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { AuthorizationContext } from '../authorization/authorization-service';
 import { AuthorizationContextLoader } from '../authorization/authorization-context-loader';
@@ -82,17 +83,32 @@ export async function guardRegistration(db: DB, actor: AuthorizationContext, id:
     }
   }
 }
-export async function syncRegistration(tx: Prisma.TransactionClient, id: string, actor: AuditActor) {
-  const request = await tx.caseRegistration.findUniqueOrThrow({ where: { workflowInstanceId: id }, include: { workflow: true } });
+export async function syncRegistration(tx: Prisma.TransactionClient, id: string, actor: AuditActor, confirmation?: unknown) {
+  const request = await tx.caseRegistration.findUniqueOrThrow({ where: { workflowInstanceId: id }, include: { workflow: true, case: true } });
   const status = request.workflow!.status;
   if (status === 'PENDING' || request.status !== 'PENDING') return;
   if (status === 'APPROVED') {
-    if (request.contractRequired && request.submittedContractFiles === null) await createSealRequest(tx, request, actor.actorUserId);
+    if (request.contractRequired) {
+      const amount = recordedContractAmount(confirmation);
+      check(amount, '请输入确认合同金额（最多两位小数）');
+      const registered = await caseRegistrationAmount(tx, request.case);
+      const submitted = approvalContractAmount(request.workflow!.content).amount;
+      check(registered && amount.eq(registered) && (!submitted || submitted.eq(registered)),
+        '金额不一致，请驳回后由申请人核对案件管理表中的登记约定金额', 409);
+      check(request.sealReviewerId, '请驳回后重新提交并指定用章管理员', 409);
+      const originals = await sealPrintContracts(tx, request.tableId, request.caseId);
+      const submittedFiles = Array.isArray(request.submittedContractFiles) ? request.submittedContractFiles : undefined;
+      const files = originals.length ? originals : submittedFiles as {id: string; fileName: string}[] | undefined;
+      await createSealRequest(tx, request, actor.actorUserId, { amount, files });
+      await tx.operationLog.create({ data: { userId: actor.actorUserId, action: 'CASE_CONTRACT_AMOUNT_CONFIRMED',
+        targetType: 'CASE', targetId: request.caseId,
+        newValues: JSON.stringify({ workflowInstanceId: id, amount: amount.toFixed(2) }) } });
+    }
     // Workflow approval and acceptance commit atomically; a retry must never accept twice.
     const changed = await tx.case.updateMany({ where: { id: request.caseId, deletedAt: null, status: 'PENDING', version: request.caseVersion },
       data: { status: 'ACCEPTED', version: { increment: 1 }, updatedBy: actor.actorUserId } });
     check(changed.count === 1, '案件内容或状态已变化，请刷新', 409);
-    if (!request.contractRequired || request.submittedContractFiles === null) await createFinanceHandoff(tx, request.caseId, request.id, request.submittedBy);
+    await createFinanceHandoff(tx, request.caseId, request.id, request.submittedBy);
     await tx.operationLog.create({ data: { userId: actor.actorUserId, action: 'CASE_STATUS', targetType: 'CASE', targetId: request.caseId,
       oldValues: JSON.stringify({ status: 'PENDING', version: request.caseVersion }),
       newValues: JSON.stringify({ status: 'ACCEPTED', version: request.caseVersion + 1, workflowInstanceId: id }), ip: actor.ip } });

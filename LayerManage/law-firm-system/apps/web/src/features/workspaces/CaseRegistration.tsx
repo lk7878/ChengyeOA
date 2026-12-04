@@ -67,7 +67,7 @@ export default function CaseRegistration({ tableId, caseId, disabled, onChanged 
           {revoked && detail.canSubmit && !resubmitting && <Button onClick={() => setResubmitting(true)}>重新提交登记</Button>}
           {detail.recall && <Typography.Paragraph>你可以直接撤销本次已通过的登记审批，填写撤销原因即可，无需选择其他案件管理员。</Typography.Paragraph>}
           {showSubmitForm ? <>
-            <Typography.Paragraph>提交当前已保存的登记信息，审批通过后受理案件。无需签署合同的直接转财务；需要签署的由案件管理员核对最终文本和金额后发起用章并转财务。审批期间不能修改，退回或撤回后可修改并重新提交。</Typography.Paragraph>
+            <Typography.Paragraph>提交当前已保存的登记信息，审批通过后受理案件。无需签署合同的直接转财务；需要签署的由案件管理员核对合同和金额，审批通过后自动发起用章并转财务。审批期间不能修改，退回或撤回后可修改并重新提交。</Typography.Paragraph>
             <label htmlFor={`case-reviewer-${caseId}`}>案件管理员</label>
             <Select id={`case-reviewer-${caseId}`} aria-label="案件管理员" style={{ width: '100%' }} value={reviewer} onChange={setReviewer} options={detail.reviewers.map(u => ({ value: u.id, label: u.label }))} placeholder="选择案件管理员" />
             <label>是否需要签署合同</label><Select aria-label="是否需要签署合同" style={{width:'100%'}} disabled={!!detail.signing || !detail.needsNumber} value={contractRequired===undefined?undefined:contractRequired?'需要签署':'无需签署'} onChange={v=>setContractRequired(v==='需要签署')} options={[{value:'需要签署'},{value:'无需签署'}]} />

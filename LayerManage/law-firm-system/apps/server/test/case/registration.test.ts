@@ -117,14 +117,22 @@ test('lawyer registration freezes submitted content; designated manager rejects,
     const fourth = await service.submit(table.id, row.id, { ...sealInput, version: edited.version, reviewerId: manager.userId });
     const finalReview = await review.detail(fourth.workflowInstanceId);
     const decisionKey = key();
-    await review.act(finalReview.id, { action: 'APPROVE', version: finalReview.version }, decisionKey);
+    const approvalInput = { action: 'APPROVE', version: finalReview.version, confirmedContractAmount: '45000.0' };
+    assert.deepEqual(finalReview.registrationAmountReview, { amount: '45000.00', canEdit: true });
+    assert.equal((await wf.detail(finalReview.id)).registrationAmountReview?.canEdit, false);
+    await assert.rejects(review.act(finalReview.id, { action: 'APPROVE', version: finalReview.version }, key()), /请输入确认合同金额/);
+    await assert.rejects(review.act(finalReview.id, { ...approvalInput, confirmedContractAmount: '44999.99' }, key()), /金额不一致/);
+    assert.equal((await review.detail(finalReview.id)).status, 'PENDING');
+    assert.equal(await db.caseSealRequest.count(), 0);
+    assert.equal(await db.caseFinanceTask.count(), 0);
+    const approved = await review.act(finalReview.id, approvalInput, decisionKey);
+    assert.equal(approved.confirmedContractAmount, '45000.00');
+    assert.equal(approved.contractReview?.canConfirm, false);
     const confirmService=new CaseRegistrationService(db,manager);
     const finalText={fileName:'审定合同.txt',fileType:'text/plain',category:'合同附件',base64:Buffer.from('测试合同文本').toString('base64')};
     const confirmInput={amount:'45000',fileIds:[],attachments:[finalText]};
-    assert.equal(await db.caseSealRequest.count(),0);
     await assert.rejects(service.confirmContract(finalReview.id,confirmInput));
-    await assert.rejects(confirmService.confirmContract(finalReview.id,{amount:'45000',fileIds:[]}));
-    await confirmService.confirmContract(finalReview.id,confirmInput);
+    await assert.rejects(confirmService.confirmContract(finalReview.id,confirmInput));
     const accepted = await db.case.findUniqueOrThrow({ where: { id: row.id } });
     assert.equal(accepted.status, 'ACCEPTED');
     assert.equal(accepted.version, row.version + 1);
@@ -133,7 +141,7 @@ test('lawyer registration freezes submitted content; designated manager rejects,
     const approvedGrid=await editor.record(table.id,row.id);
     assert.equal(approvedGrid.record.values[schema.fields.find(f=>f.options.businessKey==='intake.region')!.id],'已审核地区');
     assert.equal((await db.caseRegistration.findUniqueOrThrow({ where: { workflowInstanceId: finalReview.id } })).status, 'APPROVED');
-    await review.act(finalReview.id, { action: 'APPROVE', version: finalReview.version }, decisionKey);
+    await review.act(finalReview.id, approvalInput, decisionKey);
     assert.equal((await db.case.findUniqueOrThrow({ where: { id: row.id } })).version, accepted.version);
     assert.equal(await db.operationLog.count({ where: { targetId: row.id, action: 'CASE_STATUS' } }), 1);
     assert.equal((await service.detail(table.id, row.id)).canSubmit, false);
@@ -152,6 +160,18 @@ test('lawyer registration freezes submitted content; designated manager rejects,
     assert.equal((task.snapshot as {intake:{caseSource:string}}).intake.caseSource,'门市');
     assert.equal((await editor.record(table.id,row.id)).record.writable,false);
     const seal = new CaseSealService(db,sealer);
+    assert.deepEqual((await seal.detail(task.id)).snapshot.files.map(file => file.id).sort(), [...printIds].sort());
+    const printFolder = path.resolve('var/storage/collaboration');
+    await fs.mkdir(printFolder, { recursive: true });
+    const printPath = path.join(printFolder, printIds[0]);
+    await fs.writeFile(printPath, '合成打印原件');
+    try {
+      assert.equal(Buffer.from((await seal.file(task.id, printIds[0])).base64, 'base64').toString(), '合成打印原件');
+      await assert.rejects(new CaseSealService(db, otherSealer).file(task.id, printIds[0]));
+      await assert.rejects(seal.file(task.id, key()), /文件不属于/);
+    } finally {
+      await fs.rm(printPath);
+    }
     await assert.rejects(new CaseSealService(db,lawyer).detail(task.id));
     await assert.rejects(new CaseSealService(db,otherSealer).detail(task.id));
     assert.equal((await new CaseSealService(db,otherSealer).list({})).total,0);
@@ -269,8 +289,7 @@ test('lawyer registration freezes submitted content; designated manager rejects,
     const resubmitted = await service.submit(table.id, row.id, { contractRequired:true, version: changed.version, reviewerId: manager.userId, sealReviewerId: sealer.userId });
     await assert.rejects(recall.recall(table.id, row.id, recallInput), /新的登记申请/);
     const newReview = await review.detail(resubmitted.workflowInstanceId);
-    await review.act(newReview.id, { action: 'APPROVE', version: newReview.version }, key());
-    await confirmService.confirmContract(newReview.id,confirmInput);
+    await review.act(newReview.id, { action: 'APPROVE', version: newReview.version, confirmedContractAmount: '45000' }, key());
     assert.equal((await finance.list({})).total, 1);
     assert.equal((await db.caseFinanceTask.findUniqueOrThrow({ where: { caseId: row.id } })).id, financeTask.id);
     assert.notEqual((await db.caseFinanceTask.findUniqueOrThrow({ where: { caseId: row.id } })).registrationId, financeTask.registrationId);
@@ -305,8 +324,7 @@ test('lawyer registration freezes submitted content; designated manager rejects,
     await assert.rejects(service.submit(table.id, free.id, freeInput), /为零的原因/);
     const freeSubmission = await service.submit(table.id, free.id, { ...freeInput, zeroAmountReason: '测试法律援助' });
     const freeReview = await review.detail(freeSubmission.workflowInstanceId);
-    await review.act(freeReview.id, { action: 'APPROVE', version: freeReview.version }, key());
-    await confirmService.confirmContract(freeReview.id,{...confirmInput,amount:'0'});
+    await review.act(freeReview.id, { action: 'APPROVE', version: freeReview.version, confirmedContractAmount: '0' }, key());
     const freeSeal = await db.caseSealRequest.findUniqueOrThrow({ where: { caseId: free.id } });
     await seal.returnText(freeSeal.id,{version:freeSeal.version,reason:'测试文本换版'});
     await assert.rejects(seal.stamp(freeSeal.id,{version:freeSeal.version,attachments:[sealedFile]}));
