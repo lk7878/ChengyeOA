@@ -343,7 +343,7 @@ export default function VisualApprovals() {
     <Table
       rowKey="id"
       dataSource={rows}
-      pagination={{ current: page, pageSize: 30, total, onChange: setPage }}
+      pagination={{ current: page, pageSize: 10, showSizeChanger: false, total, onChange: setPage }}
       columns={[
         { title: '审批标题', dataIndex: 'title' },
         { title: '发起人', dataIndex: 'applicantId', render: user },

@@ -94,10 +94,11 @@ export default function CaseSealsPage() {
           <Form.Item name="reason" label="更正原因" rules={[{required:true,whitespace:true}]}><Input maxLength={500}/></Form.Item>
           <Button htmlType="submit" loading={busy}>保存编号更正</Button>
         </Form>}
-        <List header="审定合同文本" dataSource={detail.snapshot.files} locale={{emptyText:'未上传材料'}} renderItem={f=>
+        <List header={<strong>合同（未盖章版）</strong>} dataSource={detail.snapshot.files} locale={{emptyText:'未上传材料'}} renderItem={f=>
           <List.Item actions={[<Button key="download" type="link" onClick={() => void download(f)}>下载</Button>]}>
             <FilePreviewButton link name={f.fileName} url={`/api/v1/case-seals/${detail.id}/files/${f.id}`}>{f.fileName}</FilePreviewButton>
           </List.Item>}/>
+        <Typography.Title level={5}>合同（盖章版）</Typography.Title>
         {detail.status==='PENDING'?<>
           <Typography.Paragraph>完成线下盖章后，上传盖章合同并确认。所有文件合计不超过 10 MB。</Typography.Paragraph>
           <Upload beforeUpload={()=>false} multiple fileList={files} onChange={({fileList})=>setFiles(fileList)} disabled={busy} accept=".pdf,.doc,.docx,.png,.jpg,.jpeg"><Button>上传盖章合同</Button></Upload>
