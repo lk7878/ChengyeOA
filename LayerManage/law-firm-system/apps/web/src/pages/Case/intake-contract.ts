@@ -59,6 +59,7 @@ export const INTAKE_FIELDS = [
   ['terminated', '是否解除合同', 'select', '到款退款'],
   ['nextPaymentDate', '预计下次补款时间', 'datetime', '到款退款'],
   ['conversionStaffId', '销转人员', 'user', '案件信息'],
+  ['contractSigning', '是否需要签署合同', 'select', '基本信息'],
   ['contractMissing', '合同未回', 'boolean', '基本信息'],
   ['remark', '备注', 'text', '基本信息'],
   ['materialLink', '案件材料链接', 'text', '案件信息'],
@@ -70,6 +71,7 @@ export const INTAKE_FIELDS = [
   ['outstandingAmount', '待补款金额', 'formulaNumber', '到款退款'],
 ] as const;
 export const INTAKE_OPTIONS: Record<string, readonly string[]> = {
+  contractSigning: ['需要签署', '无需签署'],
   caseCategory: ['刑事', '民事', '行政', '商事', '执行', '国家赔偿', '法律援助', '非诉'],
   agencyProcedure: [
     '一审',
@@ -155,7 +157,7 @@ export function intakeSelections(value: unknown): string[] {
 }
 
 export const CASE_FIELD_ORDER = [
-  'caseNo', 'intake.contractMissing', 'intake.signedDate', 'intake.contractNumber',
+  'caseNo', 'intake.contractSigning', 'intake.signedDate', 'intake.contractNumber',
   'customerName', 'intake.caseSource', 'intake.region', 'intake.customerPhone', 'intake.opposingParty',
   'intake.caseCategory', 'caseType', 'intake.agencyProcedure', 'intake.feeCollectionMethod',
   'intake.fixedAgencyFee', 'intake.baseAgencyFee', 'intake.riskAgencyAmount', 'intake.riskAgencyRatio',

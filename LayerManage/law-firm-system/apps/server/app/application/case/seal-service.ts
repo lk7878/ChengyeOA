@@ -1,5 +1,4 @@
-import { approvalContractAmount, recordedContractAmount, registeredAgencyFee, registrationContractAmount } from './registration-fee';
-import { assertNoContractFinancialObligations } from '../contract/contract-amount-correction';
+import { approvalContractAmount, registrationContractAmount } from './registration-fee';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Prisma, PrismaClient, CaseRegistration } from '@prisma/client';
@@ -30,7 +29,7 @@ export async function sealReviewers(db: DB) {
   return users.map(u => ({ id: u.id, label: `${u.employee?.name || u.username}（${u.username}）` }));
 }
 
-export async function createSealRequest(tx: Prisma.TransactionClient, request: CaseRegistration, actorId: string) {
+export async function createSealRequest(tx: Prisma.TransactionClient, request: CaseRegistration, actorId: string, review?: {amount: Prisma.Decimal; files:{id:string;fileName:string}[]}) {
   const row = await tx.case.findUniqueOrThrow({ where: { id: request.caseId }, include: { files: { where: { retiredAt: null } }, contract: true } });
   // Historical pending approvals created before this workflow retain their previous behavior.
   if (!request.sealReviewerId) return;
@@ -45,7 +44,7 @@ export async function createSealRequest(tx: Prisma.TransactionClient, request: C
   check(assignee, '印章管理员已停用或权限已撤销，请退回后重新选择', 409);
   const intake = (row.intakeData ?? {}) as Record<string, string>;
   const workflow = await tx.workflowInstance.findUniqueOrThrow({ where: { id: request.workflowInstanceId! } });
-  const approvedAmount = approvalContractAmount(workflow.content).amount ?? registrationContractAmount(intake, row.fee);
+  const approvedAmount = review?.amount ?? approvalContractAmount(workflow.content).amount ?? registrationContractAmount(intake, row.fee);
   let contract = row.contract;
   if (!contract) {
     const contractNo = await allocateRegistrationNumber(tx, row.id, request.numberCode || '');
@@ -61,10 +60,11 @@ export async function createSealRequest(tx: Prisma.TransactionClient, request: C
     // The applicant receives access only to the contract generated from this registration.
     await tx.contractReadGrant.create({ data: { userId: request.submittedBy, contractId: contract.id } });
   }
+  if (review) check(contract.amount.eq(review.amount), '确认金额与已关联合同不一致，请先完成合同金额更正',409);
   const snapshot = { registration: workflow.content, intake, caseNo: row.caseNo, title: row.title,
-    files: row.files.map(f => ({ id: f.id, fileName: f.fileName, fileSize: f.fileSize, category: f.category })) };
+    confirmedAmount: review?.amount.toFixed(2) ?? approvedAmount?.toFixed(2) ?? null, files: review?.files ?? row.files.map(f => ({ id: f.id, fileName: f.fileName, fileSize: f.fileSize, category: f.category })) };
   const existing = await tx.caseSealRequest.findUnique({ where: { caseId: row.id } });
-  check(!existing || existing.status === 'RECALLED', '该案件已有有效的盖章待办', 409);
+  check(!existing || existing.status === 'RECALLED' || (existing.registrationId===request.id && existing.status==='TEXT_RETURNED'), '该案件已有有效的盖章待办', 409);
   const data = { registrationId: request.id, assigneeId: request.sealReviewerId, submittedBy: request.submittedBy,
     snapshot: snapshot as Prisma.InputJsonValue, status: 'PENDING' };
   const task = await tx.caseSealRequest.upsert({ where: { caseId: row.id },
@@ -74,15 +74,9 @@ export async function createSealRequest(tx: Prisma.TransactionClient, request: C
     oldValues: JSON.stringify(existing), newValues: JSON.stringify({ registrationId: request.id, snapshot, status: 'PENDING' }) } });
   await tx.notification.create({ data: { userId: request.sealReviewerId, type: 'TASK', title: '案件合同待核对盖章',
     content: `${row.caseNo} · ${contract.contractNo}`, relatedId: task.id, relatedType: 'CASE_SEAL',
-    routeUrl: `/case-seals?request=${task.id}`, deduplicationKey: `case-seal:${task.id}:${request.id}` } });
+    routeUrl: `/case-seals?request=${task.id}`, deduplicationKey: `case-seal:${task.id}:${request.id}:${task.version}` } });
   await tx.operationLog.create({ data: { userId: actorId, action: 'CASE_CONTRACT_ISSUED', targetType: 'CASE', targetId: row.id,
     newValues: JSON.stringify({ contractId: contract.id, contractNo: contract.contractNo, sealRequestId: task.id }) } });
-}
-
-function sealAmounts(snapshot: Prisma.JsonValue) {
-  const saved = snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot) ? snapshot : {};
-  const approval = approvalContractAmount(saved.registration ?? null);
-  return { ...approval, amount: approval.amount ?? registeredAgencyFee(saved.intake) };
 }
 
 export class CaseSealService {
@@ -113,12 +107,13 @@ export class CaseSealService {
   }
   async detail(id: string) {
     const row = await this.access(id);
-    const approved = sealAmounts(row.snapshot);
+    const snapshot = row.snapshot as {caseNo:string;title:string;files?:{id:string;fileName:string;category?:string}[]};
     const changes = await this.db.operationLog.findMany({ where: { targetId: id, targetType: 'CASE_SEAL' }, orderBy: { createdAt: 'asc' }, select: { action: true, oldValues: true, newValues: true, createdAt: true } });
-    return { id: row.id, caseId: row.caseId, version: row.version, status: row.status, canCorrectNumber: row.status === 'PENDING' && row.contract.status === 'PENDING_SIGN', canChangeAttachments: row.status === 'STAMPED' && ['ACCEPTED','PROCESSING'].includes(row.case.status), contractNo: row.contract.contractNo, snapshot: row.snapshot,
-      approvedAmount: approved.amount?.toFixed(2) ?? null, contractAmount: row.contract.amount.toFixed(2), zeroAmountReason: approved.zeroReason,
-      retiredFiles: await this.db.caseFile.findMany({ where: { caseId: row.caseId, retiredAt: { not: null } }, select: { id: true, fileName: true, fileType: true, retiredAt: true } }),
-      stampedAt: row.stampedAt, stampedFiles: await this.db.caseFile.findMany({ where: { caseId: row.caseId, id: { in: row.stampedFileIds as string[] } }, select: { id: true, fileName: true, fileType: true } }), changes };
+    return { id: row.id, caseId: row.caseId, version: row.version, status: row.status, canReturnText: row.status==='PENDING' && Array.isArray((await this.db.caseRegistration.findUniqueOrThrow({where:{id:row.registrationId},select:{submittedContractFiles:true}})).submittedContractFiles), canCorrectNumber: row.status === 'PENDING' && row.contract.status === 'PENDING_SIGN', canChangeAttachments: row.status === 'STAMPED' && ['ACCEPTED','PROCESSING'].includes(row.case.status), contractNo: row.contract.contractNo, snapshot: {caseNo:snapshot.caseNo,title:snapshot.title,files:(snapshot.files??[]).filter(f=>!f.category || f.category==='合同附件').map(({id,fileName})=>({id,fileName}))},
+      retiredFiles: await this.db.caseFile.findMany({ where: { caseId: row.caseId, category: '合同附件', retiredAt: { not: null } }, select: { id: true, fileName: true, fileType: true, retiredAt: true } }),
+      stampedAt: row.stampedAt, stampedFiles: await this.db.caseFile.findMany({ where: { caseId: row.caseId, id: { in: row.stampedFileIds as string[] } }, select: { id: true, fileName: true, fileType: true } }), changes: changes.map(c => ({action:c.action,createdAt:c.createdAt,
+        oldValues:c.action==='CASE_CONTRACT_NUMBER_CORRECT'?JSON.stringify({number:JSON.parse(c.oldValues||'{}').number}):null,
+        newValues:['CASE_CONTRACT_NUMBER_CORRECT','CASE_SEAL_ATTACHMENTS_CHANGED'].includes(c.action)?JSON.stringify({number:JSON.parse(c.newValues||'{}').number,reason:JSON.parse(c.newValues||'{}').reason}):null})) };
   }
   async forCase(caseId: string) {
     const actor = await this.auth();
@@ -171,6 +166,22 @@ export class CaseSealService {
       });
     } catch (error) { cleanAttachments(files); throw error; }
   }
+  async returnText(id:string,input:{version:number;reason:string}) {
+    assertExactKeys(input,['version','reason']);
+    check(typeof input.reason==='string' && input.reason.trim().length>0 && input.reason.length<=500,'请填写换版原因');
+    return this.db.$transaction(async tx=>{
+      const row=await this.access(id,tx);
+      await tx.$queryRaw`SELECT id FROM contract WHERE id=${row.contractId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM "case" WHERE id=${row.caseId} FOR UPDATE`;
+      const registration=await tx.caseRegistration.findUniqueOrThrow({where:{id:row.registrationId}});
+      check(registration.status==='APPROVED' && Array.isArray(registration.submittedContractFiles),'历史登记请由原审批人撤销后重新送审',409);
+      const changed=await tx.caseSealRequest.updateMany({where:{id,status:'PENDING',version:input.version},data:{status:'TEXT_RETURNED',version:{increment:1}}});
+      check(changed.count===1,'待办已变化，请刷新',409);
+      await tx.operationLog.create({data:{userId:this.actor.userId,targetType:'CASE_SEAL',targetId:id,action:'CASE_SEAL_TEXT_RETURNED',newValues:JSON.stringify({reason:input.reason.trim(),registrationId:registration.id})}});
+      await tx.notification.create({data:{userId:registration.reviewerId,type:'TASK',title:'合同文本需重新审定',content:input.reason.trim(),relatedId:id,relatedType:'CASE_SEAL',routeUrl:'/approvals?instance='+registration.workflowInstanceId}});
+      return {saved:true};
+    });
+  }
   async correctNumber(id: string, input: { version: number; number: string; reason: string }) {
     assertExactKeys(input, ['version', 'number', 'reason']);
     const number = validateRegistrationNumber(input.number);
@@ -198,8 +209,8 @@ export class CaseSealService {
       return { saved: true };
     });
   }
-  async stamp(id: string, input: { version: number; attachments: unknown; signedAmount?: string; amountReason?: string }) {
-    assertExactKeys(input, ['version', 'attachments', 'signedAmount', 'amountReason']);
+  async stamp(id: string, input: { version: number; attachments: unknown }) {
+    assertExactKeys(input, ['version', 'attachments']);
     await this.access(id);
     check(Number.isInteger(input.version), '版本无效');
     const files = prepareAttachments(input.attachments);
@@ -213,24 +224,9 @@ export class CaseSealService {
         const row = await this.access(id, tx);
         check(row.status === 'PENDING' && row.version === input.version, '待办已变化或已盖章，请刷新', 409);
         check(['ACCEPTED','PROCESSING'].includes(row.case.status), '当前案件状态不允许盖章', 409);
-        const amount = recordedContractAmount(input.signedAmount);
-        check(amount, '请填写签署合同约定的实际金额');
-        const approved = sealAmounts(row.snapshot);
-        const amountReason = typeof input.amountReason === 'string' ? input.amountReason.trim() : '';
-        check(amountReason.length <= 300, '金额核对说明最多 300 字');
-        const differs = !row.contract.amount.eq(amount) || (approved.amount !== null && !approved.amount.eq(amount));
-        if (differs || (amount.isZero() && !approved.zeroReason)) {
-          check(amountReason, '请填写金额差异或签署金额为零的核对说明');
-        }
-        if (!row.contract.amount.eq(amount)) {
-          check(row.contract.status === 'PENDING_SIGN' && row.contract.receivedAmount.isZero(),
-            '请先通过合同金额更正或变更流程处理已签署合同', 409);
-          await assertNoContractFinancialObligations(tx, row.contractId);
-          await tx.operationLog.create({ data: { userId: this.actor.userId, targetType: 'CONTRACT', targetId: row.contractId,
-            action: 'CONTRACT_AMOUNT_VERIFIED_AT_SEAL', oldValues: JSON.stringify({ amount: row.contract.amount.toFixed(2) }),
-            newValues: JSON.stringify({ amount: amount.toFixed(2), approvedAmount: approved.amount?.toFixed(2), reason: amountReason, sealId: id }),
-          } });
-        }
+        const approval = row.snapshot as {confirmedAmount?:string;registration?:Prisma.JsonValue};
+        const confirmed = approval.confirmedAmount ?? approvalContractAmount(approval.registration ?? null).amount?.toFixed(2);
+        check(!confirmed || row.contract.amount.eq(confirmed),'审定金额已变化，请交案件管理员重新确认',409);
         const ids: string[] = [];
         for (const file of files) {
           const saved = await tx.caseFile.create({ data: { caseId: row.caseId, fileName: file.fileName, fileType: file.fileType,
@@ -239,11 +235,10 @@ export class CaseSealService {
         }
         await tx.caseFile.updateMany({ where: { caseId: row.caseId, id: { in: row.stampedFileIds as string[] } }, data: { retiredAt: new Date() } });
         await tx.caseSealRequest.update({ where: { id }, data: { status: 'STAMPED', stampedBy: this.actor.userId, stampedAt: new Date(), stampedFileIds: ids, version: { increment: 1 } } });
-        if (row.contract.status === 'PENDING_SIGN') await tx.contract.update({ where: { id: row.contractId }, data: { amount, status: 'SIGNED', version: { increment: 1 }, updatedBy: this.actor.userId } });
+        if (row.contract.status === 'PENDING_SIGN') await tx.contract.update({ where: { id: row.contractId }, data: { status: 'SIGNED', version: { increment: 1 }, updatedBy: this.actor.userId } });
         await tx.case.update({ where: { id: row.caseId }, data: { version: { increment: 1 }, updatedBy: this.actor.userId } });
         await tx.operationLog.create({ data: { userId: this.actor.userId, action: 'CASE_CONTRACT_STAMPED', targetType: 'CASE_SEAL', targetId: id,
-          newValues: JSON.stringify({ contractNo: row.contract.contractNo, fileIds: ids, signedAmount: amount.toFixed(2),
-            approvedAmount: approved.amount?.toFixed(2), amountReason: amountReason || approved.zeroReason }) } });
+          newValues: JSON.stringify({ contractNo: row.contract.contractNo, fileIds: ids, signedAmount: row.contract.amount.toFixed(2) }) } });
         await tx.notification.create({ data: { userId: row.submittedBy, type: 'TASK', title: '案件合同已盖章', content: row.contract.contractNo, relatedId: id, relatedType: 'CASE_SEAL', routeUrl: '/cases', deduplicationKey: `case-stamped:${id}:${row.registrationId}` } });
         await notifyDeliveryChange(tx, row.submittedBy, row.caseId);
         return { saved: true };
@@ -254,7 +249,7 @@ export class CaseSealService {
     const row = await this.access(id);
     const snapshot = row.snapshot as { files?: { id: string }[] };
     const file = await this.db.caseFile.findFirst({ where: { id: fileId, caseId: row.caseId } });
-    check([...(snapshot.files || []).map(f => f.id), ...row.stampedFileIds as string[]].includes(fileId) || !!file?.retiredAt, '文件不属于此盖章待办', 404);
+    check(file && ['合同附件', '审定合同'].includes(file.category ?? '') && ([...(snapshot.files || []).map(f => f.id), ...row.stampedFileIds as string[]].includes(fileId) || !!file.retiredAt), '文件不属于此盖章待办', 404);
     check(file && path.basename(file.filePath) === file.filePath, '文件不存在', 404);
     const buffer = await fs.readFile(path.join(process.cwd(), 'var/storage/case-files', file.filePath));
     return { fileName: file.fileName, fileType: file.fileType, base64: buffer.toString('base64') };

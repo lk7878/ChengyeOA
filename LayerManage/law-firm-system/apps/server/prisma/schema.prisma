@@ -2758,6 +2758,7 @@ model WorkflowInstance {
 
 // Registration snapshots are reviewed through the existing approval inbox.
 model CaseRegistration {
+  submittedContractFiles Json?
   financeTask CaseFinanceTask?
   contractRequired Boolean @default(true)
   numberCode String?

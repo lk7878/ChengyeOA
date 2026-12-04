@@ -24,6 +24,16 @@ import { RowComments } from '../application/collaboration/row-comments';
 import { exact, fail, text } from '../application/collaboration/collaboration-policy';
 
 export default class CollaborationController extends Controller {
+  async confirmRegistrationContract() {
+    this.respond(await new CaseRegistrationService(this.ctx.prisma,this.ctx.state.authorization).confirmContract(this.ctx.params.id,this.ctx.request.body));
+  }
+  async registrationContractFile() {
+    const service = new CaseRegistrationService(this.ctx.prisma,this.ctx.state.authorization);
+    const file = await service.submittedFile(this.ctx.params.id,this.ctx.params.fileId);
+    const bytes = await fs.readFile(path.join(process.cwd(),'var/storage/case-files',file.filePath));
+    if(this.ctx.query.preview==='1') return servePreview(this.ctx,file.fileName,bytes);
+    this.ctx.attachment(file.fileName); this.ctx.body=bytes;
+  }
   async recallCaseRegistration() { this.respond(await new RegistrationRecallService(this.ctx.prisma, this.ctx.state.authorization).recall(this.ctx.params.tableId, this.ctx.params.recordId, this.ctx.request.body)); }
   async caseRegistration() { this.respond(await new CaseRegistrationService(this.ctx.prisma, this.ctx.state.authorization).detail(this.ctx.params.tableId, this.ctx.params.recordId)); }
   async submitCaseRegistration() { this.respond(await new CaseRegistrationService(this.ctx.prisma, this.ctx.state.authorization).submit(this.ctx.params.tableId, this.ctx.params.recordId, this.ctx.request.body)); }

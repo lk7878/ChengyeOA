@@ -7,6 +7,7 @@ import { Alert, Button, Input, Select, Space, Statistic, Table, Tabs, Tag, messa
 import DraggableModal from '@/components/DraggableModal';
 import { useAuthStore } from '@/stores/authStore';
 import WorkflowDesigner from './WorkflowDesigner';
+import RegistrationContractReview from './RegistrationContractReview';
 import WorkflowForm, { RecordPicker } from './WorkflowForm';
 import type { RefundReference } from './RelationPicker';
 import ApprovalPrint from './ApprovalPrint';
@@ -709,7 +710,7 @@ export default function VisualApprovals() {
                 </Button>
               </p>
             )}
-            <div className="wf-summary">
+            {!detail.contractReview && <div className="wf-summary">
               {(detail.snapshot.settings?.summaryFields?.length
                 ? detail.snapshot.settings.summaryFields
                 : detail.snapshot.fields.slice(0, 3).map((f) => f.key)
@@ -722,7 +723,7 @@ export default function VisualApprovals() {
                   </div>
                 ) : null;
               })}
-            </div>
+            </div>}
             {detail.syncStatus === 'FAILED' && (
               <Alert
                 type="error"
@@ -747,7 +748,7 @@ export default function VisualApprovals() {
                   children: (
                     <>
                       <WorkflowForm
-                        fields={detail.snapshot.fields}
+                        fields={detail.contractReview ? detail.snapshot.fields.filter(f=>f.key!=='contractAmount') : detail.snapshot.fields}
                         values={draft}
                         onChange={setDraft}
                         users={options.users}
@@ -756,6 +757,7 @@ export default function VisualApprovals() {
                         relationSnapshots={detail.relationSnapshots}
                         onRefundReady={pending && node?.type === 'START' && apply ? setReturnedRefund : undefined}
                       />
+                      {detail.contractReview && <RegistrationContractReview key={detail.id} detail={detail} onSaved={()=>open(detail.id)}/>}
                       {pending && (process || (node?.type === 'START' && apply)) && (
                         <div className="wf-actions">
                           <Input.TextArea

@@ -1,6 +1,6 @@
 import RegistrationRecallAction, { type RecallInfo } from './RegistrationRecallAction';
 import { useState } from 'react';
-import { Alert, Button, Checkbox, Input, List, Select, Space, Spin, Tag, Typography } from 'antd';
+import { Alert, Button, Input, List, Select, Space, Spin, Tag, Typography } from 'antd';
 import { useNavigate } from 'react-router';
 import Modal from '@/components/DraggableModal';
 import { get, post } from './api';
@@ -8,6 +8,7 @@ import { requestErrorMessage as errorMessage } from '@/api/errors';
 interface Detail {
   recall?: RecallInfo | null;
   caseNo: string; title: string; version: number; canSubmit: boolean;
+  signing?:string|null;
   contractAmount: string | null;
   needsNumber: boolean; numberingOptions: {value:string;label:string}[]; sealReviewers: {id:string;label:string}[];
   reviewers: { id: string; label: string }[];
@@ -20,7 +21,7 @@ export default function CaseRegistration({ tableId, caseId, disabled, onChanged 
   const navigate = useNavigate();
   const [open, setOpen] = useState(false), [busy, setBusy] = useState(false);
   const [detail, setDetail] = useState<Detail>(), [reviewer, setReviewer] = useState<string>();
-  const [contractRequired, setContractRequired] = useState(true);
+  const [contractRequired, setContractRequired] = useState<boolean>();
   const [zeroAmountReason, setZeroAmountReason] = useState('');
   const [numberCode,setNumberCode] = useState<string>();
   const [sealReviewer,setSealReviewer] = useState<string>();
@@ -36,12 +37,12 @@ export default function CaseRegistration({ tableId, caseId, disabled, onChanged 
     setBusy(true); setError(''); setDetail(undefined); setReviewer(undefined); setResubmitting(false); setZeroAmountReason('');
     try {
       const data = await get<Detail>(url);
-      setDetail(data); setContractRequired(true); setNumberCode(undefined); setSealReviewer(data.sealReviewers.length === 1 ? data.sealReviewers[0].id : undefined);
+      setDetail(data); setContractRequired(data.signing ? data.signing === '需要签署' : data.needsNumber ? undefined : true); setNumberCode(undefined); setSealReviewer(data.sealReviewers.length === 1 ? data.sealReviewers[0].id : undefined);
       if (data.reviewers.length === 1) setReviewer(data.reviewers[0].id);
     } catch (e) { setError(errorMessage(e)); } finally { setBusy(false); }
   }
   async function submit() {
-    if (!showSubmitForm || !detail || !reviewer || contractIncomplete) return;
+    if (!showSubmitForm || !detail || !reviewer || contractRequired===undefined || contractIncomplete) return;
     setBusy(true); setError('');
     try {
       const result = await post<{ workflowInstanceId: string }>(url, { version: detail.version, reviewerId: reviewer, contractRequired,
@@ -56,7 +57,7 @@ export default function CaseRegistration({ tableId, caseId, disabled, onChanged 
     <Button size="small" disabled={disabled} onClick={() => { setOpen(true); void load(); }}>登记审批</Button>
     <Modal title="案件登记审批" open={open} onCancel={() => !busy && setOpen(false)} footer={<Space>
       <Button disabled={busy} onClick={() => setOpen(false)}>关闭</Button>
-      {showSubmitForm && <Button type="primary" loading={busy} disabled={!detail?.canSubmit || !reviewer || contractIncomplete} onClick={() => void submit()}>确认提交案件管理员</Button>}
+      {showSubmitForm && <Button type="primary" loading={busy} disabled={!detail?.canSubmit || !reviewer || contractRequired===undefined || contractIncomplete} onClick={() => void submit()}>确认提交案件管理员</Button>}
     </Space>}>
       {error && <Alert type="error" showIcon title={error} />}
       <Spin spinning={busy}>
@@ -66,10 +67,10 @@ export default function CaseRegistration({ tableId, caseId, disabled, onChanged 
           {revoked && detail.canSubmit && !resubmitting && <Button onClick={() => setResubmitting(true)}>重新提交登记</Button>}
           {detail.recall && <Typography.Paragraph>你可以直接撤销本次已通过的登记审批，填写撤销原因即可，无需选择其他案件管理员。</Typography.Paragraph>}
           {showSubmitForm ? <>
-            <Typography.Paragraph>提交当前已保存的登记信息，案件管理员审批通过后自动受理并生成财务待办。需要合同时分配合同编号并转交印章管理员；无需合同则直接转财务。审批期间不能修改，退回或撤回后可修改并重新提交。</Typography.Paragraph>
+            <Typography.Paragraph>提交当前已保存的登记信息，审批通过后受理案件。无需签署合同的直接转财务；需要签署的由案件管理员核对最终文本和金额后发起用章并转财务。审批期间不能修改，退回或撤回后可修改并重新提交。</Typography.Paragraph>
             <label htmlFor={`case-reviewer-${caseId}`}>案件管理员</label>
             <Select id={`case-reviewer-${caseId}`} aria-label="案件管理员" style={{ width: '100%' }} value={reviewer} onChange={setReviewer} options={detail.reviewers.map(u => ({ value: u.id, label: u.label }))} placeholder="选择案件管理员" />
-            {detail.needsNumber && <Checkbox checked={!contractRequired} onChange={e => setContractRequired(!e.target.checked)}>无需合同</Checkbox>}
+            <label>是否需要签署合同</label><Select aria-label="是否需要签署合同" style={{width:'100%'}} disabled={!!detail.signing || !detail.needsNumber} value={contractRequired===undefined?undefined:contractRequired?'需要签署':'无需签署'} onChange={v=>setContractRequired(v==='需要签署')} options={[{value:'需要签署'},{value:'无需签署'}]} />
             {contractRequired && <>
             {detail.contractAmount
               ? <Typography.Paragraph>提交审核的合同金额 {detail.contractAmount} 元</Typography.Paragraph>

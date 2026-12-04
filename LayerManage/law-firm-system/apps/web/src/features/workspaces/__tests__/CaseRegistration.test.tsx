@@ -15,9 +15,10 @@ test('no-contract registration can submit without a seal administrator and sends
   const changed = vi.fn();
   render(<MemoryRouter><CaseRegistration tableId="table" caseId="case" onChanged={changed} /></MemoryRouter>);
   fireEvent.click(screen.getByRole('button', { name: '登记审批' }));
-  const checkbox = await screen.findByRole('checkbox', { name: '无需合同' });
+  const select = await screen.findByRole('combobox', { name: '是否需要签署合同' });
   expect(screen.getByRole('button', { name: /确认提交案件管理员/ })).toBeDisabled();
-  fireEvent.click(checkbox);
+  fireEvent.mouseDown(select);
+  fireEvent.click(await screen.findByText('无需签署',{selector:'.ant-select-item-option-content'}));
   await waitFor(() => expect(screen.getByRole('button', { name: /确认提交案件管理员/ })).toBeEnabled());
   expect(screen.queryByRole('combobox', { name: '印章管理员' })).not.toBeInTheDocument();
   expect(screen.queryByRole('combobox', { name: '合同编号类别' })).not.toBeInTheDocument();

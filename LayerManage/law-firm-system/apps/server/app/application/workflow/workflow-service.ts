@@ -1229,7 +1229,7 @@ export class WorkflowService {
     const i = await this.db.workflowInstance.findUnique({
       where: { id },
       include: {
-        caseRegistration: { select: { tableId: true, caseId: true } },
+        caseRegistration: { select: { tableId:true, caseId:true, reviewerId:true, contractRequired:true, submittedContractFiles:true, id:true } },
         tasks: { orderBy: { createdAt: 'asc' } },
         logs: { orderBy: { createdAt: 'asc' } },
         deliveries: { select: { id: true, status: true, attempts: true, error: true } },
@@ -1274,6 +1274,12 @@ export class WorkflowService {
     void _refundVersion;
     return {
       ...view,
+      caseRegistration: i.caseRegistration ? {tableId:i.caseRegistration.tableId,caseId:i.caseRegistration.caseId} : null,
+      contractReview: i.caseRegistration && Array.isArray(i.caseRegistration.submittedContractFiles) ? {
+        files:i.caseRegistration.submittedContractFiles,
+        canConfirm:i.status==='APPROVED' && i.caseRegistration.contractRequired && i.caseRegistration.reviewerId===this.actor.userId &&
+          !await this.db.caseSealRequest.count({where:{registrationId:i.caseRegistration.id,status:{notIn:['RECALLED','TEXT_RETURNED']}}}),
+      } : null,
       registrationRecall: i.businessType === 'CASE_REGISTRATION' ? await registrationRecallInfo(this.db, this.actor, i.id) : null,
       payrollVoidStatus: i.businessType === 'PAYROLL' ? (await this.db.payrollVoidRequest.findFirst({
         where: { batch: { workflowInstanceId: i.id }, status: { in: ['PENDING', 'APPROVED'] } },

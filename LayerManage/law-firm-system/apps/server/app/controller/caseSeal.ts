@@ -9,6 +9,7 @@ export default class CaseSealController extends Controller {
   async forCase() { this.respond(await this.sealService().forCase(this.ctx.params.caseId)); }
   async attachments() { this.respond(await this.sealService().changeAttachments(this.ctx.params.id, this.ctx.request.body)); }
   async correct() { this.respond(await this.sealService().correctNumber(this.ctx.params.id, this.ctx.request.body)); }
+  async returnText() { this.respond(await this.sealService().returnText(this.ctx.params.id,this.ctx.request.body)); }
   async stamp() { this.respond(await this.sealService().stamp(this.ctx.params.id, this.ctx.request.body)); }
   async file() {
     const file = await this.sealService().file(this.ctx.params.id, this.ctx.params.fileId);
