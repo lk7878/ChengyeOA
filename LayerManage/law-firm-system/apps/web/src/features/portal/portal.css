@@ -256,7 +256,9 @@
   letter-spacing: 0.04em;
 }
 .portal-hero .portal-excerpt {
+  max-inline-size: clamp(min(100%, 18rem), 65%, 26rem);
   margin: 20px 0 8px;
+  overflow-wrap: anywhere;
   line-height: 1.95;
   font-size: 15px;
   opacity: 0.92;
