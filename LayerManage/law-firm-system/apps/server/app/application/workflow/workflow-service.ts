@@ -1,3 +1,5 @@
+import { registrationRiskFields, registrationRiskValue, usesRiskAgency } from '../case/registration-agency';
+import { recordFieldLevel } from '../collaboration/worksheet-roles';
 import { isPrintContractField } from '../case/seal-service';
 import { approvalContractAmount, caseRegistrationAmount, recordedContractAmount } from '../case/registration-fee';
 import { leaveDateFields, leaveDateRange } from '../../domain/workflow/leave-dates';
@@ -1305,12 +1307,59 @@ export class WorkflowService {
       throw error;
     }
   }
+  private async registrationRiskDetail(registration: { id: string; tableId: string; caseId: string; caseVersion: number; status: string },
+    sourceFields: FormField[], fields: FormField[], content: Values) {
+    if (!usesRiskAgency(content.agency)) return fields;
+    const riskKeys = new Set<string>(registrationRiskFields.map(field => field.key));
+    const withoutRisk = fields.filter(field => !riskKeys.has(field.key));
+    try {
+      const actor = await worksheetContext(this.db, this.actor, registration.tableId);
+      const collab = new CollaborationService(this.db, actor);
+      const { fields: worksheetFields, access } = await collab.tableAccess(registration.tableId);
+      if (access.rowIds && !access.rowIds.includes(registration.caseId)) return withoutRisk;
+      const allowed = registrationRiskFields.filter(({ intakeKey }) => worksheetFields.some(field =>
+        (field.options as Prisma.JsonObject)?.businessKey === 'intake.' + intakeKey &&
+        !(field.options as Prisma.JsonObject)?.worksheetMasked && recordFieldLevel(access, registration.caseId, field.id) >= 2));
+      if (!allowed.length) return withoutRisk;
+
+      const hasSnapshot = sourceFields.some(field => riskKeys.has(field.key));
+      let legacyIntake: Prisma.JsonObject | undefined;
+      if (!hasSnapshot) {
+        await collab.record(registration.tableId, registration.caseId);
+        // Older approvals only have agency type. Prefer the associated seal snapshot when it exists.
+        const seal = await this.db.caseSealRequest.findFirst({
+          where: { caseId: registration.caseId, registrationId: registration.id },
+          select: { snapshot: true },
+        });
+        legacyIntake = (seal?.snapshot as { intake?: Prisma.JsonObject } | undefined)?.intake;
+        if (!legacyIntake) {
+          const caseVersion = registration.caseVersion + (registration.status === 'APPROVED' ? 1 : 0);
+          const row = await this.db.case.findFirst({
+            where: { id: registration.caseId, version: caseVersion, deletedAt: null },
+            select: { intakeData: true },
+          });
+          legacyIntake = (row?.intakeData as Prisma.JsonObject | null) ?? undefined;
+        }
+      }
+      const riskFields: FormField[] = [];
+      for (const { key, label, type, intakeKey } of allowed) {
+        if (hasSnapshot && (!fields.some(field => field.key === key) || content[key] == null)) continue;
+        if (!hasSnapshot) content[key] = legacyIntake
+          ? registrationRiskValue(key, legacyIntake[intakeKey]) : '历史审批未记录';
+        riskFields.push({ key, label, type });
+      }
+      return withoutRisk.flatMap(field => field.key === 'agency' ? [field, ...riskFields] : [field]);
+    } catch (error) {
+      if ([403, 404].includes((error as { status?: number }).status ?? 0)) return withoutRisk;
+      throw error;
+    }
+  }
   async detail(id: string) {
     this.require('approval.read');
     const i = await this.db.workflowInstance.findUnique({
       where: { id },
       include: {
-        caseRegistration: { select: { tableId:true, caseId:true, reviewerId:true, contractRequired:true, submittedContractFiles:true, id:true } },
+        caseRegistration: { select: { tableId:true, caseId:true, reviewerId:true, contractRequired:true, submittedContractFiles:true, id:true, caseVersion:true, status:true } },
         tasks: { orderBy: { createdAt: 'asc' } },
         logs: { orderBy: { createdAt: 'asc' } },
         deliveries: { select: { id: true, status: true, attempts: true, error: true } },
@@ -1359,6 +1408,8 @@ export class WorkflowService {
     const seal = canFinishContract
       ? await this.db.caseSealRequest.findUnique({ where: { caseId: registration.caseId }, select: { status: true } })
       : null;
+    const detailFields = registration ? await this.registrationRiskDetail(registration, s.fields, fields, content) : fields;
+    const allowedDetailFields = new Set(detailFields.map(field => field.key));
     const pendingContractReview = i.status === 'PENDING' && registration?.contractRequired;
     const registrationCase = pendingContractReview
       ? await this.db.case.findUnique({ where: { id: registration.caseId }, select: { intakeData: true, fee: true, contractId: true } })
@@ -1396,13 +1447,13 @@ export class WorkflowService {
           : i.businessType === 'QUALITY_ANALYSIS'
             ? '/quality/special-analyses/' + encodeURIComponent(String((i.content as Values).analysisId))
             : undefined,
-      snapshot: { ...s, fields },
+      snapshot: { ...s, fields: detailFields },
       relationSnapshots: Object.fromEntries(fields.filter(f => f.type === 'relation' && f.key in content)
         .flatMap(f => {
           const saved = ((i.selections as Values)._relationSnapshots as RelationSnapshots | undefined)?.[f.key];
           return saved && saved.recordId === content[f.key] ? [[f.key, saved]] : [];
         })),
-      content,
+      content: Object.fromEntries(Object.entries(content).filter(([key]) => allowedDetailFields.has(key))),
       editable,
       caseRefundReview: Boolean(i.caseRefundRecordId),
       caseRefundChanges: i.applicantId === this.actor.userId && i.status === 'PENDING'

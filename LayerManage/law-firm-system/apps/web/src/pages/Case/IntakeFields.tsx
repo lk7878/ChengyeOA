@@ -31,6 +31,8 @@ export default function IntakeFields({
   const activeFields = INTAKE_FIELDS.filter(([key]) => CASE_FIELD_ORDER.includes('intake.' + key) &&
     ((key === 'caseSource' || key === 'contractSigning') && creating || key === 'businessDepartment' && !!businessDepartment || !worksheetFields ||
       worksheetFields.some(f => f.options.businessKey === 'intake.' + key)));
+  const agency = Form.useWatch(['intakeData', 'feeCollectionMethod']);
+  const riskAgency = agency === '半风险代理' || agency === '全风险代理';
   const procedure = Form.useWatch(['intakeData', 'agencyProcedure']);
   return (
     <>
@@ -59,7 +61,7 @@ export default function IntakeFields({
                       label={column?.name || label}
                       valuePropName={kind === 'boolean' ? 'checked' : 'value'}
                       rules={[
-                        ...((column?.required || (creating && key === 'contractSigning')) && !locked ? [{required:true}] : []),
+                        ...((column?.required || (creating && key === 'contractSigning')) && !locked ? [{ required: true, message: key === 'contractSigning' ? '请选择是否需要签署合同' : `请填写${column?.name || label}` }] : []),
                         ...(key === 'customProcedure'
                           ? [{ required: true, whitespace: true, message: '请输入自定义代理程序' }]
                           : []),
@@ -122,7 +124,8 @@ export default function IntakeFields({
                           }
                         />
                       ) : kind === 'textarea' ? (
-                        <Input.TextArea disabled={locked} aria-label={label} rows={2} maxLength={2000} />
+                        <Input.TextArea disabled={locked} aria-label={label} rows={2} maxLength={2000}
+                          placeholder={key === 'paymentTerms' && riskAgency ? '请填写合同约定的计费基数、比例和支付条件，如按实际收到赔偿款的 10% 支付' : undefined} />
                       ) : (
                         <Input
                           disabled={locked}

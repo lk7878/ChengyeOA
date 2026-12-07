@@ -150,9 +150,15 @@ test('case registrar can reject a mismatch or approve using the matching contrac
   const instance = {
     id: 'registration', title: '案件登记审批', businessType: 'CASE_REGISTRATION', version: 1, visit: 1,
     status: 'PENDING', applicantId: 'lawyer', currentNode: 'review', definitionVersion: 1,
-    snapshot: { fields: [{ key: 'contractAmount', label: '登记约定金额（元）', type: 'text' }],
+    snapshot: { fields: [
+      { key: 'agency', label: '代理方式', type: 'text' },
+      { key: 'riskAgencyRatio', label: '风险代理约定比例', type: 'text' },
+      { key: 'riskAgencyTerms', label: '风险代理费收费约定', type: 'textarea' },
+      { key: 'contractAmount', label: '登记约定金额（元）', type: 'text' },
+    ],
       edges: [], nodes: [{ id: 'review', name: '案件管理员审核', type: 'APPROVAL' }] },
-    content: { contractAmount: '100000.00' }, editable: [], logs: [], deliveries: [],
+    content: { contractAmount: '100000.00', agency: '半风险代理',
+      riskAgencyRatio: '10%', riskAgencyTerms: '按实际收到赔偿款的 10% 支付' }, editable: [], logs: [], deliveries: [],
     tasks: [{ id: 'task', assigneeId: 'route-test', status: 'PENDING', nodeId: 'review', visit: 1 }],
     registrationAmountReview: { amount: '100000.00', canEdit: true },
     registrationPrintFiles: { tableId: 'case-table', ids: [] },
@@ -164,6 +170,9 @@ test('case registrar can reject a mismatch or approve using the matching contrac
   const dialog = within(await screen.findByRole('dialog'));
   const amount = dialog.getByRole('textbox', { name: '确认合同金额（元）' });
   const approve = dialog.getByRole('button', { name: /同\s*意/ });
+  expect(dialog.getByText('风险代理约定比例', { selector: 'label' })).toBeInTheDocument();
+  expect(dialog.getByDisplayValue('10%')).toBeDisabled();
+  expect(dialog.getByDisplayValue('按实际收到赔偿款的 10% 支付')).toBeDisabled();
   expect(amount).toHaveValue('');
   expect(approve).toBeDisabled();
   expect(dialog.getByText('未上传附件')).toBeInTheDocument();

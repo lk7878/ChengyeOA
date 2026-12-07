@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { MasterDataError } from '../domain/master-data/master-data-errors';
 import { Context } from 'egg';
 import { WorkflowError } from '../domain/workflow/schema';
 import { CollaborationError } from '../application/collaboration/collaboration-policy';
@@ -17,6 +19,24 @@ export default () => async (ctx: Context, next: () => Promise<unknown>) => {
     await next();
   } catch (err: unknown) {
     const error: RequestError = err instanceof Error ? err : new Error(String(err));
+    const caseField = error instanceof MasterDataError ? error.errors?.caseField : undefined;
+    const isCaseCreation = ctx.method === 'POST' && ctx.path === '/api/v1/cases';
+    if (isCaseCreation && (error instanceof MasterDataError || error instanceof WorkflowError ||
+        error instanceof CollaborationError || error instanceof CaseError)) {
+      const requestId = randomUUID();
+      ctx.set('X-Request-Id', requestId);
+      const field = caseField?.path ?? (error instanceof CollaborationError
+        ? (error.errors as { fieldId?: unknown } | undefined)?.fieldId : undefined);
+      const safeField = typeof field === 'string' && /^[\p{L}\p{N}_.:-]{1,160}$/u.test(field) ? field : 'unknown';
+      const errorCode = error instanceof WorkflowError ? 'CASE_WORKFLOW_VALIDATION' : error.code;
+      const code = /^[A-Z0-9_]{1,80}$/.test(errorCode) ? errorCode : error.name;
+      ctx.logger.warn('case_create_rejected requestId=%s code=%s field=%s', requestId, code, safeField);
+    }
+    if (caseField && error instanceof MasterDataError) {
+      ctx.status = error.status;
+      ctx.body = { code: error.status, message: error.code, errors: { caseField }, timestamp: Date.now() };
+      return;
+    }
     if (error instanceof WorkflowError) {
       ctx.status = error.status;
       ctx.body = { code: error.status, message: error.message, errors: null };

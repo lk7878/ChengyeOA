@@ -11,8 +11,18 @@ import {
   intakeSelections,
 } from './intake-contract';
 
-function invalid(): never {
-  throw new MasterDataError('VALIDATION_FAILED', 400);
+export function invalidCaseField(path: string, message: string): never {
+  throw new MasterDataError('VALIDATION_FAILED', 400, { caseField: { path, message } });
+}
+
+export function validateCaseField<T>(path: string, message: string, validate: () => T): T {
+  try {
+    return validate();
+  } catch (error) {
+    if (error instanceof MasterDataError && error.code === 'VALIDATION_FAILED' && !error.errors?.caseField)
+      invalidCaseField(path, message);
+    throw error;
+  }
 }
 
 export function normalizeIntake(input: unknown): CaseIntake {
@@ -22,16 +32,18 @@ export function normalizeIntake(input: unknown): CaseIntake {
     INTAKE_FIELDS.map(([key]) => key),
   );
   const result: CaseIntake = {};
-  for (const [key, , kind] of INTAKE_FIELDS) {
+  for (const [key, label, kind] of INTAKE_FIELDS) {
     const value = input[key];
     if (value === undefined || value === null || value === '') continue;
+    const field = 'intakeData.' + key;
+    const invalid = (message: string) => invalidCaseField(field, message);
     if (kind === 'multi') {
       const selections = intakeSelections(value);
       if (
         (!Array.isArray(value) && typeof value !== 'string') ||
         selections.some((v) => !INTAKE_OPTIONS[key].includes(v))
       )
-        invalid();
+        invalid(`请重新选择「${label}」`);
       // Keep legacy single values stable when round-tripping old records.
       result[key] =
         typeof value === 'string' && !value.startsWith('[')
@@ -40,11 +52,13 @@ export function normalizeIntake(input: unknown): CaseIntake {
       continue;
     }
     if (kind === 'boolean') {
-      if (value !== true && value !== false && value !== 'true' && value !== 'false') invalid();
+      if (value !== true && value !== false && value !== 'true' && value !== 'false') invalid(`请重新选择「${label}」`);
       result[key] = String(value);
       continue;
     }
-    const text = normalizeRequiredText(value, 1, kind === 'textarea' ? 2000 : 200);
+    const maxLength = kind === 'textarea' ? 2000 : 200;
+    const text = validateCaseField(field, `「${label}」请输入 1–${maxLength} 个字符`,
+      () => normalizeRequiredText(value, 1, maxLength));
     if (
       kind === 'money' ||
       kind === 'ratio' ||
@@ -52,32 +66,33 @@ export function normalizeIntake(input: unknown): CaseIntake {
       kind === 'number' ||
       kind.startsWith('formula')
     ) {
-      if (!/^\d{1,16}(\.\d{1,2})?$/.test(text)) invalid();
+      if (!/^\d{1,16}(\.\d{1,2})?$/.test(text)) invalid(`「${label}」请输入非负数，整数最多 16 位，小数最多 2 位`);
       if ((kind === 'ratio' || kind === 'integerRatio' || kind === 'formulaRatio') && Number(text) > 100)
-        invalid();
-      if (kind === 'integerRatio' && !/^\d+$/.test(text)) invalid();
+        invalid(`「${label}」不能超过 100%`);
+      if (kind === 'integerRatio' && !/^\d+$/.test(text)) invalid(`「${label}」请输入整数`);
       const [whole, fraction = ''] = text.split('.');
       result[key] =
         kind === 'integerRatio' ? String(BigInt(whole)) : `${BigInt(whole)}.${fraction.padEnd(2, '0')}`;
     } else if (kind === 'datetime') {
-      if (!/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2}))?$/.test(text)) invalid();
+      if (!/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2}))?$/.test(text)) invalid(`「${label}」的日期或时间格式无效`);
       const calendar = text.slice(0, 10);
       const calendarDate = new Date(calendar);
       if (!Number.isFinite(calendarDate.getTime()) || calendarDate.toISOString().slice(0, 10) !== calendar)
-        invalid();
+        invalid(`「${label}」的日期或时间格式无效`);
       const date = new Date(text);
-      if (!Number.isFinite(date.getTime())) invalid();
+      if (!Number.isFinite(date.getTime())) invalid(`「${label}」的日期或时间格式无效`);
       result[key] = text;
     } else {
-      if (kind === 'select' && !INTAKE_OPTIONS[key].includes(text)) invalid();
+      if (kind === 'select' && !INTAKE_OPTIONS[key].includes(text)) invalid(`请重新选择「${label}」`);
       // Historical handling-lawyer names may round-trip. CaseService verifies every new selection.
       if (kind === 'user' && key !== 'handlingLawyer' && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(text))
-        invalid();
-      if (key === 'customerPhone' && !/^[+\d][\d\s()-]{2,29}$/.test(text)) invalid();
+        invalid(`请重新选择「${label}」`);
+      if (key === 'customerPhone' && !/^[+\d][\d\s()-]{2,29}$/.test(text)) invalid('请输入有效客户电话');
       result[key] = text;
     }
   }
-  if (intakeSelections(result.agencyProcedure).includes('自定义') && !result.customProcedure) invalid();
+  if (intakeSelections(result.agencyProcedure).includes('自定义') && !result.customProcedure)
+    invalidCaseField('intakeData.customProcedure', '请输入自定义代理程序');
   if (!intakeSelections(result.agencyProcedure).includes('自定义')) delete result.customProcedure;
   return result;
 }
@@ -94,26 +109,30 @@ interface PreparedAttachment {
 
 export function prepareAttachments(input: unknown): PreparedAttachment[] {
   if (input === undefined) return [];
-  if (!Array.isArray(input) || input.length > 20) invalid();
+  if (!Array.isArray(input) || input.length > 20) invalidCaseField('attachments', '请选择最多 20 个附件');
   let total = 0;
   return input.map((file) => {
-    assertExactKeys(file, ['fileName', 'fileType', 'category', 'base64']);
-    const fileName = normalizeRequiredText(file.fileName, 1, 255);
-    const fileType = normalizeRequiredText(file.fileType, 1, 100);
-    const category = normalizeRequiredText(file.category, 1, 20);
-    if (!ATTACHMENT_CATEGORIES.some((value) => value === category)) invalid();
+    const { fileName, fileType, category } = validateCaseField('attachments', '附件资料无效，请重新选择文件', () => {
+      assertExactKeys(file, ['fileName', 'fileType', 'category', 'base64']);
+      return {
+        fileName: normalizeRequiredText(file.fileName, 1, 255),
+        fileType: normalizeRequiredText(file.fileType, 1, 100),
+        category: normalizeRequiredText(file.category, 1, 20),
+      };
+    });
+    if (!ATTACHMENT_CATEGORIES.some((value) => value === category)) invalidCaseField('attachments', '附件分类无效，请重新选择文件');
     if (!/\.(pdf|docx?|xlsx?|pptx?|txt|csv|rtf|png|jpe?g|gif|webp|bmp|tiff?|heic)$/i.test(fileName))
-      invalid();
+      invalidCaseField('attachments', '附件格式不受支持，请重新选择文件');
     if (
       typeof file.base64 !== 'string' ||
       file.base64.length > Math.ceil(MAX_BYTES / 3) * 4 ||
       file.base64.length % 4 !== 0 ||
       !/^[A-Za-z0-9+/]*={0,2}$/.test(file.base64)
     )
-      invalid();
+      invalidCaseField('attachments', '附件内容无效或超过 10 MB，请重新选择文件');
     const buffer = Buffer.from(file.base64, 'base64');
     total += buffer.length;
-    if (!buffer.length || total > MAX_BYTES || buffer.toString('base64') !== file.base64) invalid();
+    if (!buffer.length || total > MAX_BYTES || buffer.toString('base64') !== file.base64) invalidCaseField('attachments', '请上传非空附件，所有附件合计不得超过 10 MB');
     return { fileName, fileType, category, buffer, filePath: randomUUID() };
   });
 }

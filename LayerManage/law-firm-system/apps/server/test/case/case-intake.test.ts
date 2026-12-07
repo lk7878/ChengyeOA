@@ -8,6 +8,9 @@ test('intake normalizes exact monetary precision, dates, enums and custom procee
   assert.deepEqual(normalizeIntake({ fixedAgencyFee: '9999999999999999.99', riskAgencyRatio: '10.5', signedDate: '2024-02-29', agencyProcedure: '代书' }), {
     fixedAgencyFee: '9999999999999999.99', riskAgencyRatio: '10.50', signedDate: '2024-02-29', agencyProcedure: '代书',
   });
+  assert.throws(() => normalizeIntake({ contractSigning: '无效' }), {
+    code: 'VALIDATION_FAILED', errors: { caseField: { path: 'intakeData.contractSigning', message: '请重新选择「是否需要签署合同」' } },
+  });
   for (const data of [{ fixedAgencyFee: '-1' }, { refundAmount: '0.001' }, { riskAgencyRatio: '101' }, { signedDate: '2026-02-30' }, { caseCategory: '无效' }, { agencyProcedure: '自定义' }, { bogus: 'x' }, { customerPhone: 'abc' }]) {
     assert.throws(() => normalizeIntake(data), { code: 'VALIDATION_FAILED' });
   }

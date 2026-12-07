@@ -24,6 +24,8 @@ import { buildCaseScopeWhere, requireCaseAccess, withAuthorizedCaseFiles } from 
 import {
   normalizeIntake,
   prepareAttachments,
+  invalidCaseField,
+  validateCaseField,
   persistAttachments,
   cleanAttachments,
   removeStoredAttachments,
@@ -301,13 +303,13 @@ export class CaseService {
     ]);
     if (input.worksheetValues !== undefined && !input.worksheetId) throw new MasterDataError('VALIDATION_FAILED',400);
     const suppliedTitle = input.title === undefined ? undefined : normalizeRequiredText(input.title, 1, 100);
-    const customerId = normalizeRequiredText(input.customerId, 1, 100);
-    const caseType = normalizeRequiredText(input.caseType, 1, 100);
+    const customerId = validateCaseField('customerId', '请选择客户', () => normalizeRequiredText(input.customerId, 1, 100));
+    const caseType = validateCaseField('caseType', '请输入 1–100 个字符的案由', () => normalizeRequiredText(input.caseType, 1, 100));
     const priority =
       input.priority === undefined ? 'NORMAL' : normalizeAllowedValue(input.priority, CASE_PRIORITIES);
     const description = normalizeOptionalText(input.description, 1000);
     const contractId = normalizeOptionalText(input.contractId, 100);
-    const lawyerId = normalizeRequiredText(input.lawyerId, 1, 100);
+    const lawyerId = validateCaseField('lawyerId', '请选择主办律师', () => normalizeRequiredText(input.lawyerId, 1, 100));
     const intakeData = normalizeIntake(input.intakeData);
     await this.validateIntakeUsers(intakeData);
     if (FORMULA_KEYS.some(key => intakeData[key] !== undefined)) throw new MasterDataError('VALIDATION_FAILED', 400);
@@ -316,14 +318,14 @@ export class CaseService {
       branchId &&
       !(await this.prisma.organization.findFirst({ where: { id: branchId, status: 'ENABLED' } }))
     )
-      throw new MasterDataError('VALIDATION_FAILED', 400);
+      invalidCaseField('branchId', '所属业务部门已停用或不存在，请重新选择');
     if (
       intakeData.departmentId &&
       !(await this.prisma.organization.findFirst({
         where: { id: intakeData.departmentId, type: 'DEPARTMENT', status: 'ENABLED' },
       }))
     )
-      throw new MasterDataError('VALIDATION_FAILED', 400);
+      invalidCaseField('branchId', '所属业务部门已停用或不存在，请重新选择');
     const attachments = prepareAttachments(input.attachments);
     if (attachments.length) this.authorization.requireAction(this.authorizationContext, 'case.file.manage');
     const teamIds =
@@ -353,11 +355,11 @@ export class CaseService {
         where: { AND: [contractScope, { id: contractId, deletedAt: null }] },
       });
       if (!contract || contract.customerId !== customerId)
-        throw new MasterDataError('VALIDATION_FAILED', 400);
+        invalidCaseField('contractId', '关联合同不可用或与所选客户不一致，请重新选择');
     }
     if (lawyerId !== null) {
       const lawyer = await this.prisma.employee.findFirst({ where: { id: lawyerId } });
-      if (!lawyer) throw new MasterDataError('VALIDATION_FAILED', 400);
+      if (!lawyer) invalidCaseField('lawyerId', '主办律师不可用，请重新选择');
     }
 
     const title = suppliedTitle ?? (customer.name + ' · ' + caseType).slice(0, 100);
@@ -368,8 +370,10 @@ export class CaseService {
     let persisted = false;
     try {
       return await createOnce(this.prisma, { actorId: this.actor.actorUserId, key: idempotencyKey, operation: 'case.create', normalized: input }, async (tx) => {
-        if (!intakeData.contractSigning || (contractId && intakeData.contractSigning === '无需签署'))
-          throw new MasterDataError('VALIDATION_FAILED', 400);
+        if (!intakeData.contractSigning)
+          invalidCaseField('intakeData.contractSigning', '请选择是否需要签署合同');
+        if (contractId && intakeData.contractSigning === '无需签署')
+          invalidCaseField('intakeData.contractSigning', '已关联合同的案件请选择「需要签署」');
         await validateNewCaseSource(tx, intakeData.caseSource);
         if (workspaceId || worksheetId) {
           const { CollaborationService } = await import('../collaboration/collaboration-service');

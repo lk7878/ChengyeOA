@@ -38,9 +38,12 @@ test('source dictionary is global business metadata; only superadmin maintains i
     const org = await db.organization.create({data:{id:orgId,code:key(),name:'律师部',type:'DEPARTMENT',path:'/'+orgId}});
     const customer = await new CaseIntakeCustomerService(db,{actorUserId:a.userId},a).create({name:'来源合成客户',phone:'13800000001'});
     const service = new CaseService(db,{actorUserId:a.userId},caseCustomerContext(a));
-    const input={customerId:customer.customer.id,lawyerId:a.employeeId!,caseType:'合成纠纷',branchId:org.id,intakeData:{caseSource:'侵权中心'}};
+    const input={customerId:customer.customer.id,lawyerId:a.employeeId!,caseType:'合成纠纷',branchId:org.id,intakeData:{caseSource:'侵权中心',contractSigning:'需要签署'}};
     await seedCaseNumbering(db, [org.id]);
-    const withoutSource = { ...input, intakeData: {}, idempotencyKey: key() };
+    await assert.rejects(service.createCase({ ...input, intakeData: {} }), {
+      code: 'VALIDATION_FAILED', errors: { caseField: { path: 'intakeData.contractSigning', message: '请选择是否需要签署合同' } },
+    });
+    const withoutSource = { ...input, intakeData: { contractSigning: '需要签署' }, idempotencyKey: key() };
     const oldDraft = await service.createCase(withoutSource);
     assert.equal(oldDraft.intakeData.caseSource, undefined);
     assert.equal((await ordinary.list()).policy.requiredForNewCases, false);
@@ -54,12 +57,12 @@ test('source dictionary is global business metadata; only superadmin maintains i
     assert.equal(await db.caseNumberReservation.count(), countBefore);
     assert.equal((await service.createCase(withoutSource)).id, oldDraft.id);
     const historicalEdit = await service.updateCase(oldDraft.id, { version: oldDraft.version, intakeData: { region: '历史案件仍可编辑' } });
-    assert.deepEqual(historicalEdit.intakeData, { region: '历史案件仍可编辑' });
+    assert.deepEqual(historicalEdit.intakeData, { region: '历史案件仍可编辑', contractSigning: '需要签署' });
     const row=await service.createCase(input);
     assert.equal(row.intakeData.caseSource,'侵权中心');
     assert.equal((await db.case.findUniqueOrThrow({where:{id:row.id}})).branchId,org.id);
     await assert.rejects(new CaseService(db,{actorUserId:b.userId},caseCustomerContext(b)).getCase(row.id));
-    await assert.rejects(service.createCase({...input,intakeData:{caseSource:'不存在'}}), /案件来源/);
+    await assert.rejects(service.createCase({...input,intakeData:{...input.intakeData,caseSource:'不存在'}}), /案件来源/);
     const stopped=await sources.save({name:'侵权中心',version:1,enabled:false});
     assert.equal((await ordinary.list()).items.some(s=>s.name==='侵权中心'),false);
     await assert.rejects(service.createCase(input), /案件来源/);
@@ -80,6 +83,18 @@ test('source dictionary is global business metadata; only superadmin maintains i
     assert.equal((field.options as {choices:unknown[]}).choices.length,5);
     const grid=await owner.record(table.id,row.id);
     assert.equal((grid.record.values as Record<string,unknown>)[field.id],'侵权中心');
+    const printField = await db.collabField.create({ data: { tableId: table.id, name: '合同附件（打印）', type: 'FILE' } });
+    const printId = key();
+    await db.collabAttachment.create({ data: { id: printId, tableId: table.id, ownerId: admin.userId,
+      storageKey: printId, name: '合成打印版.pdf', mimeType: 'application/pdf', size: 8 } });
+    const worksheetCase = { ...input, worksheetId: table.id, worksheetValues: { [printField.id]: [printId] } };
+    const worksheetCreator = new CaseService(db, { actorUserId: admin.userId }, admin);
+    await assert.rejects(worksheetCreator.createCase({ ...worksheetCase, intakeData: { fixedAgencyFee: '12.345' } }), {
+      code: 'VALIDATION_FAILED',
+    });
+    const saved = await worksheetCreator.createCase(worksheetCase);
+    assert.deepEqual((await owner.record(table.id, saved.id)).record.values[printField.id], [printId]);
+
     await assert.rejects(owner.saveRecord(table.id,row.id,{values:{[field.id]:'伪造来源'},version:grid.record.version,schemaVersion:description.table.schemaVersion},key()),/案件来源/);
     assert.equal((await db.case.findUniqueOrThrow({where:{id:row.id}})).branchId,org.id);
     assert.ok(await db.operationLog.count({where:{action:'CASE_SOURCE_SAVE'}})>=7);

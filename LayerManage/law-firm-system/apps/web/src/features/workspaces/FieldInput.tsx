@@ -21,6 +21,8 @@ export default function FieldInput({
   displayText,
   onPreview,
   onUploadingChange,
+  pendingFileAssociation,
+  id,
 }: {
   field: Field;
   value: unknown;
@@ -31,6 +33,8 @@ export default function FieldInput({
   displayText?: string;
   onPreview?(values: Record<string, unknown>): void;
   onUploadingChange?(uploading: boolean): void;
+  pendingFileAssociation?: boolean;
+  id?: string;
 }) {
   const [relations, setRelations] = useState<{ value: string; label: string }[]>([]);
   const [relationKeyword, setRelationKeyword] = useState('');
@@ -190,8 +194,11 @@ export default function FieldInput({
             return false;
           }}
         >
-          <Button disabled={disabled} loading={uploading}>上传附件</Button>
+          <Button id={id} disabled={disabled} loading={uploading}>上传附件</Button>
         </Upload>
+        {pendingFileAssociation && ids.length > 0 && (
+          <span role="status">已上传 {ids.length} 份，保存案件后关联</span>
+        )}
         {ids.map((id) => (
           <Space key={id}>
             <AttachmentItem tableId={tableId} id={id} />

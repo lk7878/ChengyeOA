@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Context } from 'egg';
+import { normalizeIntake } from '../../app/application/case/case-intake';
 import errorHandler from '../../app/middleware/errorHandler';
 
 test('database diagnostics expose only allowlisted codes and transaction categories', async () => {
@@ -28,4 +29,23 @@ test('database diagnostics expose only allowlisted codes and transaction categor
     if (original === undefined) delete process.env.NODE_ENV;
     else process.env.NODE_ENV = original;
   }
+});
+
+test('case creation returns a field error and logs a request ID without the input', async () => {
+  const logs: unknown[][] = [];
+  const headers = new Map<string, string>();
+  const ctx = {
+    method: 'POST', path: '/api/v1/cases',
+    set: (name: string, value: string) => headers.set(name, value),
+    logger: { warn: (...args: unknown[]) => logs.push(args) },
+  } as unknown as Context;
+  await errorHandler()(ctx, async () => { normalizeIntake({ customerPhone: 'private-invalid-input' }); });
+  assert.equal(ctx.status, 400);
+  assert.deepEqual((ctx.body as { errors: unknown }).errors, {
+    caseField: { path: 'intakeData.customerPhone', message: '请输入有效客户电话' },
+  });
+  const requestId = headers.get('X-Request-Id');
+  assert.ok(requestId);
+  assert.deepEqual(logs[0].slice(1), [requestId, 'VALIDATION_FAILED', 'intakeData.customerPhone']);
+  assert.doesNotMatch(JSON.stringify([logs, ctx.body]), /private-invalid-input/);
 });

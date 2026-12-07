@@ -50,7 +50,7 @@ test('lawyer registration freezes submitted content; designated manager rejects,
     const extraField = await db.collabField.create({ data: { tableId: table.id, name: '测试补充信息', type: 'TEXT' } });
     for (const actor of [lawyer, other, manager, sealer, otherSealer]) await db.collabMember.create({ data: { workspaceId: workspace.id, principalId: actor.userId, role: 'EDITOR', rowScope: [manager.userId,sealer.userId,otherSealer.userId].includes(actor.userId) ? 'ALL' : 'SELF' } });
     const customer = await db.customer.create({ data: { customerNo: key(), name: '合成客户', phone: '0', phoneHash: key(), createdBy: lawyer.userId } });
-    const row = await db.case.create({ data: { caseNo: key(), title: '合成登记案件', caseType: '合同纠纷', branchId: orgId, customerId: customer.id, createdBy: lawyer.userId, registrationRequired: true, intakeData:{fixedAgencyFee:'45000.00',region:'已审核地区',signedDate:'2026-11-01',caseSource:'门市'} } });
+    const row = await db.case.create({ data: { caseNo: key(), title: '合成登记案件', caseType: '合同纠纷', branchId: orgId, customerId: customer.id, createdBy: lawyer.userId, registrationRequired: true, intakeData:{fixedAgencyFee:'45000.00',region:'已审核地区',signedDate:'2026-11-01',caseSource:'门市',feeCollectionMethod:'半风险代理',riskAgencyRatio:'10.00',paymentTerms:'按实际收到赔偿款的 10% 支付'} } });
     const service = new CaseRegistrationService(db, lawyer);
     const editor = new CollaborationService(db, lawyer);
     const business = new CaseService(db, { actorUserId: lawyer.userId }, lawyer);
@@ -80,6 +80,12 @@ test('lawyer registration freezes submitted content; designated manager rejects,
     assert.equal(instance.content.party, '合成客户');
     assert.equal(instance.content.cause,'合同纠纷');
     assert.ok(!('registration' in instance.content));
+    const agencyIndex = instance.snapshot.fields.findIndex(field => field.key === 'agency');
+    assert.deepEqual(instance.snapshot.fields.slice(agencyIndex + 1, agencyIndex + 3).map(field => field.label),
+      ['风险代理约定比例', '风险代理费收费约定']);
+    assert.equal(instance.content.riskAgencyRatio, '10%');
+    assert.equal(instance.content.riskAgencyTerms, '按实际收到赔偿款的 10% 支付');
+    assert.ok(!instance.editable.includes('riskAgencyTerms'));
     await assert.rejects(wf.act(instance.id, { action: 'APPROVE', version: instance.version }, key()));
     await assert.rejects(new WorkflowService(db, other).detail(instance.id));
     await assert.rejects(new WorkflowService(db, admin).act(instance.id, { action: 'APPROVE', version: instance.version }, key()));
@@ -128,6 +134,21 @@ test('lawyer registration freezes submitted content; designated manager rejects,
     const approved = await review.act(finalReview.id, approvalInput, decisionKey);
     assert.equal(approved.confirmedContractAmount, '45000.00');
     assert.equal(approved.contractReview?.canConfirm, false);
+    // Simulate an already-approved application created before risk fields existed.
+    const storedWorkflow = await db.workflowInstance.findUniqueOrThrow({ where: { id: approved.id } });
+    const previousContent = storedWorkflow.content as Record<string, string>;
+    const { riskAgencyRatio: _ratio, riskAgencyTerms: _terms, ...legacyContent } = previousContent;
+    const storedSnapshot = storedWorkflow.snapshot as { fields: { key: string }[] };
+    await db.workflowInstance.update({ where: { id: approved.id }, data: {
+      content: legacyContent,
+      snapshot: { ...storedSnapshot, fields: storedSnapshot.fields.filter(field => !['riskAgencyRatio', 'riskAgencyTerms'].includes(field.key)) },
+    } });
+    const legacy = await review.detail(approved.id);
+    assert.equal(legacy.content.riskAgencyRatio, '10%');
+    assert.equal(legacy.content.riskAgencyTerms, '按实际收到赔偿款的 10% 支付');
+    await db.workflowInstance.update({ where: { id: approved.id }, data: {
+      content: previousContent, snapshot: storedSnapshot,
+    } });
     const confirmService=new CaseRegistrationService(db,manager);
     const finalText={fileName:'审定合同.txt',fileType:'text/plain',category:'合同附件',base64:Buffer.from('测试合同文本').toString('base64')};
     const confirmInput={amount:'45000',fileIds:[],attachments:[finalText]};

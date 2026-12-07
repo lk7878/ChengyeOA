@@ -1,3 +1,4 @@
+import { registrationRiskFields, registrationRiskValue, usesRiskAgency } from './registration-agency';
 import { prepareAttachments, persistAttachments, cleanAttachments } from './case-intake';
 import { createFinanceHandoff } from '../finance/case-finance-service';
 import { registrationRecallInfo } from './registration-recall';
@@ -153,10 +154,18 @@ export class CaseRegistrationService {
         if (amount.isZero()) check(zeroReason && zeroReason.length <= 300, '请说明合同约定金额为零的原因');
       }
       const values = record.record.values as Record<string, unknown>;
-      const projected = (key:string) => {
-        const field=fields.find(f=>(f.options as Prisma.JsonObject)?.businessKey===key);
-        return field && typeof values[field.id]==='string' ? String(values[field.id]) : '—';
+      const findField = (key: string) => fields.find(f => (f.options as Prisma.JsonObject)?.businessKey === key);
+      const projected = (key: string) => {
+        const field = findField(key);
+        return field && typeof values[field.id] === 'string' ? String(values[field.id]) : '—';
       };
+      const agency = projected('intake.feeCollectionMethod');
+      const riskFields: ReadonlyArray<typeof registrationRiskFields[number]> = usesRiskAgency(agency) ? registrationRiskFields : [];
+      const riskContent = Object.fromEntries(riskFields.map(({ key, intakeKey }) => {
+        const field = findField('intake.' + intakeKey);
+        const value = field ? values[field.id] : undefined;
+        return [key, !field || value === undefined || value === '******' ? null : registrationRiskValue(key, value)];
+      }));
       const customer = await tx.customer.findUniqueOrThrow({where:{id:row.customerId},select:{name:true}});
       const submittedContractFiles = await tx.caseFile.findMany({where:{caseId,category:'合同附件',retiredAt:null},orderBy:{id:'asc'},select:{id:true,fileName:true}});
       for (const field of fields.filter(f => f.required && f.id in values)) {
@@ -169,11 +178,13 @@ export class CaseRegistrationService {
         businessType: 'CASE_REGISTRATION', sourceId: request.id,
         title: `案件登记审批 · ${row.caseNo}`, reviewerId: input.reviewerId,
         content: { party: customer.name, cause: row.caseType, contact: projected('intake.customerPhone'),
-          region: projected('intake.region'), agency: projected('intake.feeCollectionMethod'), signing: contractRequired ? '需要签署' : '无需签署',
+          region: projected('intake.region'), agency, ...riskContent, signing: contractRequired ? '需要签署' : '无需签署',
           ...(amount ? { contractAmount: amount.toFixed(2) } : {}), ...(amount?.isZero() ? {zeroAmountReason:zeroReason} : {}) },
         fields: [{key:'party',label:'当事人',type:'text'}, {key:'cause',label:'案由',type:'text'},
           {key:'contact',label:'联系方式',type:'text'}, {key:'region',label:'案件地',type:'text'},
-          {key:'agency',label:'代理方式',type:'text'}, {key:'signing',label:'是否需要签署合同',type:'text'},
+          {key:'agency',label:'代理方式',type:'text'},
+          ...riskFields.map(({ key, label, type }) => ({ key, label, type })),
+          {key:'signing',label:'是否需要签署合同',type:'text'},
           ...(amount ? [{key:'contractAmount',label:'登记约定金额（元）',type:'text' as const}] : []),
           ...(amount?.isZero() ? [{key:'zeroAmountReason',label:'零元合同说明',type:'text' as const}] : [])],
       });

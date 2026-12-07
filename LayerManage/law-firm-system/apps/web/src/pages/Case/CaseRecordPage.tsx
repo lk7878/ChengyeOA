@@ -52,7 +52,7 @@ import IntakeFields from './IntakeFields';
 import { ATTACHMENT_CATEGORIES, INTAKE_FIELDS, intakeSelections } from './intake-contract';
 import type { CaseIntake, IntakeAttachment } from './intake-contract';
 import { caseDraft, clearCaseDraft } from './case-draft';
-import { showRequestError } from '@/api/errors';
+import { requestErrorMessage, showRequestError } from '@/api/errors';
 import { useAuthStore } from '@/stores/authStore';
 import type { Case, CaseFile, CaseTask, Communication, Employee } from '@/types';
 import type { CustomerView } from '@/api/types';
@@ -220,6 +220,10 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
   const [createOpen, setCreateOpen] = useState(!id || resumeCase);
   const [createSubmitting, setCreateSubmitting] = useState(false);
   const [customUploads, setCustomUploads] = useState(0);
+  const [caseSaveError, setCaseSaveError] = useState<{ message: string; atAttachments: boolean }>();
+  const attachmentSection = React.useRef<HTMLDivElement>(null);
+  const printField = worksheet?.fields.find(field => field.type === 'FILE' &&
+    field.name?.normalize('NFKC').trim() === '合同附件(打印)' && !field.options.businessKey);
   const [createForm] = Form.useForm<CreateFormValues>();
   const selectedUpstreamContractId = Form.useWatch('contractId', createForm);
   const linkedIntakeContractId = editingCase?.contractId || selectedUpstreamContractId;
@@ -383,6 +387,7 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
       setEditingCase(current);
       setAttachments(stored);
       setCustomerSearch('');
+      setCaseSaveError(undefined);
       createForm.resetFields();
       createForm.setFieldsValue({
         customerId: current.customerId,
@@ -438,6 +443,7 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
     if (customUploads > 0 || (sourceTable && (!worksheet || worksheetError))) return;
     if (contractIntake.loading || contractIntake.error) { message.error(contractIntake.error || '正在读取合同资料，请稍候保存'); return; }
     setCreateSubmitting(true);
+    setCaseSaveError(undefined);
     try {
       const intakeData: CaseIntake = {};
       for (const [key, , kind] of INTAKE_FIELDS) {
@@ -500,7 +506,10 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
       if (!mounted.current) return;
       clearCaseDraft();
       setAttachments({});
-      message.success(editingCase ? '案件已修改' : '案件已创建');
+      const printed = printField && values.worksheetValues?.[printField.id];
+      const printCount = !editingCase && Array.isArray(printed) ? new Set(printed).size : 0;
+      message.success(editingCase ? '案件已修改' : printCount
+        ? `案件已创建，已关联 ${printCount} 份打印版合同` : '案件已创建');
       setCreateOpen(false);
       setContractSearch('');
       if (editingCase) await openDetailWithFiles(saved);
@@ -513,8 +522,38 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
       }
       else navigate('/cases/' + saved.id, { replace: true });
     } catch (error) {
-      if ((error as {response?:{data?:{message?:string}}}).response?.data?.message==='CASE_CONFLICT_REVIEW_REQUIRED') setScreenRevision(n=>n+1);
-      showRequestError(error, '案件未保存，请检查填写内容或附件后重试');
+      const response = (error as { response?: { headers?: Record<string, string>; data?: {
+        message?: string;
+        errors?: { caseField?: { path: string; message: string }; fieldId?: string };
+      } } })?.response;
+      const code = response?.data?.message;
+      if (code === 'CASE_CONFLICT_REVIEW_REQUIRED') setScreenRevision(n => n + 1);
+      if (editingCase) {
+        showRequestError(error, '案件未保存，请检查填写内容或附件后重试');
+        return;
+      }
+      const details = response?.data?.errors;
+      const worksheetField = worksheet?.fields.find(field => field.id === details?.fieldId);
+      const path = details?.caseField?.path ??
+        (code === 'CASE_INTAKE_ORGANIZATION_UNAVAILABLE' ? 'branchId' :
+          code === 'CASE_CUSTOMER_UNAVAILABLE' ? 'customerId' :
+          code === 'CASE_HANDLING_LAWYER_UNAVAILABLE' ? 'intakeData.handlingLawyer' :
+          code === '请选择案件来源' || code?.startsWith('案件来源已停用') ? 'intakeData.caseSource' : undefined);
+      const fieldName = worksheetField
+        ? worksheetField.options.businessKey?.split('.') ?? ['worksheetValues', worksheetField.id]
+        : path?.split('.');
+      const reason = details?.caseField?.message ??
+        (worksheetField && code === 'COLLAB_REQUIRED_FIELD' ? `请填写「${worksheetField.name}」` :
+          worksheetField ? `「${worksheetField.name}」：${errorMessage(error)}` :
+          requestErrorMessage(error, '案件未保存，请稍后重试'));
+      if (fieldName && path !== 'attachments') {
+        createForm.setFields([{ name: fieldName, errors: [reason] }]);
+        requestAnimationFrame(() => createForm.scrollToField(fieldName, { focus: true }));
+      } else {
+        const requestId = response?.headers?.['x-request-id'];
+        setCaseSaveError({ message: requestId ? `${reason}（请求编号 ${requestId}）` : reason, atAttachments: path === 'attachments' });
+        if (path === 'attachments') requestAnimationFrame(() => attachmentSection.current?.scrollIntoView({ block: 'nearest' }));
+      }
     } finally {
       setCreateSubmitting(false);
     }
@@ -883,10 +922,11 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
         <Form
           form={createForm}
           layout="vertical"
-          scrollToFirstError
+          scrollToFirstError={{ focus: true }}
           onFinish={handleCreate}
           disabled={createSubmitting || (!id && !canCreate) || (!!sourceTable && (!worksheet || !!worksheetError))}
         >
+          {caseSaveError && !caseSaveError.atAttachments && <Alert type="error" showIcon title={caseSaveError.message} />}
           {worksheetError && <Alert type="error" title={worksheetError} />}
           {contractIntake.loading && <Alert type="info" title="正在读取合同签约日期和客户地区、电话…" />}
           {contractIntake.error && <Alert type="error" title={contractIntake.error} />}
@@ -1004,20 +1044,27 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
             updatedAt={editingCase?.updatedAt}
           />
           {worksheet && worksheet.fields.filter(f=>!f.options.businessKey).map(f=>
-            <Form.Item key={f.id} name={['worksheetValues',f.id]} label={f.name} initialValue={initialValues([f])[f.id]}
+            <Form.Item key={f.id} name={['worksheetValues',f.id]}
+              label={!editingCase && f.id === printField?.id ? '合同附件（打印版，供登记审批核对）' : f.name}
+              initialValue={initialValues([f])[f.id]}
               rules={f.required ? [{required:true,message:'请填写'+f.name}] : []}>
               <FieldInput field={f} tableId={worksheet.table.id} directory={directory || {organizations:[],employees:[],teams:[],users:[]}}
                 value={undefined} onChange={()=>undefined}
+                pendingFileAssociation={!editingCase && f.id === printField?.id}
                 onUploadingChange={uploading => setCustomUploads(count => count + (uploading ? 1 : -1))}/>
             </Form.Item>)}
           <ConflictCheck worksheetId={!editingCase ? sourceTable ?? undefined : undefined} key={screenRevision} id={editingCase?.id} linked={Boolean(linkedIntakeContractId)} />
-          <Divider titlePlacement="left">附件</Divider>
-          <p style={{ color: '#666' }}>
-            支持图片、PDF、Word、Excel等常用文件，总计不超过10MB。保存案件时一并上传。
-          </p>
+          <div ref={attachmentSection}>
+            <Divider titlePlacement="left">附件</Divider>
+            {caseSaveError?.atAttachments && <Alert type="error" showIcon title={caseSaveError.message} />}
+            <p style={{ color: '#666' }}>
+              支持图片、PDF、Word、Excel等常用文件，总计不超过10MB。保存案件时一并上传。
+            </p>
+            {!editingCase && printField && <p>供登记审批核对的原件请上传到上方「合同附件（打印版）」。</p>}
+          </div>
           {[...(editingCase ? ATTACHMENT_CATEGORIES : ['合同附件'].filter(c=>!worksheet || worksheet.fields.some(f=>f.options.businessKey==='files.'+c && !worksheet.access.readonly.includes(f.id)))), ...(attachments['其他附件']?.length ? ['其他附件'] : [])].map(
             (category) => (
-              <Form.Item key={category} label={category}>
+              <Form.Item key={category} label={!editingCase && printField && category === '合同附件' ? '合同附件（盖章版）' : category}>
                 <Upload
                   multiple
                   disabled={!canManageFiles || createSubmitting}
@@ -1048,7 +1095,7 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
                     return false;
                   }}
                 >
-                  {category !== '其他附件' && <Button icon={<UploadOutlined />}>选择{category}</Button>}
+                  {category !== '其他附件' && <Button icon={<UploadOutlined />}>选择{!editingCase && printField && category === '合同附件' ? '已盖章合同' : category}</Button>}
                 </Upload>
                 {!canManageFiles && <span>需要案件文件管理权限</span>}
               </Form.Item>
