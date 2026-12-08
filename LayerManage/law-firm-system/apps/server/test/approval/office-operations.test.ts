@@ -254,6 +254,12 @@ test('cost worksheet uses approval organization snapshot and upgrades only ambig
  // Historical imported costs remain discoverable from finance even when kept in an administrative base.
  await db.collabTable.update({where:{id:table.id},data:{baseId:expenseBase.baseId,originBaseId:fb}});
  assert.ok((await drive.businessTables({source:'COSTS'})).tables.some(t=>t.id===table.id));
+ assert.equal((await drive.businessTables({source:'COSTS'})).tables.find(t=>t.id===table.id)!.moduleSource,'COSTS');
+ const administrative=await drive.businessTables({source:'INVENTORY_MOVEMENTS'});
+ assert.ok(!administrative.tables.some(t=>t.id===table.id));
+ assert.ok(administrative.tables.some(t=>t.id===expense));
+ assert.ok((await drive.businessTables({source:'COSTS',recordId:r.costEntryId!})).tables.some(t=>t.id===table.id));
+ assert.equal((await db.collabTable.findUniqueOrThrow({where:{id:table.id}})).baseId,expenseBase.baseId);
  await assert.rejects(new DriveService(db,applicant.actor).businessTables({source:'COSTS'}));
  await db.navigationMenu.create({data:{id:'business',version:1,nodes:[{id:'cost',label:'税务申报管理',target:'/costs',parentId:null,position:0},{id:'inventory',label:'行政事务',target:'/inventory/movements',parentId:null,position:1}]}});
  assert.equal((await upgradeOfficeCostMenu(db,admin.actor.userId)).changed,true);

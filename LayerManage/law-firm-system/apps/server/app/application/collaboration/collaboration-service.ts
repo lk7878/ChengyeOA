@@ -837,6 +837,8 @@ export class CollaborationService {
           if (!recordId && (!workspace.moduleGroup || workspace.moduleGroup === moduleGroup(source)) && directory.access.level === 4 && directory.access.canCreate && targets.length < 200)
             targets.push({ id: base.id, name: base.name, workspaceName: workspace.name });
           for (const table of directory.tables) {
+            // Costs have one business directory; their physical base and ACL remain unchanged.
+            if (source === 'INVENTORY_MOVEMENTS' && table.source === 'COSTS') continue;
             if (inventoryKind && table.inventoryKind !== inventoryKind) continue;
             const associatedCustomTable =
               (table.source === 'CUSTOM'||!!table.originBaseId) && directory.base.moduleSource === source && !recordId;
@@ -869,7 +871,7 @@ export class CollaborationService {
               inventoryKind: table.inventoryKind,
               baseId: base.id,
               baseName: base.name,
-              moduleSource: directory.base.moduleSource,
+              moduleSource: table.source === 'COSTS' ? 'COSTS' : directory.base.moduleSource,
               workspaceName: workspace.name,
             });
           }

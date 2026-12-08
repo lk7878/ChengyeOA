@@ -101,7 +101,7 @@ export default function WorkspacesPage() {
   return params.get('base') ? <WorkspaceEditor /> : <CloudDrivePage />;
 }
 
-export function WorkspaceEditor({ businessMode = false }: { businessMode?: boolean }) {
+export function WorkspaceEditor({ businessMode = false, businessSource }: { businessMode?: boolean; businessSource?: string }) {
   const { sourceLabel } = useMenuLabels();
   const { gridRef, bodyHeight } = useGridViewport();
   const accountId = useAuthStore(s => s.authorization?.userId ?? s.userInfo?.id);
@@ -134,6 +134,10 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
   const [base, setBase] = useState<Base>();
   const [baseAccess, setBaseAccess] = useState<Access>();
   const [detail, setDetail] = useState<TableDetail>();
+  useEffect(() => {
+    if (businessSource === 'INVENTORY_MOVEMENTS' && detail?.table.id === tableId && detail.table.source === 'COSTS')
+      navigate('/costs?' + params.toString(), { replace: true });
+  }, [businessSource, detail, tableId, navigate, params]);
   const summaryModeRef = useRef(false);
   useEffect(() => { summaryModeRef.current = ['INVENTORY_SUMMARY', 'OFFICE_SUMMARY', 'OFFICE_STOCK'].includes(detail?.table.inventoryKind || ''); }, [detail?.table.inventoryKind]);
   const creation = domainCreate(detail?.table.source);
@@ -868,6 +872,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
       />
       <div className="workspace-table-list">
         {tables
+          .filter(t => businessSource !== 'INVENTORY_MOVEMENTS' || t.source !== 'COSTS')
           .filter((t) => t.name.includes(search))
           .map((t) => (
             <div

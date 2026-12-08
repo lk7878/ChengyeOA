@@ -60,7 +60,7 @@ export function BusinessTableLinks({
 }
 export default function BusinessWorkspacePage({ source = 'LEADS' }: { source?: BusinessSource }) {
   const [params] = useSearchParams();
-  if (params.get('base')) return <WorkspaceEditor businessMode />;
+  if (params.get('base')) return <WorkspaceEditor businessMode businessSource={source} />;
   return <BusinessDirectoryPage key={source} source={source} />;
 }
 function BusinessDirectoryPage({ source }: { source: BusinessSource }) {
