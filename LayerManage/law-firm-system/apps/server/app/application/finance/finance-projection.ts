@@ -83,6 +83,7 @@ export interface RefundRequestView {
 
 /** CostEntry 输出视图：amount toFixed(2)；deletedAt 不入视图（软删列不外泄，同 PaymentView 纪律）。 */
 export interface CostEntryView {
+  sourceWorkflowId?: string | null;
   sourceApprovalId?: string | null;
   id: string;
   category: CostCategory;
@@ -162,6 +163,7 @@ export function projectRefundRequest(refund: RefundRequest & { contract?: { case
 /** CostEntry 全字段投影：amount 以 toFixed(2) 输出；deletedAt 不入视图。 */
 export function projectCostEntry(entry: CostEntry): CostEntryView {
   return {
+    ...(entry.sourceWorkflowId ? {sourceWorkflowId: entry.sourceWorkflowId} : {}),
     sourceApprovalId: entry.sourceApprovalId,
     id: entry.id,
     category: entry.category as CostCategory,

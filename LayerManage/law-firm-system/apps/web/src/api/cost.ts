@@ -11,6 +11,7 @@ export type CostCategory = (typeof COST_CATEGORIES)[number];
 
 /** 镜像 apps/server app/application/finance/finance-projection.ts CostEntryView（日期传输层为 ISO 串；deletedAt 不入视图）。 */
 export interface CostView {
+  sourceWorkflowId?: string | null;
   sourceApprovalId?: string | null;
   id: string;
   category: CostCategory;

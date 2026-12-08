@@ -62,6 +62,7 @@ beforeEach(() => {
       isSystemSuperAdmin: false,
       isSystemAdmin: false,
       permissions: [
+        'approval.read',
         'cost.read',
         'cost.create',
         'cost.update',
@@ -159,4 +160,13 @@ test('leaving a refund detail while approval is pending ignores the late respons
   await act(async () => { resolve({data:{...row,id:'refund-1',status:'APPROVED',version:5}}); });
   expect(screen.queryByText('退款减免详情')).not.toBeInTheDocument();
   expect(mocks.refundApprove).toHaveBeenCalledOnce();
+});
+
+test('approval-generated reimbursement cost is read only with a source workflow link', async()=>{
+ mocks.costDetail.mockResolvedValue({data:{...row,sourceWorkflowId:'office-workflow'}});
+ open('cost');
+ const source=await screen.findByRole('link',{name:'查看原报销及付款记录'});
+ expect(source).toHaveAttribute('href','/office-operations?kind=REIMBURSEMENT&workflow=office-workflow');
+ expect(screen.queryByRole('button',{name:'编辑成本'})).not.toBeInTheDocument();
+ expect(screen.queryByRole('button',{name:'删除成本'})).not.toBeInTheDocument();
 });

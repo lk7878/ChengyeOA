@@ -111,6 +111,7 @@ export interface TableDetail {
   employeeId: string | null;
 }
 export interface RecordRow {
+  officeRequestId?: string | null;
   hrEmployeeId?: string | null;
   archived?: boolean;
   refundApproved?: boolean;

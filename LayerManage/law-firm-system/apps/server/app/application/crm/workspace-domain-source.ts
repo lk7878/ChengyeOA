@@ -541,7 +541,9 @@ export class WorkspaceDomainSource {
       });
       if (workspace && !workspace.owner.employeeId && !creators.includes(workspace.ownerId))
         creators.push(workspace.ownerId);
-      organization = Prisma.sql`(k."branchId" IN (${Prisma.join(ids)}) OR (b."caseId" IS NULL AND ${creators.length ? Prisma.sql`b."createdBy" IN (${Prisma.join(creators)})` : Prisma.sql`FALSE`}))`;
+      organization = Prisma.sql`((b."sourceWorkflowId" IS NOT NULL AND b."organizationId" IN (${Prisma.join(ids)})) OR
+        (b."sourceWorkflowId" IS NULL AND (k."branchId" IN (${Prisma.join(ids)}) OR (b."caseId" IS NULL AND ${creators.length ? Prisma.sql`b."createdBy" IN (${Prisma.join(creators)})` : Prisma.sql`FALSE`})) ))
+        AND ${action === 'read' ? Prisma.sql`TRUE` : Prisma.sql`b."sourceWorkflowId" IS NULL`}`;
     }
     if (source === 'CUSTOMERS') {
       const now = new Date();
@@ -703,6 +705,7 @@ export class WorkspaceDomainSource {
       chunks.push(Prisma.sql`jsonb_build_object(${Prisma.join(pairs.slice(i, i + 100))})`);
     const values = chunks.length ? Prisma.sql`(${Prisma.join(chunks, ' || ')})` : Prisma.sql`'{}'::jsonb`;
     return Prisma.sql`SELECT b.id, ${table.id}::text AS "tableId", ${values} AS "values",
+      ${table.source === 'COSTS' ? Prisma.sql`(SELECT o.id FROM office_request o WHERE o."workflowId"=b."sourceWorkflowId") AS "officeRequestId",` : Prisma.empty}
       ${immutable ? Prisma.sql`1` : Prisma.sql`b.version`} + COALESCE(e.version, 0) AS version,
       ${table.source === 'PAYMENTS' ? Prisma.sql`b.version AS "paymentVersion", b.status NOT IN ('PENDING', 'CONFIRMED') AS "paymentDeleteBlocked",` : Prisma.empty}
       b."createdBy", b."createdBy" AS "ownerId",

@@ -83,7 +83,7 @@ export function json(value: unknown): Prisma.InputJsonValue {
   return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 }
 export function isSystemField(field: Pick<CollabField, 'type'> & { options?: unknown }): boolean {
-  return !!object(field.options ?? {}).hrMasterKey || object(field.options ?? {}).customerRouteKey === true || ['AUTONUMBER', 'FORMULA', 'CREATED_BY', 'CREATED_AT', 'UPDATED_BY', 'UPDATED_AT'].includes(field.type);
+  return object(field.options ?? {}).officeSettlement === true || !!object(field.options ?? {}).hrMasterKey || object(field.options ?? {}).customerRouteKey === true || ['AUTONUMBER', 'FORMULA', 'CREATED_BY', 'CREATED_AT', 'UPDATED_BY', 'UPDATED_AT'].includes(field.type);
 }
 export function validateValue(field: CollabField, value: unknown): unknown {
   if (value === null || value === undefined || value === '') {

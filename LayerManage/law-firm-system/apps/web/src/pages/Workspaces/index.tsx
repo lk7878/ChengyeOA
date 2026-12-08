@@ -105,6 +105,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
   const { sourceLabel } = useMenuLabels();
   const { gridRef, bodyHeight } = useGridViewport();
   const accountId = useAuthStore(s => s.authorization?.userId ?? s.userInfo?.id);
+  const canReadOffice = useAuthStore(s => s.hasPermission('approval.read'));
   const canReadCases = useAuthStore(s => s.hasPermission('case.read'));
   const superAdmin = useAuthStore(state=>!!state.authorization?.isSystemSuperAdmin);
   const appearance = useAppearance();
@@ -1104,6 +1105,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
               {['INVENTORY_SUMMARY', 'OFFICE_SUMMARY'].includes(detail?.table.inventoryKind || '') && <Tag>按物品自动汇总 · 只读</Tag>}
               <Button type="text" icon={<ReloadOutlined />} aria-label="刷新数据" onClick={refresh} />
             </div>
+            {detail?.table.inventoryKind==='ADMIN_EXPENSES'&&<Alert type="info" showIcon title="行政费用支出表" description="报销审批生成的费用金额为核准成本，不代表已经付款。报销已付金额、待付金额与付款状态随实际付款登记更新；手工费用记录的报销状态留空。"/>}
             {detail?.table.hrLinked&&<Alert type="info" showIcon title="人员名单已关联员工档案" description={'新增、修改基础档案或办理离职，请使用员工操作入口；表内“补充资料”用于维护人事资料。关联名册不单独新增或删除员工，历史资料只读保留。'+(detail.table.inventoryKind==='HR_NEW_HIRES'?'当前名单显示近 90 天入职员工，可在表内核对入职资料。':detail.table.inventoryKind==='HR_INTERNS'?'实习律师按人员类型识别，与试用期状态不同。':detail.table.inventoryKind==='HR_CONTACTS'?'“工作电话”仅填写获准公开的号码，私人联系方式另行授权。':'修改基础信息或办理离职，请进入员工档案。')}/>}
             {detail && (
               <>
@@ -1474,6 +1476,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                               const deleteBlocked = row.paymentDeleteBlocked;
                               const hasPaymentAction = row.cancelPaymentVersion !== undefined || row.archiveCancelledPaymentVersion !== undefined;
                               return <Space>
+                                {row.officeRequestId && canReadOffice && <Button size="small" disabled={inlineDirty} onClick={()=>navigate('/office-operations?request='+row.officeRequestId+'&kind='+(detail.table.inventoryKind==='ADMIN_EXPENSES'||detail.table.source==='COSTS'?'REIMBURSEMENT':'OFFICE_SUPPLIES'))}>查看原申请与办理</Button>}
                                 <Button size="small" disabled={inlineDirty} onClick={() => void openRecord(row)}>{row.writable !== false && fields.some(f => f.writable) ? (detail.table.hrLinked ? '补充资料' : '编辑') : '详情'}</Button>
                                 {detail.table.source === 'CASES' && <CaseRegistration tableId={tableId} caseId={row.id} disabled={inlineDirty} onChanged={refresh} />}
                                 <Button size="small" onClick={() => setCommentRow(row.id)}>评论</Button>
@@ -1497,7 +1500,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                                 }}>删除草稿</Button>}
                                 {row.cancelPaymentVersion !== undefined && <PendingPaymentCancelAction id={row.id} version={row.cancelPaymentVersion} disabled={inlineDirty} onCancelled={refresh} />}
                                 {row.archiveCancelledPaymentVersion !== undefined && <CancelledPaymentTrashAction id={row.id} version={row.archiveCancelledPaymentVersion} action="archive" disabled={inlineDirty} onChanged={refresh} />}
-                                {!detail.table.hrLinked && !hasPaymentAction && (!detail.canDeleteRecords || deleteBlocked) && !row.canDeleteOwnDraft && <span className="workspace-muted" title={deleteBlocked ? '此收款状态不支持通用删除' : '当前角色没有删除权限，或此业务流水须通过作废、冲销等业务操作处理'}>删除受限</span>}
+                                {!detail.table.hrLinked && !row.officeRequestId && !hasPaymentAction && (!detail.canDeleteRecords || deleteBlocked) && !row.canDeleteOwnDraft && <span className="workspace-muted" title={deleteBlocked ? '此收款状态不支持通用删除' : '当前角色没有删除权限，或此业务流水须通过作废、冲销等业务操作处理'}>删除受限</span>}
                                 {!hasPaymentAction && !deleteBlocked && detail.canDeleteRecords && <Button size="small" danger disabled={inlineDirty || detail.access.level < 2} onClick={() => {
                                   const key = crypto.randomUUID();
                                   Modal.confirm({

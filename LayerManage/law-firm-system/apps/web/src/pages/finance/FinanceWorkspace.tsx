@@ -52,7 +52,7 @@ export default function FinanceWorkspace() {
     ['payment', '/payments', '收款工作表'],
     ['invoice', '/invoices', '发票工作表'],
     ['refund', '/refunds', '退款减免工作表'],
-    ['cost', '/costs', '成本工作表'],
+    ['cost', '/costs', '财务成本台账'],
   ] as const;
   return (
     <div className="unified-area-page">

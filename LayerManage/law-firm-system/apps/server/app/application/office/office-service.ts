@@ -5,6 +5,9 @@ import { AuthorizationContext, AuthorizationService } from '../authorization/aut
 import { DataScopeService } from '../authorization/data-scope-service';
 import { AuthorizationContextLoader } from '../authorization/authorization-context-loader';
 import { buildCaseScopeWhere } from '../case/case-scope';
+import { DriveService } from '../collaboration/drive-service';
+import { CostService } from '../finance/cost-service';
+import { ensureExpenseSettlementFields } from '../collaboration/administrative-expenses';
 import { assignInventoryNumber, officeItems } from '../collaboration/inventory-worksheets';
 import { check, Values, validateValues } from '../../domain/workflow/schema';
 import { decimal, isOffice, officeFields, officeKinds, OfficeKind, officeNames, officeSchema, validateOfficeContent } from './office-schema';
@@ -112,10 +115,10 @@ export class OfficeService {
     return clauses.length ? { OR: clauses } : { id: { in: [] } };
   }
   async canRead(workflowId: string) { return !!await this.db.officeRequest.findFirst({ where: { AND: [{ workflowId }, await this.scope()] }, select: { id: true } }); }
-  async list(input: { page?: string; kind?: string; from?: string; to?: string } = {}) {
+  async list(input: { page?: string; kind?: string; from?: string; to?: string; request?: string; workflow?: string } = {}) {
     for (const d of [input.from,input.to]) if (d) check(/^\d{4}-\d{2}-\d{2}$/.test(d) && Number.isFinite(new Date(d).getTime()), '查询日期无效');
     const range: Prisma.OfficeRequestWhereInput = { ...(isOffice(input.kind ?? '') ? { kind: input.kind } : {}), ...(input.from || input.to ? { createdAt: { ...(input.from ? { gte: new Date(input.from + 'T00:00:00+08:00') } : {}), ...(input.to ? { lte: new Date(input.to + 'T23:59:59+08:00') } : {}) } } : {}) };
-    const where: Prisma.OfficeRequestWhereInput = { AND: [await this.scope(), range] };
+    const where: Prisma.OfficeRequestWhereInput = { AND: [await this.scope(), range, ...(input.request ? [{ id: input.request }] : []), ...(input.workflow ? [{ workflowId: input.workflow }] : [])] };
     const page = Number(input.page ?? 1);
     check(Number.isInteger(page) && page > 0 && page <= 100000, '页码无效');
     const [rows, total, sums, writable] = await Promise.all([
@@ -125,18 +128,42 @@ export class OfficeService {
       this.scope(this.db, true),
     ]);
     const canExecute = await this.db.officeRequest.findMany({ where: { AND: [writable, { id: { in: rows.map(r => r.id) }, status: { in: ['APPROVED','PARTIAL'] } }] }, select: { id: true } });
+    const invoiceWritable = await this.db.officeRequest.findMany({ where: { AND: [writable, { id: { in: rows.map(r => r.id) }, kind: 'REIMBURSEMENT', status: { in: ['APPROVED','PARTIAL','COMPLETED'] } }] }, select: { id: true } });
+    const linkedRows = await Promise.all(rows.map(async r => {
+      const links: Array<{label: string; href: string}> = [];
+      // Links follow the target's current row permissions; request access never grants table access.
+      const allow = async (fn: () => Promise<unknown>) => {
+        try { await fn(); return true; } catch (e) {
+          if ([403,404].includes(Number((e as {status?:number}).status))) return false;
+          throw e;
+        }
+      };
+      const ledgerIds = [r.ledgerRecordId, ...r.events.flatMap(e => (object(e.payload).ledgerIds as string[] | undefined) ?? [])].filter((id): id is string => !!id);
+      const records = await this.db.collabRecord.findMany({ where: { id: { in: ledgerIds }, archived: false }, include: { table: true } });
+      for (const record of records) {
+        if (await allow(() => new DriveService(this.db, this.actor).record(record.tableId, record.id)))
+          links.push({ label: record.table.name, href: `/workspaces?base=${record.table.baseId}&table=${record.tableId}&record=${record.id}` });
+      }
+      if (r.costEntryId && await allow(() => new CostService(this.db, { actorUserId: this.actor.userId }, this.actor).getCostEntry(r.costEntryId!)))
+        links.push({ label: '财务成本记录', href: `/costs/${r.costEntryId}` });
+      const invoice = [...r.events].sort((a,b) => b.createdAt.getTime()-a.createdAt.getTime()).find(e => e.kind === 'INVOICE');
+      return { ...r, links, unpaidAmount: r.approvedAmount.sub(r.paidAmount).toFixed(2), invoiceReceived: invoice ? object(invoice.payload).received === true : false,
+        canRegisterInvoice: invoiceWritable.some(w => w.id === r.id), status: r.status === 'PENDING' && r.workflow.currentNode === 'start' ? 'RETURNED' : r.status,
+        canExecute: canExecute.some(w => w.id === r.id) };
+    }));
     const scope = await this.scope();
     const dates = range.createdAt;
-    const financial = { AND: [scope, { kind: 'REIMBURSEMENT' }] };
+    const financial = { AND: [scope, { kind: 'REIMBURSEMENT' }, ...(input.request ? [{id:input.request}] : []), ...(input.workflow ? [{workflowId:input.workflow}] : [])] };
     const [approved, paid, outstanding] = await Promise.all([
       this.db.officeRequest.aggregate({where:{AND:[financial, {approvedAt:dates as Prisma.DateTimeNullableFilter}]},_sum:{approvedAmount:true}}),
       this.db.officeExecution.aggregate({where:{kind:'PAY',request:financial,occurredAt:dates as Prisma.DateTimeFilter},_sum:{amount:true}}),
       this.db.officeRequest.aggregate({where:financial,_sum:{approvedAmount:true,paidAmount:true}}),
     ]);
-    return { rows: rows.map(r => ({ ...r, status: r.status === 'PENDING' && r.workflow.currentNode === 'start' ? 'RETURNED' : r.status, canExecute: canExecute.some(w => w.id === r.id) })), total, page, totals: { requested: sums._sum.requestedAmount ?? 0, approved: approved._sum.approvedAmount ?? 0, paid: paid._sum.amount ?? 0, unpaid: (outstanding._sum.approvedAmount ?? decimal(0)).sub(outstanding._sum.paidAmount ?? 0) } };
+    return { rows: linkedRows, total, page, totals: { requested: sums._sum.requestedAmount ?? 0, approved: approved._sum.approvedAmount ?? 0, paid: paid._sum.amount ?? 0, unpaid: (outstanding._sum.approvedAmount ?? decimal(0)).sub(outstanding._sum.paidAmount ?? 0) } };
   }
-  async execute(id: string, input: { version: number; occurredAt: string; amount?: unknown; method?: string; account?: string; proofIds?: string[]; quantities?: Record<string, unknown>; note?: string }, key: string) {
+  async execute(id: string, input: { version: number; occurredAt: string; action?: 'INVOICE'; received?: boolean; amount?: unknown; method?: string; account?: string; proofIds?: string[]; quantities?: Record<string, unknown>; note?: string }, key: string) {
     text(key,150);
+    check(input.action === undefined || input.action === 'INVOICE', '办理类型无效');
     const requestKey = `${this.actor.userId}:office:${key}`;
     const requestHash = createHash('sha256').update(JSON.stringify({ id, ...input })).digest('hex');
     return this.db.$transaction(async tx => {
@@ -147,13 +174,28 @@ export class OfficeService {
       const replay = await tx.officeExecution.findUnique({ where: { requestKey } });
       if (replay) { check(replay.requestHash === requestHash, '请求编号已用于其他内容', 409); return replay; }
       check(r.version === input.version, '台账已更新，请刷新后操作',409);
-      check(['APPROVED','PARTIAL'].includes(r.status), '仅最终审批通过且未办完的申请可办理',409);
+      check((input.action === 'INVOICE' ? ['APPROVED','PARTIAL','COMPLETED'] : ['APPROVED','PARTIAL']).includes(r.status), '仅最终审批通过且未办完的申请可办理',409);
       const when = date(input.occurredAt), content = object(r.content), policy = r.policySnapshot as unknown as OfficePolicy;
       check(!r.approvedAt || when >= new Date(r.approvedAt.toISOString().slice(0,10)), '办理日期不能早于审批通过日期');
       const executionId = randomUUID();
       let status: string;
       let amount = decimal(0), payload: Values = { note: input.note ?? '' };
-      if (r.kind === 'REIMBURSEMENT') {
+      if (input.action === 'INVOICE') {
+        check(r.kind === 'REIMBURSEMENT' && typeof input.received === 'boolean', '请选择报销发票状态');
+        const proofIds = [...new Set(input.proofIds ?? [])];
+        check(!input.received || proofIds.length > 0, '确认收到发票时请上传发票附件');
+        check(proofIds.length <= 20 && await tx.workflowFile.count({ where: { id: { in: proofIds }, ownerId: this.actor.userId } }) === proofIds.length, '发票附件不可用');
+        check(r.ledgerRecordId, '该报销尚未生成行政费用记录');
+        const record = await tx.collabRecord.findFirst({ where: { id: r.ledgerRecordId, officeRequestId: r.id, archived: false }, include: { table: { include: { fields: { where: { archived: false } } } } } });
+        check(record && !record.table.archived, '关联台账已停用');
+        const field = record.table.fields.find(f => object(f.options).inventoryKey === '发票是否收到');
+        check(field, '关联台账缺少发票状态字段');
+        const before = object(record.values)[field.id] ?? null, after = input.received ? '是' : '否';
+        await tx.collabRecord.update({ where: { id: record.id }, data: { values: json({ ...object(record.values), [field.id]: after }), updatedBy: this.actor.userId, version: { increment: 1 } } });
+        await tx.collabRevision.create({ data: { recordId: record.id, version: record.version+1, actorId: this.actor.userId, changes: json({ [field.id]: { before, after } }) } });
+        await tx.officeRequest.update({ where: { id }, data: { version: { increment: 1 } } });
+        payload = { ...payload, received: input.received, proofIds };
+      } else if (r.kind === 'REIMBURSEMENT') {
         amount = decimal(input.amount); check(amount.gt(0) && amount.lte(r.approvedAmount.sub(r.paidAmount)), '付款金额须大于零且不能超过未付金额');
         const proofIds = [...new Set(input.proofIds ?? [])];
         check(proofIds.length > 0 && proofIds.length <= 20 && await tx.workflowFile.count({ where: { id: { in: proofIds }, ownerId: this.actor.userId } }) === proofIds.length, '请上传本次付款凭证');
@@ -204,7 +246,12 @@ export class OfficeService {
         payload = { ...payload, quantities: Object.fromEntries(issues.map(x=>[x.k,x.quantity.toString()])), ledgerIds };
         await tx.officeRequest.update({ where: { id }, data: { status, fulfilled:json(fulfilled),version:{increment:1} } });
       }
-      const event = await tx.officeExecution.create({ data: { id:executionId,requestId:id,kind:r.kind === 'REIMBURSEMENT'?'PAY':'ISSUE',requestKey,requestHash,payload:json(payload),amount,occurredAt:when,actorId:this.actor.userId } });
+      if (r.kind === 'REIMBURSEMENT' && r.ledgerRecordId) {
+        const ledger = await tx.collabRecord.findUniqueOrThrow({ where: { id: r.ledgerRecordId }, include: { table: true } });
+        await ensureExpenseSettlementFields(tx, ledger.tableId);
+        await tx.collabEvent.create({ data: { baseId: ledger.table.baseId, kind: 'record.updated' } });
+      }
+      const event = await tx.officeExecution.create({ data: { id:executionId,requestId:id,kind:input.action === 'INVOICE'?'INVOICE':r.kind === 'REIMBURSEMENT'?'PAY':'ISSUE',requestKey,requestHash,payload:json(payload),amount,occurredAt:when,actorId:this.actor.userId } });
       await tx.operationLog.create({ data: { userId:this.actor.userId,action:'OFFICE_EXECUTE',targetType:'OFFICE_REQUEST',targetId:id,newValues:JSON.stringify({executionId,kind:event.kind,amount:amount.toString()}) } });
       return event;
     }, { timeout:30000 });
@@ -243,6 +290,7 @@ export async function finalizeOffice(tx: Tx, i: WorkflowInstance) {
     const cost = await tx.costEntry.create({data:{sourceWorkflowId:i.id,organizationId:r.organizationId,organizationPath:r.organizationPath,category:'OFFICE',amount,occurredAt:approvedAt,note:`${officeNames[kind]}：${content.category}；${content.reason}`,caseId:content.caseId ? String(content.caseId):null,createdBy:r.applicantId}});
     costEntryId=cost.id;
     const policy=r.policySnapshot as unknown as OfficePolicy;
+    await ensureExpenseSettlementFields(tx, policy.expenseTableId!);
     ledgerRecordId = await writeOfficeLedger(tx,policy.expenseTableId!,{'采购日期':String(content.date),'申请人':r.applicantName,'费用类型':['办公费','差旅费','招待费'].includes(String(content.category)) ? content.category : '其他','产品名称':content.reason,'单位':'笔','数量':1,'单价':amount.toNumber(),'发票是否收到':'否','备注':`费用类别：${content.category}；审批核准成本；审批 ${i.id}；实际付款在报销台账单独登记`},i.decidedBy ?? r.applicantId, r.id);
   }
   await tx.officeRequest.update({where:{id:r.id},data:{content:json(content),approvedAmount:amount,requestedAmount:kind==='REIMBURSEMENT'?decimal(content.amount):decimal(0),status:kind==='REIMBURSEMENT'&&amount.isZero()?'COMPLETED':'APPROVED',approvedAt,costEntryId,ledgerRecordId,version:{increment:1}}});

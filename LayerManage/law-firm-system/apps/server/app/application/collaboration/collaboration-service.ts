@@ -2037,6 +2037,7 @@ export class CollaborationService {
       ...record,
       values,
       ...(record.hrEmployeeId && record.archived ? {writable:false}:{}),
+      ...(record.officeRequestId ? {writable:false}:{}),
       ...(typeof original._lifecycleWritable === 'boolean' ? { writable: original._lifecycleWritable && !original._refundApproved } : {}),
       ...(original._refundApproved ? { refundApproved: true, refundCorrectionWritable: original._lifecycleWritable === true } : {}),
       ...(link && original._lifecycleLabel

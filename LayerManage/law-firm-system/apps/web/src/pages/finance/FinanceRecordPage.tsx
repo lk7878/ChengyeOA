@@ -185,7 +185,7 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
   const available: ActionName[] = !record
     ? []
     : kind === 'cost'
-      ? ['edit', 'delete']
+      ? (record as CostView).sourceWorkflowId ? [] : ['edit', 'delete']
       : record && 'status' in record
         ? kind === 'payment'
           ? record.status === 'PENDING'
@@ -286,6 +286,7 @@ function FinanceDetail({ id, kind }: { id: string; kind: FinanceKind }) {
         {record && (kind !== 'invoice' || hasPermission('invoice.read')) && <BusinessTableLinks source={meta[kind].source} recordId={id} />}
       </Space>
       <h1>{meta[kind].title}详情</h1>
+      {kind==='cost'&&(record as CostView | undefined)?.sourceWorkflowId&&<Alert type="info" title="此成本由报销审批生成，付款与发票状态请在原报销单办理。" action={hasPermission('approval.read')?<Link to={'/office-operations?kind=REIMBURSEMENT&workflow='+(record as CostView).sourceWorkflowId}>查看原报销及付款记录</Link>:undefined}/> }
       {error && (
         <Alert type="error" title={error} action={<Button onClick={() => void refresh()}>重试</Button>} />
       )}
