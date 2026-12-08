@@ -34,14 +34,14 @@ export class EmployeeAssignmentService {
     this.authorization = new AuthorizationService(new DataScopeService(prisma));
   }
 
-  async transferPrimary(employeeId: string, input: TransferPrimaryInput): Promise<EmployeeDetail> {
+  async transferPrimary(employeeId: string, input: TransferPrimaryInput, transaction?: Prisma.TransactionClient): Promise<EmployeeDetail> {
     this.authorization.requireAction(this.authorizationContext, 'employee.assignment.manage');
     assertExactKeys(input, ['organizationId', 'positionId', 'employeeVersion']);
     const organizationId = normalizeRequiredText(input.organizationId, 1, 100);
     const positionId = normalizeRequiredText(input.positionId, 1, 100);
     const employeeVersion = normalizeVersion(input.employeeVersion);
     const organizationScopeWhere = await this.authorizedTargets(employeeId);
-    const detail = await this.withAssignmentConflictMapping(() => this.prisma.$transaction(async tx => {
+    const detail = await this.withAssignmentConflictMapping(() => this.inTransaction(transaction,async tx => {
       const employee = await lockEmployee(tx, employeeId);
       if (employee.version !== employeeVersion) versionConflict();
       assertActiveEmployee(employee.status);
@@ -69,17 +69,17 @@ export class EmployeeAssignmentService {
       });
       return loadDetail(tx, employeeId);
     }));
-    return this.project(detail, 'EMPLOYEE_ASSIGNMENT_TRANSFER');
+    return transaction ? detail : this.project(detail, 'EMPLOYEE_ASSIGNMENT_TRANSFER');
   }
 
-  async add(employeeId: string, input: AddAssignmentInput): Promise<EmployeeDetail> {
+  async add(employeeId: string, input: AddAssignmentInput, transaction?: Prisma.TransactionClient): Promise<EmployeeDetail> {
     this.authorization.requireAction(this.authorizationContext, 'employee.assignment.manage');
     assertExactKeys(input, ['organizationId', 'positionId', 'assignmentType']);
     const organizationId = normalizeRequiredText(input.organizationId, 1, 100);
     const positionId = normalizeRequiredText(input.positionId, 1, 100);
     const assignmentType = normalizeAllowedValue(input.assignmentType, ['SECONDARY', 'ACTING'] as const);
     const organizationScopeWhere = await this.authorizedTargets(employeeId);
-    const detail = await this.withAssignmentConflictMapping(() => this.prisma.$transaction(async tx => {
+    const detail = await this.withAssignmentConflictMapping(() => this.inTransaction(transaction,async tx => {
       const employee = await lockEmployee(tx, employeeId);
       assertActiveEmployee(employee.status);
       await assertEnabledReferences(tx, organizationId, positionId, organizationScopeWhere);
@@ -93,7 +93,7 @@ export class EmployeeAssignmentService {
       });
       return loadDetail(tx, employeeId);
     }));
-    return this.project(detail, 'EMPLOYEE_ASSIGNMENT_ADD');
+    return transaction ? detail : this.project(detail, 'EMPLOYEE_ASSIGNMENT_ADD');
   }
 
   async end(employeeId: string, assignmentId: string, input: { version: number }): Promise<EmployeeDetail> {
@@ -133,6 +133,11 @@ export class EmployeeAssignmentService {
     return this.project(detail, 'EMPLOYEE_ASSIGNMENT_END');
   }
 
+  async validateTarget(employeeId:string,organizationId:string,positionId:string,tx:Prisma.TransactionClient=this.prisma) {
+    const scope=await this.authorizedTargets(employeeId);
+    await assertEnabledReferences(tx,organizationId,positionId,scope);
+  }
+  private inTransaction<T>(tx:Prisma.TransactionClient|undefined,run:(tx:Prisma.TransactionClient)=>Promise<T>):Promise<T>{ return tx ? run(tx) : this.prisma.$transaction(run); }
   private async withAssignmentConflictMapping<T>(run: () => Promise<T>): Promise<T> {
     try { return await run(); } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') primaryConflict();

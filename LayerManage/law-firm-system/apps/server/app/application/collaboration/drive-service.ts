@@ -569,7 +569,7 @@ export class DriveService extends CollaborationService {
         },
       });
       const table = await tx.collabTable.create({
-        data: { baseId: base.id, name: hr ? hrNames.HR_ROSTER : expenses ? expenseName : connectBusiness ? '业务记录' : '数据表', inventoryKind: hr ? 'HR_ROSTER' : expenses ? expenseKind : null, source: connectBusiness ? moduleSource! : 'CUSTOM', createdBy: this.actor.userId },
+        data: { baseId: base.id, name: hr ? hrNames.HR_ROSTER : expenses ? expenseName : connectBusiness ? '业务记录' : '数据表', inventoryKind: hr ? 'HR_ROSTER' : expenses ? expenseKind : null, hrLinked:hr, source: connectBusiness ? moduleSource! : 'CUSTOM', createdBy: this.actor.userId },
       });
       if (hr) {
         await tx.collabField.createMany({data:hrFields('HR_ROSTER').map(field=>({...field,tableId:table.id}))});

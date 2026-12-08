@@ -1,3 +1,4 @@
+import { linkedHrKind, syncHrPersonnel } from './hr-personnel-sync';
 import { caseNumberSearch } from '../case/case-numbering';
 import { buildCaseScopeWhere, caseIntakeOrganizationWhere } from '../case/case-scope';
 import { paymentContractChoices } from '../contract/payment-contract-choices';
@@ -438,6 +439,8 @@ export class CollaborationService {
       ...definition,
       fields: _fields,
     };
+    if (withFields && table.hrLinked) await syncHrPersonnel(tx,table,access.organizationId);
+    if (table.hrLinked) { access.canCreate=false; access.add=false; access.remove=false; access.readonly=[...new Set([...access.readonly,...table.fields.filter(f=>object(f.options).hrMasterKey).map(f=>f.id)])]; }
     if (isInventorySummary(table.inventoryKind)) {
       access.canCreate = false;
       access.readonly = [...new Set([...access.readonly, ...table.fields.map(f => f.id)])];
@@ -1445,7 +1448,7 @@ export class CollaborationService {
           if (isHrKind(template) && !canManageHr(this.actor)) fail('COLLAB_FORBIDDEN',403);
           new WorkspaceBusinessTable(this.db, this.actor).authorize(isCaseArchiveKind(template) ? 'CASES' : isHrKind(template) ? 'INVENTORY_STOCKTAKES' : 'INVENTORY_ITEMS');
           await this.assertModuleWorkspace(base.workspaceId, isCaseArchiveKind(template) ? 'CASES' : isHrKind(template) ? 'INVENTORY_STOCKTAKES' : isAdministrativeKind(template) ? 'INVENTORY_MOVEMENTS' : 'INVENTORY_ITEMS', tx);
-          await tx.collabTable.update({ where: { id: table.id }, data: { inventoryKind: template } });
+          await tx.collabTable.update({ where: { id: table.id }, data: { inventoryKind: template, hrLinked: linkedHrKind(template) } });
           await tx.collabField.createMany({ data: inventoryFields(template as InventoryKind).map(f => ({...f, tableId: table.id})) });
           if (isInventorySummary(template)) await seedInventorySummary(tx, table.id, this.actor.userId);
         } else if (template === lawyerProspectTemplate) {
@@ -1526,7 +1529,7 @@ export class CollaborationService {
     return {
       table: { ...table, accessPolicy: null as null, fields: [] as CollabField[] },
       businessPermissions: this.actor.permissionCodes,
-      canDeleteRecords: access.remove !== false &&
+      canDeleteRecords: !table.hrLinked && access.remove !== false &&
         (!isHrKind(table.inventoryKind) || canManageHr(this.actor)) &&
         !isInventorySummary(table.inventoryKind) &&
         access.level >= 2 &&
@@ -1645,7 +1648,7 @@ export class CollaborationService {
             baseId: table.baseId,
             lifecycleKind: table.lifecycleKind,
             followSupportKind:table.followSupportKind,originBaseId:table.originBaseId,
-            inventoryKind: table.inventoryKind,
+            inventoryKind: table.inventoryKind, hrLinked:table.hrLinked,
             name: text(input.name),
             createdBy: this.actor.userId,
             position: table.position + 1,
@@ -1953,8 +1956,8 @@ export class CollaborationService {
       return { id: view.id, version: view.version };
     });
   }
-  private rowWhere(tableId: string, access: Access): Prisma.CollabRecordWhereInput {
-    return { tableId, archived: false, ...(access.rowIds && { AND: [{id:{in:access.rowIds}}] }), ...(access.selfOnly ? { createdBy: this.actor.userId } : {}) };
+  private rowWhere(tableId: string, access: Access, personnelHistory=false): Prisma.CollabRecordWhereInput {
+    return { tableId, ...(personnelHistory ? {OR:[{archived:false},{hrEmployeeId:{not:null}}]} : {archived: false}), ...(access.rowIds && { AND: [{id:{in:access.rowIds}}] }), ...(access.selfOnly ? { createdBy: this.actor.userId } : {}) };
   }
   async attachment(tableId: string, fileId: string, tx: Tx = this.db): Promise<import('@prisma/client').CollabAttachment> {
     const { access, fields: visibleFields, table } = await this.tableAccess(tableId, tx);
@@ -2003,7 +2006,7 @@ export class CollaborationService {
         .filter((f) => f.type === 'FILE')
         .map((f) => ({ values: { path: [f.id], array_contains: [fileId] } }));
     const visible = await tx.collabRecord.findFirst({
-      where: { ...this.rowWhere(tableId, access), OR: references(fields) },
+      where: { AND:[this.rowWhere(tableId, access, table.hrLinked),{OR: references(fields)}] },
       select: { id: true },
     });
     if (visible && table.lifecycleKind) {
@@ -2033,6 +2036,7 @@ export class CollaborationService {
     return {
       ...record,
       values,
+      ...(record.hrEmployeeId && record.archived ? {writable:false}:{}),
       ...(typeof original._lifecycleWritable === 'boolean' ? { writable: original._lifecycleWritable && !original._refundApproved } : {}),
       ...(original._refundApproved ? { refundApproved: true, refundCorrectionWritable: original._lifecycleWritable === true } : {}),
       ...(link && original._lifecycleLabel
@@ -2150,7 +2154,7 @@ export class CollaborationService {
     return projected;
   }
   async query(tableId: string, raw: unknown) {
-    const input = exact(raw, ['viewId', 'config', 'page', 'pageSize']);
+    const input = exact(raw, ['viewId', 'config', 'page', 'pageSize', 'includePersonnelHistory']);
     const { table, access, fields } = await this.tableAccess(tableId);
     if (access.viewIds && (!access.viewIds.length || (input.viewId && !access.viewIds.includes(text(input.viewId))))) fail('COLLAB_FORBIDDEN',403);
     const selectedView = input.viewId || access.viewIds?.[0];
@@ -2175,7 +2179,7 @@ export class CollaborationService {
       return { ...result, records: await this.projectReferences(result.records, fields, access) };
     }
     const rowScope = access.rowIds ? Prisma.sql`r.id=ANY(${access.rowIds}::text[])` : Prisma.sql`TRUE`;
-    const where = Prisma.sql`${rowScope} AND r."tableId" = ${tableId} AND r.archived = false AND ${access.selfOnly ? Prisma.sql`r."createdBy" = ${this.actor.userId}` : Prisma.sql`TRUE`} AND ${filterSql(config.filter, fields, this.actor.userId, this.actor.employeeId)}`;
+    const where = Prisma.sql`${rowScope} AND r."tableId" = ${tableId} AND ${table.hrLinked && input.includePersonnelHistory === true ? Prisma.sql`(r.archived=false OR r."hrEmployeeId" IS NOT NULL)` : Prisma.sql`r.archived=false`} AND ${access.selfOnly ? Prisma.sql`r."createdBy" = ${this.actor.userId}` : Prisma.sql`TRUE`} AND ${filterSql(config.filter, fields, this.actor.userId, this.actor.employeeId)}`;
     const projection = hasInventoryProjection(table.inventoryKind) ? await inventorySummarySql(this.db, table, fields, this.actor.userId, id => this.tableAccess(id)) : table.lifecycleKind ? await this.lifecycle().sourceSql(table, access, fields) : undefined;
     const result = await queryCustomRecords(this.db, isInventorySummary(table.inventoryKind) ? Prisma.sql`${rowScope} AND r."tableId"=${tableId} AND r.archived=false AND ${filterSql(config.filter, fields, this.actor.userId, this.actor.employeeId)}` : where, config, fields, page, pageSize, projection);
     if (table.lifecycleKind) await this.lifecycle().auditPhone(fields,result.records.length);
@@ -2221,7 +2225,7 @@ export class CollaborationService {
       };
     }
     const record = await this.db.collabRecord.findFirst({
-      where: { ...this.rowWhere(tableId, isInventorySummary(table.inventoryKind) ? {...access,selfOnly:false} : access), id: recordId },
+      where: { ...this.rowWhere(tableId, isInventorySummary(table.inventoryKind) ? {...access,selfOnly:false} : access, table.hrLinked), id: recordId },
     });
     if (!record) fail('COLLAB_NOT_FOUND', 404);
     if (hasInventoryProjection(table.inventoryKind)) {
@@ -2916,6 +2920,8 @@ export class CollaborationService {
       const operation = await tx.collabRecordOperation.findFirst({
         where: { id: operationId, tableId, actorId: this.actor.userId },
       });
+      if (operation && initial.table.hrLinked && operation.kind!=='UPDATE') fail('COLLAB_USE_BUSINESS_ACTION',409);
+      if (operation && initial.table.inventoryKind==='HR_RECRUITMENT' && await tx.hrRecruitmentConversion.count({where:{recordId:operation.recordId}})) fail('HR_RECRUITMENT_ALREADY_CONVERTED',409);
       if (!operation || operation.undone !== (direction === 'redo')) fail('COLLAB_RECORD_CONFLICT', 409);
       const { table, access } = await this.tableAccess(tableId, tx, 2);
       const deleting =
@@ -3465,6 +3471,9 @@ export class CollaborationService {
             )[0]
           : null;
         if (recordId && !previous) fail('COLLAB_NOT_FOUND', 404);
+        if (table.hrLinked && (!previous || input.archived !== undefined)) fail('COLLAB_USE_BUSINESS_ACTION',409);
+        if (table.hrLinked && !previous?.hrEmployeeId) fail('HR_LEGACY_LINK_REQUIRED',409);
+        if (previous && table.inventoryKind==='HR_RECRUITMENT' && await tx.hrRecruitmentConversion.count({where:{recordId:previous.id}}) && (input.archived!==undefined || Object.keys(object(input.values??{})).some(id=>table.fields.some(f=>f.id===id && ['候选人姓名','面试状态'].includes(f.name))))) fail('HR_RECRUITMENT_ALREADY_CONVERTED',409);
         if (previous?.officeRequestId) fail('COLLAB_USE_BUSINESS_ACTION',409);
         if (previous && access.prospectAssignment) await this.checkRowWrite(table,access,tx,previous.id,Object.keys(object(input.values ?? {})),input.archived === true ? 'remove' : 'edit');
         if (previous && previous.version !== integer(input.version))

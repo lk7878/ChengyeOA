@@ -1,3 +1,4 @@
+import HrPersonnelActions from '@/features/workspaces/HrPersonnelActions';
 import Table from '@/components/ResizableTable';
 import { canOpen, findEntry } from '@/features/navigation/catalog';
 import CaseContractAttachments from '@/features/workspaces/CaseContractAttachments';
@@ -199,6 +200,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
     setInlineDirty(false);
     inlineDirtyRef.current = false;
   }, [tableId, baseId]);
+  const [personnelHistory,setPersonnelHistory]=useState(false);
   const refresh = useCallback(() => setRevision((n) => n + 1), []);
   const loadWorkspaces = useCallback(
     () =>
@@ -332,6 +334,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
       config: queryConfig,
       page,
       pageSize: 50,
+      ...(detail.table.hrLinked ? {includePersonnelHistory:personnelHistory} : {}),
     })
       .then((r) => {
         if (alive && !draftRef.current) {
@@ -356,7 +359,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
     return () => {
       alive = false;
     };
-  }, [tableId, detail, view?.id, config, page, financeContractId, financeCaseId, params, revision]);
+  }, [tableId, detail, view?.id, config, page, financeContractId, financeCaseId, params, revision, personnelHistory]);
   useEffect(() => {
     if (!baseId) return;
     let stopped = false,
@@ -1101,6 +1104,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
               {['INVENTORY_SUMMARY', 'OFFICE_SUMMARY'].includes(detail?.table.inventoryKind || '') && <Tag>按物品自动汇总 · 只读</Tag>}
               <Button type="text" icon={<ReloadOutlined />} aria-label="刷新数据" onClick={refresh} />
             </div>
+            {detail?.table.hrLinked&&<Alert type="info" showIcon title="人员名单已关联员工档案" description={'基础字段随员工档案同步，补充资料由人事维护；历史资料只读保留。'+(detail.table.inventoryKind==='HR_NEW_HIRES'?'当前名单显示近 90 天入职员工，可在表内核对入职资料。':detail.table.inventoryKind==='HR_INTERNS'?'实习律师按人员类型识别，与试用期状态不同。':detail.table.inventoryKind==='HR_CONTACTS'?'“工作电话”仅填写获准公开的号码，私人联系方式另行授权。':'修改基础信息或办理离职，请进入员工档案。')}/>}
             {detail && (
               <>
                 <div className="workspace-views">
@@ -1215,7 +1219,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                   </span>}
                   <Button
                     disabled={
-                      detail.access.level < 2 || inlineDirty || !!editing || loading || !visibleFields.length
+                      detail.table.hrLinked || detail.access.level < 2 || inlineDirty || !!editing || loading || !visibleFields.length
                     }
                     onClick={() => startPaste()}
                   >
@@ -1256,7 +1260,9 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                       创建个人视图
                     </Button>
                   )}
-                  {detail.access.level >= 2 && <RecordOperations key={tableId} tableId={tableId} schemaVersion={detail.table.schemaVersion} selected={records.filter(r => selectedRecords.includes(r.id))} canDelete={Boolean(detail.canDeleteRecords)} paymentTrash={detail.table.source === 'PAYMENTS'} disabled={inlineDirty || busy} revision={revision} onChanged={refresh} />}
+                  <>{detail.table.hrLinked&&<Checkbox checked={personnelHistory} onChange={e=>{setPersonnelHistory(e.target.checked);setPage(1);}}>包含历史人员资料（只读）</Checkbox>}</>
+                  <HrPersonnelActions key={`hr-${tableId}`} detail={detail} selected={records.filter(r=>selectedRecords.includes(r.id))} onChanged={refresh}/>
+                  {detail.access.level >= 2 && <RecordOperations key={tableId} tableId={tableId} schemaVersion={detail.table.schemaVersion} selected={records.filter(r => selectedRecords.includes(r.id))} canDelete={Boolean(detail.canDeleteRecords)} hideTrash={detail.table.hrLinked} paymentTrash={detail.table.source === 'PAYMENTS'} disabled={inlineDirty || busy} revision={revision} onChanged={refresh} />}
                   {canStartWorkflow && detail.access.automate !== false && <Button disabled={inlineDirty || busy} onClick={() => navigate('/approvals?table=' + tableId + (selectedRecords.length === 1 ? '&record=' + selectedRecords[0] : ''))}>发起审批</Button>}
                   <details className="workspace-management-menu">
                     <summary>表格管理</summary>
@@ -1353,10 +1359,10 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                         virtual
                         scroll={{ y: bodyHeight }}
                         rowKey="id"
-                        rowSelection={detail.canDeleteRecords ? { columnWidth: 48, selectedRowKeys: selectedRecords, onChange: keys => setRecordSelection({ scope: selectionScope, ids: keys.map(String) }), getCheckboxProps: (row: GridRow) => ({ disabled: Boolean(row.group) || inlineDirty }) } : undefined}
+                        rowSelection={(detail.canDeleteRecords || detail.table.hrLinked) ? { columnWidth: 48, selectedRowKeys: selectedRecords, onChange: keys => setRecordSelection({ scope: selectionScope, ids: keys.map(String) }), getCheckboxProps: (row: GridRow) => ({ disabled: Boolean(row.group) || inlineDirty }) } : undefined}
                         dataSource={gridRows}
                         pagination={false}
-                        locale={{ emptyText: '没有符合条件的记录，可新增记录或调整筛选。' }}
+                        locale={{ emptyText: detail.table.hrLinked ? '没有符合条件的员工，请检查员工档案类别、任职组织或筛选条件。' : '没有符合条件的记录，可新增记录或调整筛选。' }}
                         columns={[
                           {
                             title: '#',
@@ -1789,6 +1795,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                 复制记录链接
               </Button>
             )}
+            {detail?.table.hrLinked && editing.row?.archived && <Alert type="info" title="历史人员资料，只读保留" description="该员工已离开本名单的范围，原有补充资料和附件继续保留；当前任职与离职状态请查看员工档案。"/>}
             {detail?.table.source === 'CASES' && editing.row && <Alert type="info" title="可编辑已授权的案件登记信息。主办律师取自案件基本信息，可在“打开业务详情与办理”中调整。" />}
             {detail?.table.source === 'CONTRACTS' && editing.row && <Alert type="info" title="草稿合同可直接修改合同名称和金额。编号、类型、关联客户、已收金额和状态等业务关联字段只读；审批、签署和生效请通过业务详情办理。" />}
             {detail?.table.source === 'LEADS' && editing.row && (
@@ -2043,7 +2050,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                   { value: 'OFFICE_OUTBOUND', label: '物品 · 出库明细表（9个字段）' },
                   { value: 'OFFICE_STOCK', label: '物品 · 办公用品库存表（自动计算库存）' },
                   { value: 'OFFICE_STOCKTAKE', label: '物品 · 定期办公用品盘存记录（8个字段）' },
-                  ...(base?.moduleSource === 'INVENTORY_STOCKTAKES' ? [{value:'HR_ROSTER',label:'人事 · 律所员工名册（25个字段）'},{value:'HR_INTERNS',label:'人事 · 实习律师名单（12个字段）'},{value:'HR_CONTACTS',label:'人事 · 重庆承业律师事务所员工名单及通讯录（6个字段）'},{value:'HR_HQ_LAWYERS',label:'人事 · 总所在册律师名单（11个字段）'},{value:'HR_BRANCH_LAWYERS',label:'人事 · 派驻分所律师明细（11个字段）'},{value:'HR_LEAVERS',label:'人事 · 离职人员名单（9个字段）'},{value:'HR_NEW_HIRES',label:'人事 · 新入职人员名单（56个字段）'},{value:'HR_RECRUITMENT',label:'人事 · 招聘面试（10个字段）'}] : []),
+                  ...(base?.moduleSource === 'INVENTORY_STOCKTAKES' ? [{value:'HR_ROSTER',label:'人事 · 律所员工名册'},{value:'HR_INTERNS',label:'人事 · 实习律师名单'},{value:'HR_CONTACTS',label:'人事 · 重庆承业律师事务所员工名单及通讯录'},{value:'HR_HQ_LAWYERS',label:'人事 · 总所在册律师名单'},{value:'HR_BRANCH_LAWYERS',label:'人事 · 派驻分所律师明细'},{value:'HR_LEAVERS',label:'人事 · 离职人员名单'},{value:'HR_NEW_HIRES',label:'人事 · 新入职人员名单'},{value:'HR_RECRUITMENT',label:'人事 · 招聘面试'}] : []),
                   ...(base?.moduleSource === 'INVENTORY_MOVEMENTS' ? [{ value: 'ADMIN_EXPENSES', label: '行政 · 行政费用支出表（12个字段）' }] : []),
                   ...(base?.moduleSource === 'INVENTORY_MOVEMENTS' ? [
                     {value:'ADMIN_SEAL',label:'行政 · 用印登记（6个字段）'},

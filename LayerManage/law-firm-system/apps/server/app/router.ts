@@ -132,6 +132,11 @@ export default (app: Application) => {
   router.get('/api/v1/bases/:baseId/tables', controller.collaboration.tables);
   router.post('/api/v1/bases/:baseId/tables/reorder', controller.collaboration.reorderTables);
   router.post('/api/v1/bases/:baseId/tables', controller.collaboration.createTable);
+  router.post('/api/v1/tables/:tableId/records/:recordId/hr-appointment', controller.collaboration.hrAppointment);
+  router.post('/api/v1/tables/:tableId/records/:recordId/hr-appointment/:planId/cancel', controller.collaboration.hrCancelAppointment);
+  router.post('/api/v1/tables/:tableId/records/:recordId/hr-convert', controller.collaboration.hrConvert);
+  router.post('/api/v1/tables/:tableId/records/:recordId/hr-link', controller.collaboration.hrLinkLegacy);
+  router.get('/api/v1/tables/:tableId/records/:recordId/hr-history', controller.collaboration.hrHistory);
   router.get('/api/v1/tables/:tableId', controller.collaboration.table);
   router.patch('/api/v1/tables/:tableId', controller.collaboration.mutateTable);
   router.post('/api/v1/tables/:tableId/fields', controller.collaboration.field);

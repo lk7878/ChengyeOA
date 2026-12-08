@@ -40,6 +40,14 @@ export class EmployeeService {
   }
 
   async create(input: CreateWithPrimary): Promise<EmployeeDetail> {
+    try {
+      const detail = await this.prisma.$transaction(tx => this.createInTransaction(input,tx));
+      return this.project(detail, 'EMPLOYEE_CREATE');
+    } catch (error) { mapIdentityConflict(error); throw error; }
+  }
+
+  // Reuse the same authorization and validation in an atomic recruitment conversion.
+  async createInTransaction(input: CreateWithPrimary, tx: Prisma.TransactionClient): Promise<EmployeeDetail> {
     this.authorization.requireAction(this.authorizationContext, 'employee.create');
     this.requireWritableFields(input, 'employee.create');
     assertExactKeys(input, ['employeeNo','name','phone','email','idCard','licenseNo','employeeType','professionalDirections','entryDate','primaryOrganizationId','primaryPositionId']);
@@ -50,7 +58,6 @@ export class EmployeeService {
       'employee.create',
     );
     try {
-      const detail = await this.prisma.$transaction(async tx => {
         await assertEnabledReferences(
           tx,
           values.primaryOrganizationId,
@@ -68,8 +75,7 @@ export class EmployeeService {
         } });
         await writeMasterDataAudit(tx, { ...this.actor, action: 'CREATE', targetType: 'EMPLOYEE', targetId: employee.id, after: employeeAudit(employee) });
         return loadDetail(tx, employee.id);
-      });
-      return this.project(detail, 'EMPLOYEE_CREATE');
+
     } catch (error) { mapIdentityConflict(error); throw error; }
   }
 

@@ -1,3 +1,4 @@
+import { HrPersonnelService } from '../application/collaboration/hr-personnel-service';
 import { RegistrationRecallService } from '../application/case/registration-recall';
 import { FieldManagement } from '../application/collaboration/field-management';
 import { CaseRegistrationService } from '../application/case/registration-service';
@@ -24,6 +25,12 @@ import { RowComments } from '../application/collaboration/row-comments';
 import { exact, fail, text } from '../application/collaboration/collaboration-policy';
 
 export default class CollaborationController extends Controller {
+  async hrAppointment() { this.respond(await new HrPersonnelService(this.ctx.prisma,this.ctx.state.authorization).appointment(this.ctx.params.tableId,this.ctx.params.recordId,this.ctx.request.body)); }
+  async hrCancelAppointment() { this.respond(await new HrPersonnelService(this.ctx.prisma,this.ctx.state.authorization).cancelAppointment(this.ctx.params.tableId,this.ctx.params.recordId,this.ctx.params.planId)); }
+  async hrConvert() { this.respond(await new HrPersonnelService(this.ctx.prisma,this.ctx.state.authorization).convert(this.ctx.params.tableId,this.ctx.params.recordId,this.ctx.request.body)); }
+  async hrLinkLegacy() { this.respond(await new HrPersonnelService(this.ctx.prisma,this.ctx.state.authorization).linkLegacy(this.ctx.params.tableId,this.ctx.params.recordId,this.ctx.request.body)); }
+  async hrHistory() { this.respond(await new HrPersonnelService(this.ctx.prisma,this.ctx.state.authorization).history(this.ctx.params.tableId,this.ctx.params.recordId)); }
+
   async confirmRegistrationContract() {
     this.respond(await new CaseRegistrationService(this.ctx.prisma,this.ctx.state.authorization).confirmContract(this.ctx.params.id,this.ctx.request.body));
   }

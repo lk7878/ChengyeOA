@@ -71,6 +71,9 @@ model Position {
 // ==================== 人事/员工模块 ====================
 
 model Employee {
+  hrAppointmentPlans HrAppointmentPlan[]
+  hrRecords CollabRecord[]
+  recruitmentConversions HrRecruitmentConversion[]
   personalPayPolicy CasePayPolicy?
   personalSettlements CaseSettlement[]
   responsibleSettlements CaseSettlement[] @relation("CasePayResponsible")
@@ -1947,6 +1950,7 @@ model WorksheetRolePolicy {
 }
 
 model CollabTable {
+  hrLinked Boolean @default(false)
   followSupportKind String?
   originBaseId String?
   rolePolicy WorksheetRolePolicy?
@@ -2011,6 +2015,9 @@ model CollabView {
 }
 
 model CollabRecord {
+  hrEmployeeId String?
+  hrEmployee Employee? @relation(fields: [hrEmployeeId], references: [id], onDelete: Restrict)
+  recruitmentConversion HrRecruitmentConversion?
   officeRequestId String?
   officeRequest OfficeRequest? @relation(fields: [officeRequestId], references: [id], onDelete: Restrict)
   financialRefund RefundRequest?
@@ -2031,6 +2038,7 @@ model CollabRecord {
   table             CollabTable      @relation(fields: [tableId], references: [id], onDelete: Cascade)
   revisions         CollabRevision[]
 
+  @@unique([tableId, hrEmployeeId])
   @@index([values(ops: JsonbPathOps)], type: Gin, map: "collab_record_values_path_gin")
   @@index([tableId, archived, createdAt, id])
   @@index([tableId, ownerId])
@@ -3363,4 +3371,33 @@ model PayrollHrBonusImport {
   createdAt DateTime @default(now())
   releasedAt DateTime?
   @@map("payroll_hr_bonus_import")
+}
+
+model HrRecruitmentConversion {
+  id String @id @default(uuid())
+  recordId String @unique
+  employeeId String
+  actorId String
+  createdAt DateTime @default(now())
+  record CollabRecord @relation(fields: [recordId], references: [id], onDelete: Restrict)
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  @@map("hr_recruitment_conversion")
+}
+
+model HrAppointmentPlan {
+  id String @id @default(uuid())
+  employeeId String
+  employeeVersion Int
+  actorId String
+  organizationId String
+  positionId String
+  kind String
+  effectiveAt DateTime
+  status String @default("PENDING")
+  errorCode String?
+  completedAt DateTime?
+  createdAt DateTime @default(now())
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  @@index([status,effectiveAt])
+  @@map("hr_appointment_plan")
 }

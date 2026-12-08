@@ -30,7 +30,7 @@ export interface Field extends Option {
     defaultNow?: boolean;
     nonnegativeInteger?: boolean;
     adminReview?: boolean;
-    hrField?: boolean; hrSensitive?: boolean; hrPartialDate?: boolean; hrAge?: boolean;
+    hrMasterKey?: string; hrChecklist?: boolean; hrWorkContact?: boolean; hrField?: boolean; hrSensitive?: boolean; hrPartialDate?: boolean; hrAge?: boolean;
     worksheetMasked?:boolean; conditionalField?:boolean;
     businessKey?: string;
     lifecycleKey?: string;
@@ -66,6 +66,7 @@ export interface View extends Option {
   config: ViewConfig;
 }
 export interface DataTable extends Option {
+  hrLinked?: boolean;
   inventoryKind?: string | null;
   lifecycleKind?: string | null;
   canManage?: boolean;
@@ -110,6 +111,8 @@ export interface TableDetail {
   employeeId: string | null;
 }
 export interface RecordRow {
+  hrEmployeeId?: string | null;
+  archived?: boolean;
   refundApproved?: boolean;
   refundCorrectionWritable?: boolean;
   canDeleteOwnDraft?: boolean;

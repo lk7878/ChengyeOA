@@ -36,6 +36,7 @@ export function hrValues(fields:CollabField[],raw:unknown,encrypt:boolean) {
 export function presentHrValue(actor:AuthorizationContext,field:CollabField,value:unknown) {
   if(!hrPrivate(field)) return value;
   if(field.type==='FILE') return canReadHrPrivate(actor)?value:[];
+  if(!canReadHrPrivate(actor)) return null;
   const plain=crypt(field,value,false);
   return plain;
 }

@@ -18,6 +18,7 @@ export default function RecordOperations({
   selected,
   canDelete,
   paymentTrash,
+  hideTrash,
   disabled,
   revision,
   onChanged,
@@ -27,6 +28,7 @@ export default function RecordOperations({
   selected: RecordRow[];
   canDelete: boolean;
   paymentTrash?: boolean;
+  hideTrash?: boolean;
   disabled: boolean;
   revision: number;
   onChanged(): void;
@@ -133,9 +135,9 @@ export default function RecordOperations({
           批量删除{selected.length ? ` (${selected.length})` : ''}
         </Button>
       )}
-      <Button disabled={disabled || busy} onClick={() => setTrash(true)}>
+      {!hideTrash && <Button disabled={disabled || busy} onClick={() => setTrash(true)}>
         记录回收站
-      </Button>
+      </Button>}
       <Modal title="记录回收站" open={trash} footer={null} onCancel={() => setTrash(false)}>
         {trash && paymentTrash && <CancelledPaymentTrashPanel revision={revision} onChanged={onChanged} />}
         <Alert

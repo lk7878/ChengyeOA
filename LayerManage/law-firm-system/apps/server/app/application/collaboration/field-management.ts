@@ -40,6 +40,7 @@ export class FieldManagement extends CollaborationService {
     const { table } = await this.management(tableId, tx);
     const field = table.fields.find(f => f.id === fieldId);
     if (!field || retiredCaseSerial(field, table.source)) fail('COLLAB_NOT_FOUND', 404);
+    if (object(field.options).hrMasterKey) fail('COLLAB_USE_BUSINESS_ACTION',409);
     const protection = fieldProtection(field);
     if (action === 'stop' && protection.system && !this.actor.isSystemSuperAdmin) fail('COLLAB_FORBIDDEN', 403);
     const blockers = await fieldDependencies(tx, tableId, field);
@@ -73,6 +74,7 @@ export class FieldManagement extends CollaborationService {
       if (table.schemaVersion !== integer(input.version)) fail('COLLAB_SCHEMA_CONFLICT', 409);
       const field = table.fields.find(f => f.id === fieldId);
       if (!field || retiredCaseSerial(field, table.source)) fail('COLLAB_NOT_FOUND', 404);
+      if (object(field.options).hrMasterKey) fail('COLLAB_USE_BUSINESS_ACTION',409);
       const protection = fieldProtection(field);
       if (protection.system && !this.actor.isSystemSuperAdmin) fail('COLLAB_FORBIDDEN', 403);
       if (action === 'delete') {
