@@ -1,3 +1,4 @@
+import { MemoryRouter } from 'react-router';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { masterDataApi } from '@/features/master-data/api';
@@ -40,7 +41,7 @@ beforeEach(() => {
 test('filters the employee page and loads organization-driven positions when creating', async () => {
   const root: OrganizationNode = { ...organization, id: 'root', name: '重庆承业律师事务所', type: 'FIRM', parentId: null, children: [organization] };
   vi.mocked(masterDataApi.organizations.options).mockResolvedValue({ code: 200, message: 'success', data: [root] });
-  render(<EmployeePage />);
+  render(<MemoryRouter><EmployeePage /></MemoryRouter>);
   expect(await screen.findByText('张律师')).toBeInTheDocument();
   fireEvent.change(screen.getByPlaceholderText('姓名或工号'), { target: { value: 'EMP-001' } });
   fireEvent.click(screen.getByRole('button', { name: /查\s*询/ }));
@@ -54,7 +55,7 @@ test('filters the employee page and loads organization-driven positions when cre
 });
 
 test('opens employee details and exposes protected lifecycle commands', async () => {
-  render(<EmployeePage />);
+  render(<MemoryRouter><EmployeePage /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: '查看张律师' }));
   await waitFor(() => expect(masterDataApi.employees.detail).toHaveBeenCalledWith('emp-1'));
   expect((await screen.findAllByText('基础档案')).length).toBeGreaterThan(0);
@@ -68,7 +69,7 @@ test('opens employee details and exposes protected lifecycle commands', async ()
 
 test('unbinds the selected account using the current employee version', async () => {
   vi.mocked(masterDataApi.employees.detail).mockResolvedValue({ code: 200, message: 'success', data: { ...detail, account: { id: 'bound-user', username: 'bound', status: 'DISABLED' } } });
-  render(<EmployeePage />);
+  render(<MemoryRouter><EmployeePage /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: '查看张律师' }));
   fireEvent.click(await screen.findByRole('tab', { name: '账号绑定' }));
   fireEvent.click(await screen.findByRole('button', { name: '解除绑定' }));
@@ -82,7 +83,7 @@ test('keeps scoped employees visible when auxiliary catalogs are forbidden', asy
   vi.mocked(masterDataApi.positions.list).mockRejectedValue(forbidden);
   vi.mocked(userApi.list).mockRejectedValueOnce(forbidden);
 
-  render(<EmployeePage />);
+  render(<MemoryRouter><EmployeePage /></MemoryRouter>);
 
   expect(await screen.findByText('张律师')).toBeInTheDocument();
   expect(screen.queryByText('您没有权限查看人员主数据')).not.toBeInTheDocument();
@@ -99,7 +100,7 @@ test('employee list and assignment detail show the full path to the actual prima
   vi.mocked(masterDataApi.organizations.options).mockResolvedValue({ code: 200, message: 'success', data: [root] });
   vi.mocked(masterDataApi.employees.list).mockResolvedValue({ code: 200, message: 'success', data: { list: [employee], pagination: { page: 1, pageSize: 20, total: 1, totalPages: 1 } } });
   vi.mocked(masterDataApi.employees.detail).mockResolvedValue({ code: 200, message: 'success', data: employee });
-  render(<EmployeePage />);
+  render(<MemoryRouter><EmployeePage /></MemoryRouter>);
   const path = '重庆承业律师事务所/律师部';
   expect(await screen.findByText(path)).toHaveAttribute('title', path);
   expect(screen.getByText('资深律师')).toBeInTheDocument();
@@ -114,7 +115,7 @@ test('employee list and assignment detail show the full path to the actual prima
 
 test('Chinese type selection submits its original code when editing an employee', async () => {
   vi.mocked(masterDataApi.employees.update).mockResolvedValue({ code: 200, message: 'success', data: detail });
-  render(<EmployeePage />);
+  render(<MemoryRouter><EmployeePage /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: '查看张律师' }));
   fireEvent.click(await screen.findByRole('button', { name: '编辑档案' }));
   fireEvent.mouseDown(screen.getByRole('combobox', { name: '人员类型' }));
@@ -126,7 +127,7 @@ test('Chinese type selection submits its original code when editing an employee'
 test('only a super-admin can confirm employee deletion and the interface explains account and history effects', async () => {
   useAuthStore.setState({ authorization: { ...useAuthStore.getState().authorization!, isSystemSuperAdmin: true } });
   vi.mocked(masterDataApi.employees.remove).mockResolvedValue({ code: 200, message: 'success', data: null });
-  render(<EmployeePage />);
+  render(<MemoryRouter><EmployeePage /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: '删除张律师' }));
   expect(masterDataApi.employees.remove).not.toHaveBeenCalled();
   expect(screen.getByText(/绑定账号会停用/)).toHaveTextContent('历史业务记录仍保留并关联原员工');
@@ -138,7 +139,7 @@ test('only a super-admin can confirm employee deletion and the interface explain
 });
 
 test('ordinary employee-management access does not expose employee deletion', async () => {
-  render(<EmployeePage />);
+  render(<MemoryRouter><EmployeePage /></MemoryRouter>);
   await screen.findByText('张律师');
   expect(screen.queryByRole('button', { name: '删除张律师' })).not.toBeInTheDocument();
 });
@@ -149,7 +150,7 @@ test('handover checklist displays the exact blocking case and prevents deletion'
     account: null, counts: { cases: 1 }, resources: {}, suggestedRecipient: null, recipientHint: '请选择接收人',
     blockers: { cases: [{ id: 'case-1', caseNo: 'CA-001', title: '待移交案件', status: 'PENDING' }], leads: [], subordinates: [], organizations: [], teams: [] },
   } });
-  render(<EmployeePage />);
+  render(<MemoryRouter><EmployeePage /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: '删除张律师' }));
   expect(await screen.findByRole('link', { name: /CA-001.*待移交案件.*待处理/ })).toHaveAttribute('href', '/cases/case-1');
   expect(screen.getByRole('button', { name: '确认删除' })).toBeDisabled();
@@ -165,7 +166,7 @@ test('offboarding pauses the account before allowing departure and defaults the 
   vi.mocked(masterDataApi.employees.offboarding).mockResolvedValueOnce({ code: 200, message: 'success', data: overview })
     .mockResolvedValue({ code: 200, message: 'success', data: { ...overview, account: { ...overview.account, status: 'DISABLED' } } });
   vi.mocked(masterDataApi.employees.suspendAccount).mockResolvedValue({ code: 200, message: 'success', data: { ...detail, version: 3 } });
-  render(<EmployeePage />);
+  render(<MemoryRouter><EmployeePage /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: '删除张律师' }));
   await screen.findByText('已默认选择主职部门负责人，请确认接收人。');
   expect(screen.getByRole('button', { name: '登记离职完成' })).toBeDisabled();
@@ -181,10 +182,39 @@ test('offboarding pauses the account before allowing departure and defaults the 
 test('blocked deletion retains the employee and displays the Chinese handover reason', async () => {
   useAuthStore.setState({ authorization: { ...useAuthStore.getState().authorization!, isSystemSuperAdmin: true } });
   vi.mocked(masterDataApi.employees.remove).mockRejectedValue(new Error('EMPLOYEE_DELETE_IN_USE'));
-  render(<EmployeePage />);
+  render(<MemoryRouter><EmployeePage /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: '删除张律师' }));
   await waitFor(() => expect(screen.getByRole('button', { name: '确认删除' })).toBeEnabled());
   fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
   expect(await screen.findByText(/该员工仍有未结案件/)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: '查看张律师' })).toBeInTheDocument();
+});
+
+function allowEmployeeActions(){const auth=useAuthStore.getState().authorization!;useAuthStore.setState({authorization:{...auth,permissions:[...auth.permissions,'employee.read','employee.update','employee.leave','employee.create']}});}
+test('HR edit link opens the selected employee without writing on navigation',async()=>{
+  allowEmployeeActions();
+  render(<MemoryRouter initialEntries={['/org/employees?action=edit&employee=emp-1']}><EmployeePage /></MemoryRouter>);
+  expect(await screen.findByText('编辑基础档案',{selector:'.ant-modal-title'})).toBeInTheDocument();
+  expect(masterDataApi.employees.detail).toHaveBeenCalledWith('emp-1');
+  expect(screen.getByLabelText('姓名')).toHaveValue('张律师');
+  expect(masterDataApi.employees.update).not.toHaveBeenCalled();
+});
+test('HR leave link requires explicit confirmation and does not submit automatically',async()=>{
+  allowEmployeeActions();
+  render(<MemoryRouter initialEntries={['/org/employees?action=leave&employee=emp-1']}><EmployeePage /></MemoryRouter>);
+  const dialog=(await screen.findByText('办理离职',{selector:'.ant-modal-title'})).closest('.ant-modal') as HTMLElement;
+  expect(within(dialog).getByRole('button',{name:'OK'})).toBeDisabled();
+  expect(masterDataApi.employees.leave).not.toHaveBeenCalled();
+});
+test('HR direct edit URL cannot open employee details without the action permission',async()=>{
+  render(<MemoryRouter initialEntries={['/org/employees?action=edit&employee=emp-1']}><EmployeePage /></MemoryRouter>);
+  expect(await screen.findByText('当前账号没有此员工操作权限')).toBeInTheDocument();
+  expect(masterDataApi.employees.detail).not.toHaveBeenCalled();
+  expect(screen.queryByRole('dialog',{name:'编辑基础档案'})).not.toBeInTheDocument();
+});
+test('HR create link opens employee creation without making an employee',async()=>{
+  allowEmployeeActions();
+  render(<MemoryRouter initialEntries={['/org/employees?action=create']}><EmployeePage /></MemoryRouter>);
+  expect(await screen.findByText('新增员工',{selector:'.ant-modal-title'})).toBeInTheDocument();
+  expect(masterDataApi.employees.create).not.toHaveBeenCalled();
 });

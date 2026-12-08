@@ -45,6 +45,14 @@ test('HTTP personnel acceptance: recruitment to linked roster, private read deni
   const privateRead=await app.httpRequest().post(`/api/v1/tables/${roster.id}/records/query`).set(readAuth).send({}).expect(200);
   assert.ok(!JSON.stringify(privateRead.body).includes(input.employee.phone));
   await app.httpRequest().post(path).set(readAuth).send(input).expect(403);
+  const office=(await app.httpRequest().post('/api/v1/organizations').set(auth).send({code:'HTTP_OFFICE',name:'机构总所验收',type:'BRANCH',parentId:org,isHeadquarters:false}).expect(200)).body.data;
+  const marked=(await app.httpRequest().patch(`/api/v1/organizations/${office.id}`).set(auth).send({version:office.version,isHeadquarters:true}).expect(200)).body.data;
+  assert.equal(marked.isHeadquarters,true);
+  assert.equal((await app.httpRequest().get(`/api/v1/organizations/${office.id}`).set(auth).expect(200)).body.data.isHeadquarters,true);
+  await app.httpRequest().patch(`/api/v1/organizations/${office.id}`).set(auth).send({version:marked.version,isHeadquarters:'true'}).expect(400);
+  await app.httpRequest().patch(`/api/v1/organizations/${office.id}`).set(readAuth).send({version:marked.version,isHeadquarters:false}).expect(403);
+  const copy=(await app.httpRequest().post(`/api/v1/organizations/${office.id}/copy`).set(auth).send({code:'HTTP_OFFICE_COPY',name:'复制机构',type:'BRANCH',parentId:org,sourceVersion:marked.version,isHeadquarters:false}).expect(200)).body.data;
+  assert.equal(copy.isHeadquarters,false);
   const rowPath=`/api/v1/tables/${roster.id}/records/${records.records[0].id}`;
   const history=(await app.httpRequest().get(rowPath+'/hr-history').set(auth).expect(200)).body.data;
   const planned=(await app.httpRequest().post(rowPath+'/hr-appointment').set(auth).send({employeeVersion:history.employeeVersion,organizationId:org,positionId:position.id,kind:'SECONDARY',effectiveAt:new Date(Date.now()+86400000).toISOString()}).expect(200)).body.data;

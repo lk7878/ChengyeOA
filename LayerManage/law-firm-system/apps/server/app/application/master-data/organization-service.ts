@@ -34,6 +34,7 @@ export interface MoveOrganizationInput {
 }
 
 export interface CreateOrganizationInput {
+  isHeadquarters?: boolean;
   code: string;
   name: string;
   type: Exclude<OrganizationType, 'FIRM'>;
@@ -43,6 +44,7 @@ export interface CreateOrganizationInput {
 }
 
 export interface UpdateOrganizationInput {
+  isHeadquarters?: boolean;
   name?: string;
   sort?: number;
   version: number;
@@ -63,7 +65,7 @@ export class OrganizationService {
   async create(input: CreateOrganizationInput): Promise<OrganizationView> {
     this.requireSuperAdmin();
     this.authorization.requireAction(this.authorizationContext, 'organization.create');
-    assertExactKeys(input, ['code', 'name', 'type', 'parentId', 'sort', 'managerEmployeeId']);
+    assertExactKeys(input, ['code', 'name', 'type', 'parentId', 'sort', 'managerEmployeeId', 'isHeadquarters']);
     const requestedType = input.type as OrganizationType;
     if (requestedType === 'FIRM') hierarchyInvalid();
     const code = normalizeStableCode(input.code);
@@ -91,6 +93,7 @@ export class OrganizationService {
             code,
             name,
             type,
+            isHeadquarters: headquartersFlag(input.isHeadquarters, type),
             parentId,
             path: `${parent.path}/${id}`,
             level: parent.level + 1,
@@ -116,15 +119,15 @@ export class OrganizationService {
   async update(id: string, input: UpdateOrganizationInput): Promise<OrganizationView> {
     this.requireSuperAdmin();
     this.authorization.requireAction(this.authorizationContext, 'organization.update');
-    assertExactKeys(input, ['name', 'sort', 'version', 'managerEmployeeId']);
+    assertExactKeys(input, ['name', 'sort', 'version', 'managerEmployeeId', 'isHeadquarters']);
     const version = normalizeVersion(input.version);
     const data: Prisma.OrganizationUncheckedUpdateManyInput = { version: { increment: 1 } };
     if (input.name !== undefined) data.name = normalizeName(input.name);
     if (input.sort !== undefined) data.sort = normalizeNonNegativeInteger(input.sort);
-    if (input.name === undefined && input.sort === undefined && input.managerEmployeeId === undefined) validationFailed();
+    if (input.name === undefined && input.sort === undefined && input.managerEmployeeId === undefined && input.isHeadquarters === undefined) validationFailed();
     await this.authorization.requireRecord(this.authorizationContext, 'organization', 'organization.update', id);
 
-    if (input.name === undefined && input.sort !== undefined && input.managerEmployeeId === undefined) {
+    if (input.name === undefined && input.sort !== undefined && input.managerEmployeeId === undefined && input.isHeadquarters === undefined) {
       return this.prisma.$transaction(tx => updateOrganizationTx(tx, this.actor, id, {
         sort: input.sort as number,
         version,
@@ -135,6 +138,7 @@ export class OrganizationService {
       if (input.sort !== undefined) data.sort = await reserveOrganizationSort(tx, input.sort, id);
       const before = await tx.organization.findUnique({ where: { id } });
       if (!before) notFound();
+      if (input.isHeadquarters !== undefined) data.isHeadquarters = headquartersFlag(input.isHeadquarters, before.type);
       if (input.managerEmployeeId !== undefined) {
         data.managerEmployeeId = await validateManager(tx, input.managerEmployeeId);
       }
@@ -385,7 +389,7 @@ export class OrganizationService {
   async copy(sourceId: string, input: CreateOrganizationInput & { sourceVersion: number }): Promise<OrganizationView> {
     this.requireSuperAdmin();
     this.authorization.requireAction(this.authorizationContext, 'organization.create');
-    assertExactKeys(input, ['code', 'name', 'type', 'parentId', 'sort', 'managerEmployeeId', 'sourceVersion']);
+    assertExactKeys(input, ['code', 'name', 'type', 'parentId', 'sort', 'managerEmployeeId', 'isHeadquarters', 'sourceVersion']);
     const code = normalizeStableCode(input.code);
     const name = normalizeName(input.name);
     const type = normalizeAllowedValue(input.type, CREATABLE_ORGANIZATION_TYPES);
@@ -412,6 +416,7 @@ export class OrganizationService {
           const created = await tx.organization.create({ data: {
             id, code: isRoot ? code : `${node.code.slice(0, 23)}_${id.replace(/-/g, '').slice(0, 8).toUpperCase()}`,
             name: isRoot ? name : node.name, type: isRoot ? type : node.type,
+            isHeadquarters: isRoot ? headquartersFlag(input.isHeadquarters, type) : false,
             parentId: destinationParent.id, path: `${destinationParent.path}/${id}`, level: destinationParent.level + 1,
             sort: isRoot ? sort : await reserveOrganizationSort(tx), status: isRoot ? 'ENABLED' : node.status,
             managerEmployeeId: isRoot ? managerEmployeeId : null,
@@ -447,6 +452,7 @@ async function validateManager(tx: Prisma.TransactionClient, value: unknown): Pr
 function toView(organization: Organization & { manager?: OrganizationView['manager'] }): OrganizationView {
   return {
     id: organization.id,
+    isHeadquarters: organization.isHeadquarters,
     code: organization.code,
     name: organization.name,
     type: asOrganizationType(organization.type),
@@ -463,6 +469,7 @@ function toView(organization: Organization & { manager?: OrganizationView['manag
 
 function auditShape(organization: Organization): Record<string, unknown> {
   return {
+    isHeadquarters: organization.isHeadquarters,
     code: organization.code,
     type: organization.type,
     sort: organization.sort,
@@ -498,4 +505,10 @@ function hierarchyInvalid(): never {
 
 function trustRootProtected(): never {
   throw new MasterDataError('TRUST_ROOT_PROTECTED', 409);
+}
+
+function headquartersFlag(value: unknown, type: string): boolean {
+  if (value === undefined) return false;
+  if (typeof value !== "boolean" || value && type !== "BRANCH") validationFailed();
+  return value as boolean;
 }

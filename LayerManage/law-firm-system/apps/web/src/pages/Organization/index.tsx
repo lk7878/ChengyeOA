@@ -92,7 +92,7 @@ export default function OrganizationPage() {
           </Space>
         </div>
         <Descriptions column={{ xs: 1, md: 2 }} items={[
-          { key: 'type', label: '类型', children: organizationTypeLabels[selected.type] },
+          { key: 'type', label: '类型', children: selected.isHeadquarters ? '总所' : organizationTypeLabels[selected.type] },
           { key: 'parent', label: '上级组织', children: all.find(node => node.id === selected.parentId)?.name ?? '无（根律所）' },
           { key: 'level', label: '层级', children: selected.level },
           { key: 'sort', label: '排序', children: selected.sort },

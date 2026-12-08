@@ -23,6 +23,7 @@ export interface Paginated<T> {
 }
 
 export interface OrganizationView {
+  isHeadquarters?: boolean;
   id: string;
   code: string;
   name: string;

@@ -215,6 +215,7 @@ async function assertEnabledOrganization(tx: Prisma.TransactionClient, id: strin
 
 function organizationView(value: Organization): OrganizationView {
   return {
+    isHeadquarters: value.isHeadquarters,
     id: value.id,
     code: value.code,
     name: value.name,

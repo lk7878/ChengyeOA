@@ -28,7 +28,7 @@ export default class OrganizationController extends Controller {
 
   async copy() {
     const input = this.ctx.request.body;
-    assertExactKeys(input, ['code', 'name', 'type', 'parentId', 'sort', 'managerEmployeeId', 'sourceVersion']);
+    assertExactKeys(input, ['code', 'name', 'type', 'parentId', 'sort', 'managerEmployeeId', 'isHeadquarters', 'sourceVersion']);
     const { sourceVersion, ...creation } = input;
     this.respond(await organizationService(this.ctx).copy(this.ctx.params.id, {
       ...parseCreate(creation), sourceVersion: normalizeVersion(sourceVersion),
@@ -78,8 +78,9 @@ export default class OrganizationController extends Controller {
 }
 
 function parseCreate(input: unknown): CreateOrganizationInput {
-  assertExactKeys(input, ['code', 'name', 'type', 'parentId', 'sort', 'managerEmployeeId']);
+  assertExactKeys(input, ['code', 'name', 'type', 'parentId', 'sort', 'managerEmployeeId', 'isHeadquarters']);
   return {
+    isHeadquarters: input.isHeadquarters as boolean | undefined,
     code: normalizeStableCode(input.code),
     name: normalizeName(input.name),
     type: normalizeAllowedValue(input.type, ['HQ_CENTER', 'DEPARTMENT', 'BRANCH', 'GROUP'] as const),
@@ -90,8 +91,9 @@ function parseCreate(input: unknown): CreateOrganizationInput {
 }
 
 function parseUpdate(input: unknown): UpdateOrganizationInput {
-  assertExactKeys(input, ['name', 'sort', 'version', 'managerEmployeeId']);
+  assertExactKeys(input, ['name', 'sort', 'version', 'managerEmployeeId', 'isHeadquarters']);
   const parsed: UpdateOrganizationInput = { version: normalizeVersion(input.version) };
+  if (input.isHeadquarters !== undefined) parsed.isHeadquarters = input.isHeadquarters as boolean;
   if (input.name !== undefined) parsed.name = normalizeName(input.name);
   if (input.sort !== undefined) parsed.sort = normalizeNonNegativeInteger(input.sort);
   if (input.managerEmployeeId !== undefined) parsed.managerEmployeeId = input.managerEmployeeId === null ? null : normalizeRequiredText(input.managerEmployeeId, 1, 100);

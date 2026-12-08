@@ -10,6 +10,7 @@ datasource db {
 // ==================== 组织架构模块 ====================
 
 model Organization {
+  isHeadquarters Boolean @default(false) // Explicit office classification for BRANCH nodes; independent of hierarchy.
   qualityPolicies QualitySamplingPolicy[]
   sopTemplates SopTemplate[]
 

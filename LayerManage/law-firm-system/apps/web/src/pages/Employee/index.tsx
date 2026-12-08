@@ -1,4 +1,4 @@
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { employeeTypeLabel } from '@/locales/employee-types';
 import { organizationNamePaths } from '@/features/master-data/organization-utils';
 import Table from '@/components/ResizableTable';
@@ -45,6 +45,14 @@ function errorStatus(error: unknown): number | undefined {
 }
 
 export default function EmployeePage() {
+  const [actionParams,setActionParams]=useSearchParams();
+  const incomingAction=actionParams.get('action');
+  const incomingEmployee=actionParams.get('employee');
+  const canCreateEmployee=useAuthStore(s=>s.hasPermission('employee.create'));
+  const canReadEmployee=useAuthStore(s=>s.hasPermission('employee.read'));
+  const canUpdateEmployee=useAuthStore(s=>s.hasPermission('employee.update'));
+  const canLeaveEmployee=useAuthStore(s=>s.hasPermission('employee.leave'));
+
   const canDelete = useAuthStore((state) => Boolean(state.authorization?.isSystemSuperAdmin));
   const [deleteTarget, setDeleteTarget] = useState<EmployeeListItem | null>(null);
   const [recipientUserId, setRecipientUserId] = useState<string>();
@@ -96,6 +104,31 @@ export default function EmployeePage() {
   const [assignmentForm] = Form.useForm<AssignmentValues>();
   const [formalForm] = Form.useForm<{ formalDate: string }>();
   const [leaveForm] = Form.useForm<{ leaveDate: string }>();
+
+  useEffect(()=>{
+    if(!incomingAction)return;
+    let cancelled=false;
+    const clear=()=>setActionParams(previous=>{const next=new URLSearchParams(previous);next.delete('action');next.delete('employee');return next;},{replace:true});
+    const timer=window.setTimeout(()=>{void (async()=>{
+      try {
+        if(incomingAction==='create'){
+          if(!canCreateEmployee){message.warning('当前账号没有新增员工权限');return;}
+          employeeForm.resetFields();setFormPositions([]);setCreateOpen(true);return;
+        }
+        if(!incomingEmployee||!['edit','leave'].includes(incomingAction))return;
+        if(!canReadEmployee||incomingAction==='edit'&&!canUpdateEmployee||incomingAction==='leave'&&!canLeaveEmployee){message.warning('当前账号没有此员工操作权限');return;}
+        const response=await masterDataApi.employees.detail(incomingEmployee);
+        if(cancelled)return;
+        const employee=response.data;
+        if(incomingAction==='leave'&&employee.status==='LEAVED'){message.info('该员工已离职，无需重复办理');return;}
+        setDetail(employee);
+        if(incomingAction==='edit'){employeeForm.setFieldsValue(employee);setEditOpen(true);}
+        else {leaveForm.resetFields();setHandoverConfirmed(false);setLeaveOpen(true);}
+      } catch(error){if(!cancelled)showRequestError(error,'员工档案加载失败');}
+      finally{if(!cancelled)clear();}
+    })();},0);
+    return ()=>{cancelled=true;window.clearTimeout(timer);};
+  },[incomingAction,incomingEmployee,canCreateEmployee,canReadEmployee,canUpdateEmployee,canLeaveEmployee,employeeForm,leaveForm,setActionParams]);
 
   const organizationNames = useMemo(() => organizationNamePaths(organizations), [organizations]);
   const organizationOptions = useMemo(

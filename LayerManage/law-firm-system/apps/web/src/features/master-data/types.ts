@@ -6,7 +6,7 @@ export type TeamMemberRole = 'LEAD' | 'EXPERT' | 'LAWYER' | 'ASSISTANT' | 'OPERA
 export interface VersionedMutation { version: number }
 
 export interface OrganizationManager { id: string; employeeNo: string; name: string; status: string }
-export interface Organization { managerEmployeeId?: string | null; manager?: OrganizationManager | null; id: string; code: string; name: string; type: OrganizationType; parentId: string | null; path: string; level: number; sort: number; status: MasterDataStatus; version: number }
+export interface Organization { isHeadquarters?: boolean; managerEmployeeId?: string | null; manager?: OrganizationManager | null; id: string; code: string; name: string; type: OrganizationType; parentId: string | null; path: string; level: number; sort: number; status: MasterDataStatus; version: number }
 export interface OrganizationNode extends Organization { children: OrganizationNode[] }
 export interface OrganizationDetail extends Organization { parent: Organization | null; children: Organization[]; counts: { positions: number; activeAssignments: number } }
 export interface Position { id: string; organizationId: string; code: string; name: string; categoryCode: string; level: number; responsibilities: string | null; status: MasterDataStatus; version: number; activeAssignmentCount: number }
@@ -22,8 +22,8 @@ export interface ProfessionalTeamListQuery { page?: number; pageSize?: number; k
 interface Page<T> { list: T[]; pagination: { page: number; pageSize: number; total: number; totalPages: number } }
 export type EmployeePage = Page<EmployeeListItem>;
 export type ProfessionalTeamPage = Page<ProfessionalTeam>;
-export interface CreateOrganizationInput { managerEmployeeId?: string | null; code: string; name: string; type: Exclude<OrganizationType, 'FIRM'>; parentId: string; sort?: number }
-export interface UpdateOrganizationInput extends VersionedMutation { managerEmployeeId?: string | null; name?: string; sort?: number }
+export interface CreateOrganizationInput { isHeadquarters?: boolean; managerEmployeeId?: string | null; code: string; name: string; type: Exclude<OrganizationType, 'FIRM'>; parentId: string; sort?: number }
+export interface UpdateOrganizationInput extends VersionedMutation { isHeadquarters?: boolean; managerEmployeeId?: string | null; name?: string; sort?: number }
 export interface CreatePositionInput { organizationId: string; code: string; name: string; categoryCode: string; level: number; responsibilities?: string | null }
 export interface UpdatePositionInput extends VersionedMutation { code?: string; name?: string; categoryCode?: string; level?: number; responsibilities?: string | null }
 export interface CreateEmployeeInput { employeeNo: string; name: string; phone: string; email?: string | null; idCard?: string | null; licenseNo?: string | null; employeeType: string; professionalDirections?: string[]; entryDate: string; primaryOrganizationId: string; primaryPositionId: string }

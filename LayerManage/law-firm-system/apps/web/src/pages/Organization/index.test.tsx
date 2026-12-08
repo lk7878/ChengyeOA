@@ -105,7 +105,7 @@ test('copies the selected organization after editing its new code and name', asy
   fireEvent.change(screen.getByLabelText('组织名称'), { target: { value: '重庆分所' } });
   fireEvent.click(screen.getByRole('button', { name: /保.*存/ }));
   await waitFor(() => expect(masterDataApi.organizations.copy).toHaveBeenCalledWith('branch', {
-    sourceVersion: 1, code: 'COPY_BRANCH', name: '重庆分所', type: 'BRANCH', parentId: 'root', sort: 3, managerEmployeeId: null,
+    isHeadquarters: false, sourceVersion: 1, code: 'COPY_BRANCH', name: '重庆分所', type: 'BRANCH', parentId: 'root', sort: 3, managerEmployeeId: null,
   }));
   expect(masterDataApi.organizations.create).not.toHaveBeenCalled();
   expect(await screen.findByRole('heading', { name: '重庆分所' })).toBeInTheDocument();
@@ -180,4 +180,14 @@ test('SPEC-003-B leaves have no collapse toggle and a server sort conflict retai
   fireEvent.click(screen.getByRole('button', { name: /保.*存/ }));
   expect(await screen.findByText(/排序号已被其他组织占用，请刷新/)).toBeInTheDocument();
   expect(screen.getByLabelText('组织名称')).toHaveValue('并发新增部门');
+});
+
+test('super admin explicitly marks a branch-shaped organization as headquarters',async()=>{
+  vi.mocked(masterDataApi.organizations.update).mockResolvedValue({code:200,message:'success',data:{...root.children[0],isHeadquarters:true} as never});
+  render(<OrganizationPage/>);
+  fireEvent.click(await screen.findByText('北京分所'));
+  fireEvent.click(screen.getByRole('button',{name:'设置部门负责人'}));
+  fireEvent.click(await screen.findByRole('checkbox',{name:'此机构为总所'}));
+  fireEvent.click(screen.getByRole('button',{name:/保.*存/}));
+  await waitFor(()=>expect(masterDataApi.organizations.update).toHaveBeenCalledWith('branch',expect.objectContaining({version:1,isHeadquarters:true})));
 });

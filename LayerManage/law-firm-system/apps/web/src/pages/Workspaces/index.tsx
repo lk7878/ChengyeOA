@@ -1104,7 +1104,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
               {['INVENTORY_SUMMARY', 'OFFICE_SUMMARY'].includes(detail?.table.inventoryKind || '') && <Tag>按物品自动汇总 · 只读</Tag>}
               <Button type="text" icon={<ReloadOutlined />} aria-label="刷新数据" onClick={refresh} />
             </div>
-            {detail?.table.hrLinked&&<Alert type="info" showIcon title="人员名单已关联员工档案" description={'基础字段随员工档案同步，补充资料由人事维护；历史资料只读保留。'+(detail.table.inventoryKind==='HR_NEW_HIRES'?'当前名单显示近 90 天入职员工，可在表内核对入职资料。':detail.table.inventoryKind==='HR_INTERNS'?'实习律师按人员类型识别，与试用期状态不同。':detail.table.inventoryKind==='HR_CONTACTS'?'“工作电话”仅填写获准公开的号码，私人联系方式另行授权。':'修改基础信息或办理离职，请进入员工档案。')}/>}
+            {detail?.table.hrLinked&&<Alert type="info" showIcon title="人员名单已关联员工档案" description={'新增、修改基础档案或办理离职，请使用员工操作入口；表内“补充资料”用于维护人事资料。关联名册不单独新增或删除员工，历史资料只读保留。'+(detail.table.inventoryKind==='HR_NEW_HIRES'?'当前名单显示近 90 天入职员工，可在表内核对入职资料。':detail.table.inventoryKind==='HR_INTERNS'?'实习律师按人员类型识别，与试用期状态不同。':detail.table.inventoryKind==='HR_CONTACTS'?'“工作电话”仅填写获准公开的号码，私人联系方式另行授权。':'修改基础信息或办理离职，请进入员工档案。')}/>}
             {detail && (
               <>
                 <div className="workspace-views">
@@ -1174,7 +1174,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                 </div>
                 <div className="workspace-toolbar">
                   {detail.table.source === 'PAYMENTS' && <Button onClick={() => navigate('/payments?caseFinance=1')}>案件财务待办</Button>}
-                  <Button
+                  {!detail.table.hrLinked && <Button
                     type="primary"
                     icon={<PlusOutlined aria-hidden="true" />}
                     disabled={
@@ -1213,18 +1213,18 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                     }}
                   >
                     {['INVENTORY_REGISTER', 'OFFICE_REGISTER'].includes(detail.table.inventoryKind || '') ? '新增领用登记' : creation?.label || (detail.table.source === 'LEADS' ? '新建线索' : detail.table.source === 'FOLLOWS' ? '新增跟进' : '添加记录')}
-                  </Button>
+                  </Button>}
                   {performanceCreateBlocked && <span role="note" style={{ color: 'var(--ant-color-text-secondary)', fontSize: 13 }}>
                     登记绩效需要“绩效创建”和“员工读取”权限，请由具备权限的人事人员办理。
                   </span>}
-                  <Button
+                  {!detail.table.hrLinked && <Button
                     disabled={
-                      detail.table.hrLinked || detail.access.level < 2 || inlineDirty || !!editing || loading || !visibleFields.length
+                      detail.access.level < 2 || inlineDirty || !!editing || loading || !visibleFields.length
                     }
                     onClick={() => startPaste()}
                   >
                     批量粘贴
-                  </Button>
+                  </Button>}
                   {detail.table.source !== 'CUSTOM' && (
                     <Button
                       disabled={busy || configDirty || inlineDirty || !!editing}
@@ -1261,7 +1261,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                     </Button>
                   )}
                   <>{detail.table.hrLinked&&<Checkbox checked={personnelHistory} onChange={e=>{setPersonnelHistory(e.target.checked);setPage(1);}}>包含历史人员资料（只读）</Checkbox>}</>
-                  <HrPersonnelActions key={`hr-${tableId}`} detail={detail} selected={records.filter(r=>selectedRecords.includes(r.id))} onChanged={refresh}/>
+                  <HrPersonnelActions key={`hr-${tableId}`} disabled={inlineDirty||configDirty||!!editing||busy} detail={detail} selected={records.filter(r=>selectedRecords.includes(r.id))} onChanged={refresh}/>
                   {detail.access.level >= 2 && <RecordOperations key={tableId} tableId={tableId} schemaVersion={detail.table.schemaVersion} selected={records.filter(r => selectedRecords.includes(r.id))} canDelete={Boolean(detail.canDeleteRecords)} hideTrash={detail.table.hrLinked} paymentTrash={detail.table.source === 'PAYMENTS'} disabled={inlineDirty || busy} revision={revision} onChanged={refresh} />}
                   {canStartWorkflow && detail.access.automate !== false && <Button disabled={inlineDirty || busy} onClick={() => navigate('/approvals?table=' + tableId + (selectedRecords.length === 1 ? '&record=' + selectedRecords[0] : ''))}>发起审批</Button>}
                   <details className="workspace-management-menu">
@@ -1474,7 +1474,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                               const deleteBlocked = row.paymentDeleteBlocked;
                               const hasPaymentAction = row.cancelPaymentVersion !== undefined || row.archiveCancelledPaymentVersion !== undefined;
                               return <Space>
-                                <Button size="small" disabled={inlineDirty} onClick={() => void openRecord(row)}>{row.writable !== false && fields.some(f => f.writable) ? '编辑' : '详情'}</Button>
+                                <Button size="small" disabled={inlineDirty} onClick={() => void openRecord(row)}>{row.writable !== false && fields.some(f => f.writable) ? (detail.table.hrLinked ? '补充资料' : '编辑') : '详情'}</Button>
                                 {detail.table.source === 'CASES' && <CaseRegistration tableId={tableId} caseId={row.id} disabled={inlineDirty} onChanged={refresh} />}
                                 <Button size="small" onClick={() => setCommentRow(row.id)}>评论</Button>
                                 <Button size="small" disabled={inlineDirty} onClick={() => navigate('/calendar?' + new URLSearchParams({table:tableId,record:row.id}))}>安排日程</Button>
@@ -1497,7 +1497,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                                 }}>删除草稿</Button>}
                                 {row.cancelPaymentVersion !== undefined && <PendingPaymentCancelAction id={row.id} version={row.cancelPaymentVersion} disabled={inlineDirty} onCancelled={refresh} />}
                                 {row.archiveCancelledPaymentVersion !== undefined && <CancelledPaymentTrashAction id={row.id} version={row.archiveCancelledPaymentVersion} action="archive" disabled={inlineDirty} onChanged={refresh} />}
-                                {!hasPaymentAction && (!detail.canDeleteRecords || deleteBlocked) && !row.canDeleteOwnDraft && <span className="workspace-muted" title={deleteBlocked ? '此收款状态不支持通用删除' : '当前角色没有删除权限，或此业务流水须通过作废、冲销等业务操作处理'}>删除受限</span>}
+                                {!detail.table.hrLinked && !hasPaymentAction && (!detail.canDeleteRecords || deleteBlocked) && !row.canDeleteOwnDraft && <span className="workspace-muted" title={deleteBlocked ? '此收款状态不支持通用删除' : '当前角色没有删除权限，或此业务流水须通过作废、冲销等业务操作处理'}>删除受限</span>}
                                 {!hasPaymentAction && !deleteBlocked && detail.canDeleteRecords && <Button size="small" danger disabled={inlineDirty || detail.access.level < 2} onClick={() => {
                                   const key = crypto.randomUUID();
                                   Modal.confirm({

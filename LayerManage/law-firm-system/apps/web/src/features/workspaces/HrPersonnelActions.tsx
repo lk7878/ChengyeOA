@@ -14,7 +14,20 @@ type History = {employeeId:string;employeeVersion:number;assignments:{id:string;
 const planStatus:Record<string,string>={PENDING:'待生效',APPLIED:'已生效',FAILED:'执行失败，请核对后重新提交',CANCELLED:'已取消'};
 const actions:Record<string,string>={CREATE:'建立档案',UPDATE:'修改档案',FORMALIZE:'办理转正',LEAVE:'办理离职',TRANSFER_PRIMARY:'调动主职',ADD_ASSIGNMENT:'新增兼任或派驻',END_ASSIGNMENT:'结束任职',HR_RECORD_UPDATE:'更新人事资料',HR_LEGACY_LINK:'关联历史资料',HR_RECRUITMENT_CONVERT:'录用转员工',HR_APPOINTMENT_SCHEDULED:'预约调岗或派驻',HR_APPOINTMENT_APPLIED:'调岗或派驻生效',HR_APPOINTMENT_CANCELLED:'取消调岗或派驻'};
 function orgOptions(nodes:OrganizationNode[]):SelectOption[]{return nodes.flatMap(n=>[{value:n.id,label:n.name},...orgOptions(n.children??[])]);}
-export default function HrPersonnelActions({detail,selected,onChanged}:{detail:TableDetail;selected:RecordRow[];onChanged:()=>void}){
+export function HrEmployeeActions({row,create=false,disabled=false}:{row?:RecordRow;create?:boolean;disabled?:boolean}) {
+  const navigate=useNavigate();
+  const canRead=useAuthStore(s=>s.hasPermission('employee.read'));
+  const canCreate=useAuthStore(s=>s.hasPermission('employee.create'));
+  const canEdit=useAuthStore(s=>s.hasPermission('employee.update'));
+  const canLeave=useAuthStore(s=>s.hasPermission('employee.leave'));
+  const open=(action:string)=>navigate('/org/employees?'+new URLSearchParams({action,...(row?.hrEmployeeId?{employee:row.hrEmployeeId}:{})}));
+  return <>
+    {create&&canCreate&&<Button type="primary" disabled={disabled} onClick={()=>open('create')}>新增员工</Button>}
+    {canRead&&canEdit&&<Button disabled={disabled||!row?.hrEmployeeId||row.archived} title={!row?.hrEmployeeId?'先勾选一名员工':undefined} onClick={()=>open('edit')}>修改员工档案</Button>}
+    {canRead&&canLeave&&<Button disabled={disabled||!row?.hrEmployeeId||row.archived} title={!row?.hrEmployeeId?'先勾选一名员工':undefined} onClick={()=>open('leave')}>办理离职</Button>}
+  </>;
+}
+export default function HrPersonnelActions({detail,selected,onChanged,disabled=false}:{detail:TableDetail;selected:RecordRow[];onChanged:()=>void;disabled?:boolean}){
   const navigate=useNavigate();
   const canManage=useAuthStore(s=>s.hasPermission('hr.worksheet.manage'));
   const canRead=useAuthStore(s=>s.hasPermission('employee.read'));
@@ -62,7 +75,8 @@ export default function HrPersonnelActions({detail,selected,onChanged}:{detail:T
   const close=()=>{if(!busy){setDialog(null);setTarget(undefined);}};
   if(!recruitment&&!detail.table.hrLinked)return null;
   return <>
-    {canRead&&detail.table.hrLinked&&<Button onClick={()=>navigate('/org/employees')}>员工档案与离职办理</Button>}
+    {detail.table.hrLinked&&<HrEmployeeActions row={one} create disabled={busy||disabled}/> }
+    {canRead&&detail.table.hrLinked&&<Button disabled={disabled} onClick={()=>navigate('/org/employees')}>查看员工档案</Button>}
     {recruitment&&canManage&&!canCreate&&!canRead&&<span>录用转员工需员工创建或员工读取权限，请由具备权限的人事人员办理。</span>}
     {recruitment&&canManage&&(canCreate||canRead)&&<Button disabled={!one||busy||detail.access.level<2} onClick={()=>{setRow(one);setTarget(undefined);setMode(canCreate?'create':'link');setDialog('convert');}}>录用转员工</Button>}
     {detail.table.hrLinked&&<Button disabled={!one?.hrEmployeeId||busy} onClick={()=>void openHistory()}>任职与变更记录</Button>}

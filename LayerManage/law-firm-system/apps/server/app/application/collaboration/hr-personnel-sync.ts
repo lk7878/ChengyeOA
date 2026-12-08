@@ -43,9 +43,9 @@ export async function syncHrPersonnel(db: PrismaClient | Tx, table: CollabTable 
     for(const [position,f] of fields.entries())if(f.position!==position){await tx.collabField.update({where:{id:f.id},data:{position}});f.position=position;schemaChanged=true;}
     if (schemaChanged) table.schemaVersion = (await tx.collabTable.update({where:{id:table.id},data:{schemaVersion:{increment:1}}})).schemaVersion;
     table.fields = fields;
-    const orgs = await tx.organization.findMany({select:{id:true,path:true,type:true}});
+    const orgs = await tx.organization.findMany({select:{id:true,path:true,type:true,isHeadquarters:true}});
     const inScope = (id: string) => orgs.some(o=>o.id===id && (o.id===organizationId || o.path.includes(`/${organizationId}/`)));
-    const branch = (id: string) => { const org=orgs.find(o=>o.id===id); return !!org && orgs.some(o=>o.type==='BRANCH' && (o.id===id || org.path.includes(`/${o.id}/`))); };
+    const branch = (id: string) => { const org=orgs.find(o=>o.id===id); return !!org && orgs.some(o=>o.type==='BRANCH' && !o.isHeadquarters && (o.id===id || org.path.includes(`/${o.id}/`))); };
     const employees = await tx.employee.findMany({where:{deletedAt:null,assignments:{some:{organization:{OR:[{id:organizationId},{path:{contains:`/${organizationId}/`}}]}}}},include:{user:{select:{id:true}},assignments:{include:{organization:true,position:true},orderBy:{startedAt:'desc'}}},orderBy:[{entryDate:'asc'},{id:'asc'}]});
     const previous = await tx.collabRecord.findMany({where:{tableId:table.id,hrEmployeeId:{not:null}}});
     const kept = new Set<string>();

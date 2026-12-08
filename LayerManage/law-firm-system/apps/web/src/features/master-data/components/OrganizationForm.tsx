@@ -1,4 +1,4 @@
-import { Alert, Form, Input, Select } from 'antd';
+import { Alert, Checkbox, Form, Input, Select } from 'antd';
 import Modal from '@/components/DraggableModal';
 import { useEffect, useState } from 'react';
 import { showRequestError } from '@/api/errors';
@@ -22,6 +22,7 @@ export default function OrganizationForm({ open, parent, editing, copySource = n
   const all = flattenOrganizations(tree);
   const suggestedSort = nextOrganizationSort(all);
   const parentId = Form.useWatch('parentId', { form, preserve: true });
+  const organizationType = Form.useWatch('type', { form, preserve: true });
   const sourceId = Form.useWatch('sourceId', { form, preserve: true });
   const destination = all.find(node => node.id === parentId) ?? parent;
   const availableTypes = destination ? allowedChildTypes(destination.type) : [];
@@ -33,7 +34,7 @@ export default function OrganizationForm({ open, parent, editing, copySource = n
       code: editing?.code ?? '', name: initial?.name ?? '',
       type: (initial?.type ?? (types.includes('DEPARTMENT') ? 'DEPARTMENT' : types[0])) as Values['type'],
       sort: editing?.sort ?? suggestedSort, parentId: parent?.id,
-      managerEmployeeId: editing?.managerEmployeeId ?? null, sourceId: copySource?.id,
+      isHeadquarters: editing?.isHeadquarters ?? false, managerEmployeeId: editing?.managerEmployeeId ?? null, sourceId: copySource?.id,
     });
   }, [editing, copySource, form, open, parent, suggestedSort]);
   useEffect(() => {
@@ -53,7 +54,7 @@ export default function OrganizationForm({ open, parent, editing, copySource = n
     okText="保存" cancelText="取消" cancelButtonProps={{ disabled: submitting }} closable={!submitting} mask={{ closable: !submitting }}
     onCancel={onCancel} onOk={() => form.submit()} destroyOnHidden>
     <Form form={form} layout="vertical" disabled={submitting} onFinish={value => {
-      const fields = { name: value.name, sort: value.sort, managerEmployeeId: value.managerEmployeeId ?? null };
+      const fields = { ...(value.type === 'BRANCH' ? {isHeadquarters: Boolean(value.isHeadquarters)} : {}), name: value.name, sort: value.sort, managerEmployeeId: value.managerEmployeeId ?? null };
       return onSubmit(editing ? { ...fields, version: editing.version } : {
         ...fields, code: value.code, type: value.type, parentId: value.parentId,
       }, all.find(node => node.id === value.sourceId));
@@ -81,7 +82,8 @@ export default function OrganizationForm({ open, parent, editing, copySource = n
       <Form.Item name="name" label="组织名称" rules={textRules('组织名称')}><Input maxLength={100} /></Form.Item>
       <Form.Item name="type" label="组织类型" rules={[{ required: true, message: '请选择合法的组织类型' }]}><Select disabled={Boolean(editing)} options={Object.entries(organizationTypeLabels)
         .filter(([value]) => editing ? value === editing.type : availableTypes.includes(value as Values['type']))
-        .map(([value, label]) => ({ value, label }))} /></Form.Item>
+        .map(([value, label]) => ({ value, label: value === 'BRANCH' ? '机构（总所／分所）' : label }))} /></Form.Item>
+      {organizationType === 'BRANCH' && <Form.Item name="isHeadquarters" valuePropName="checked" extra="用于区分总所与分所人员名册；不改变组织层级或授予权限。"><Checkbox>此机构为总所</Checkbox></Form.Item>}
       <Form.Item name="managerEmployeeId" label="部门负责人" extra="可按姓名或工号搜索在职员工，也可清空；设置负责人不会自动授予账号权限。">
         <Select allowClear showSearch filterOption={false} onSearch={setKeyword} loading={managerLoading} placeholder="请选择负责人"
           notFoundContent={managerLoading ? '正在加载' : '暂无匹配的在职员工，请输入姓名或工号搜索'}

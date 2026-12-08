@@ -154,3 +154,26 @@ test('self-only grants remain bounded after sync; private exports and historical
   await assert.rejects(reader.query(t.id,{includePersonnelHistory:true}),/COLLAB_FORBIDDEN/);
   assert.equal((await db.user.findUniqueOrThrow({where:{id:member.id}})).status,'DISABLED');
 });
+
+test('explicit headquarters under a BRANCH node fixes real-world office classification without changing staff or losing history',async()=>{
+  const {OrganizationService}=await import('../../app/application/master-data/organization-service');
+  const service=new OrganizationService(db,{actorUserId:actor.userId},actor);
+  const h=await service.create({code:'OFFICE_HQ',name:'机构甲（名称不决定分类）',type:'BRANCH',parentId:org});
+  const dept=await service.create({code:'OFFICE_DEPT',name:'律师部',type:'DEPARTMENT',parentId:h.id});
+  const hp=await db.position.create({data:{code:key(),name:'律师',categoryCode:'LAWYER',organizationId:dept.id}});
+  const e=await employees().create({employeeNo:'OFFICE-HQ',name:'总所虚拟律师',phone:'00000000001',employeeType:'LAWYER',entryDate:'2026-01-01',primaryOrganizationId:dept.id,primaryPositionId:hp.id});
+  const b=await employees().create({employeeNo:'OFFICE-BRANCH',name:'分所虚拟律师',phone:'00000000002',employeeType:'LAWYER',entryDate:'2026-01-01',primaryOrganizationId:branch,primaryPositionId:branchPos});
+  const hq=await sheet('HR_HQ_LAWYERS'),bs=await sheet('HR_BRANCH_LAWYERS');
+  const erroneous=(await admin.query(bs.id,{})).records.find(r=>r.hrEmployeeId===e.id)!;assert.ok(erroneous);
+  const before=await db.employee.findMany({orderBy:{id:'asc'}});const assignments=await db.employeeAssignment.findMany({orderBy:{id:'asc'}});
+  const changed=await service.update(h.id,{version:h.version,isHeadquarters:true});assert.equal(changed.isHeadquarters,true);
+  assert.deepEqual((await admin.query(hq.id,{})).records.map(r=>r.hrEmployeeId),[e.id]);
+  assert.deepEqual((await admin.query(bs.id,{})).records.map(r=>r.hrEmployeeId),[b.id]);
+  const archived=(await admin.query(bs.id,{includePersonnelHistory:true})).records.find(r=>r.id===erroneous.id)!;assert.equal(archived.archived,true);assert.equal(archived.writable,false);
+  await service.update(h.id,{version:changed.version,name:'重命名后依旧是总所'});
+  assert.deepEqual((await admin.query(hq.id,{})).records.map(r=>r.hrEmployeeId),[e.id]);
+  assert.deepEqual(await db.employee.findMany({orderBy:{id:'asc'}}),before);assert.deepEqual(await db.employeeAssignment.findMany({orderBy:{id:'asc'}}),assignments);
+  await assert.rejects(service.update(dept.id,{version:dept.version,isHeadquarters:true}),/VALIDATION_FAILED/);
+  const denied=new OrganizationService(db,{actorUserId:actor.userId},context(actor.userId,false,['organization.update']));
+  await assert.rejects(denied.update(h.id,{version:changed.version+1,isHeadquarters:false}));
+});
