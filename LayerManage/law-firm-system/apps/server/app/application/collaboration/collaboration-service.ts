@@ -840,7 +840,7 @@ export class CollaborationService {
             if (inventoryKind && table.inventoryKind !== inventoryKind) continue;
             const associatedCustomTable =
               (table.source === 'CUSTOM'||!!table.originBaseId) && directory.base.moduleSource === source && !recordId;
-            const originalSource=table.source===source && (recordId||!table.originBaseId||directory.base.moduleSource===source);
+            const originalSource=table.source===source && (recordId||!table.originBaseId||directory.base.moduleSource===source||source==='COSTS');
             if ((!originalSource && !associatedCustomTable) || table.archived || tables.length >= 200)
               continue;
             if (recordId) {

@@ -2,6 +2,18 @@ import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
 import { ensureExpenseSettlementFields } from '../../app/application/collaboration/administrative-expenses';
 import { appendCollaborationChange } from '../../app/application/collaboration/collaboration-change';
+import { MenuNode, NavigationMenuService } from '../../app/application/collaboration/navigation-menu';
+import { AuthorizationContextLoader } from '../../app/application/authorization/authorization-context-loader';
+
+export async function upgradeOfficeCostMenu(db: PrismaClient, actorId: string, apply = false) {
+  const menu = new NavigationMenuService(db, await new AuthorizationContextLoader(db).load(actorId));
+  const current = await menu.read();
+  const nodes = (current.nodes ?? []) as MenuNode[];
+  const changed = nodes.some(n => n.target === '/costs' && n.label === '税务申报管理');
+  if (apply && changed) await menu.save({ version: current.version, nodes: nodes.map(n =>
+    n.target === '/costs' && n.label === '税务申报管理' ? { ...n, label: '成本管理' } : n) });
+  return { changed, previousVersion: current.version };
+}
 
 // Additive upgrade: no business amounts, ACLs, custom names or historical records are rewritten.
 export async function upgradeOfficeLedgers(db: PrismaClient, actorId: string, apply = false) {
@@ -31,7 +43,8 @@ export async function upgradeOfficeLedgers(db: PrismaClient, actorId: string, ap
 if (require.main === module) {
   const db = new PrismaClient();
   db.user.findUniqueOrThrow({ where: { username: 'admin' }, select: { id: true } })
-    .then(u => upgradeOfficeLedgers(db, u.id, process.argv.includes('--apply')))
+    .then(async u => ({ tables: await upgradeOfficeLedgers(db, u.id, process.argv.includes('--apply')),
+      menu: await upgradeOfficeCostMenu(db, u.id, process.argv.includes('--apply')) }))
     .then(result => console.log(JSON.stringify(result, null, 2)))
     .catch(e => { console.error(e.message); process.exitCode = 1; })
     .finally(() => db.$disconnect());

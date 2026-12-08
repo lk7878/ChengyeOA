@@ -4,7 +4,7 @@ import { randomUUID as key } from 'node:crypto';
 import { PrismaClient } from '@prisma/client';
 import { clearTestApplicationData, createTestPrisma } from '../helpers/test-database';
 import { WorkflowService } from '../../app/application/workflow/workflow-service';
-import { upgradeOfficeLedgers } from '../../scripts/maintenance/office-ledger-links';
+import { upgradeOfficeLedgers, upgradeOfficeCostMenu } from '../../scripts/maintenance/office-ledger-links';
 import { CostService } from '../../app/application/finance/cost-service';
 import { ensureExpenseSettlementFields } from '../../app/application/collaboration/administrative-expenses';
 import { OfficeService } from '../../app/application/office/office-service';
@@ -251,6 +251,17 @@ test('cost worksheet uses approval organization snapshot and upgrades only ambig
  await upgradeOfficeLedgers(db,admin.actor.userId,true);
  assert.equal((await db.collabTable.findUniqueOrThrow({where:{id:table.id}})).schemaVersion,version);
  assert.equal((await db.collabTable.findUniqueOrThrow({where:{id:extra.id}})).name,'自定义成本名称');
+ // Historical imported costs remain discoverable from finance even when kept in an administrative base.
+ await db.collabTable.update({where:{id:table.id},data:{baseId:expenseBase.baseId,originBaseId:fb}});
+ assert.ok((await drive.businessTables({source:'COSTS'})).tables.some(t=>t.id===table.id));
+ await assert.rejects(new DriveService(db,applicant.actor).businessTables({source:'COSTS'}));
+ await db.navigationMenu.create({data:{id:'business',version:1,nodes:[{id:'cost',label:'税务申报管理',target:'/costs',parentId:null,position:0},{id:'inventory',label:'行政事务',target:'/inventory/movements',parentId:null,position:1}]}});
+ assert.equal((await upgradeOfficeCostMenu(db,admin.actor.userId)).changed,true);
+ await upgradeOfficeCostMenu(db,admin.actor.userId,true);
+ assert.equal((await upgradeOfficeCostMenu(db,admin.actor.userId,true)).changed,false);
+ const menu=await db.navigationMenu.findUniqueOrThrow({where:{id:'business'}});
+ assert.equal(menu.version,2);assert.equal((menu.nodes as Array<{label:string}>)[0].label,'成本管理');assert.equal((menu.nodes as Array<{label:string}>)[1].label,'行政事务');
+
  const other=key();await db.organization.create({data:{id:other,code:key(),name:'合成调任组织',type:'FIRM',path:'/'+other}});
  const pos=await db.position.create({data:{organizationId:other,code:key(),name:'合成岗位',categoryCode:'ADMIN'}});
  await db.employeeAssignment.updateMany({where:{employeeId:applicant.actor.employeeId!},data:{endedAt:new Date()}});
