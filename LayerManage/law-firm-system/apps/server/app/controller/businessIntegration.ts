@@ -1,3 +1,4 @@
+import { HrPayrollBonusService } from '../application/performance/hr-payroll-bonus';
 import { registerPayrollDisbursement } from '../application/performance/payroll-disbursement';
 import { SettlementService } from '../application/performance/settlement-service';
 import { PayrollVoidService } from '../application/performance/payroll-void';
@@ -18,6 +19,15 @@ export default class BusinessIntegrationController extends Controller {
   }
   private respond(data: unknown) {
     this.ctx.body = { code: 200, message: 'success', data };
+  }
+  async hrBonusCandidates() {
+    this.respond(await new HrPayrollBonusService(this.ctx.prisma, this.ctx.state.authorization).candidates(this.ctx.params.id));
+  }
+  async hrBonusImport() {
+    this.respond(await new HrPayrollBonusService(this.ctx.prisma, this.ctx.state.authorization).bind(this.ctx.params.id, this.ctx.request.body));
+  }
+  async hrBonusRelease() {
+    this.respond(await new HrPayrollBonusService(this.ctx.prisma, this.ctx.state.authorization).release(this.ctx.params.id, this.ctx.request.body));
   }
   async payrollList() {
     assertExactKeys(this.ctx.query, ['page']);

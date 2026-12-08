@@ -1,3 +1,4 @@
+import { ImportHrBonuses, HrBonusDetails } from './HrBonusPayroll';
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Form, Input, Space, Spin, Tag, Upload, message } from 'antd';
 import Modal from '@/components/DraggableModal';
@@ -43,6 +44,8 @@ export default function PayrollPanel() {
   const [voiding, setVoiding] = useState<PayrollBatch>();
   const [registering, setRegistering] = useState<PayrollBatch>();
   const [proofBatch, setProofBatch] = useState<PayrollBatch>();
+  const [bonusBatch, setBonusBatch] = useState<PayrollBatch>();
+  const [bonusDetails, setBonusDetails] = useState<PayrollBatch>();
   const [historyId, setHistoryId] = useState<string>();
   const [open, setOpen] = useState(false),
     [file, setFile] = useState<ApprovalAttachment>();
@@ -172,7 +175,7 @@ export default function PayrollPanel() {
         showIcon
         type="info"
         title="工资表支持 XLSX 上传、在线编辑、保存和下载。双击可编辑草稿的工资月份，保存后继续办理。"
-        description="文件仅上传者及对应审批参与人可读取。Excel 公式单元格只读，修改数值后请在 Excel 中重新计算公式；审批通过只记为待发放。"
+        description="导入案件绩效或人事奖金时，系统同步核算并保存应发、实发金额。人事奖金叠加至“其他应发”，请在案件绩效导入后办理。在线手动修改其他数值后，请在 Excel 中重算公式。预览按明细核算显示合计；已审批的历史文件不会自动改写。文件仅上传者及对应审批参与人可读取，审批通过只记为待发放。"
         style={{ marginBottom: 16 }}
       />
       <Space style={{ marginBottom: 16 }}>
@@ -263,6 +266,8 @@ export default function PayrollPanel() {
                 <Button type="link" onClick={() => void download(r)}>
                   下载
                 </Button>
+                {r.canImportHrBonuses && canUpdate && <Button type="link" disabled={busy} onClick={() => setBonusBatch(r)}>导入人事奖金</Button>}
+                {!!r.hrBonuses?.length && <Button type="link" onClick={() => setBonusDetails(r)}>人事奖金明细</Button>}
                 {!r.instance && canUpdate && canReadApprovals && (
                   <Link to={'/approvals?payroll=' + encodeURIComponent(r.id)}>发起审批</Link>
                 )}
@@ -324,6 +329,8 @@ export default function PayrollPanel() {
           },
         ]}
       />
+      {bonusBatch && <ImportHrBonuses key={bonusBatch.id} batch={bonusBatch} close={() => setBonusBatch(undefined)} saved={() => { setBonusBatch(undefined); void load(); }} />}
+      {bonusDetails && <HrBonusDetails batch={bonusDetails} canUpdate={canUpdate} close={() => setBonusDetails(undefined)} saved={() => { setBonusDetails(undefined); void load(); }} />}
       {registering && <RegisterPayrollDisbursement batch={registering} close={() => setRegistering(undefined)}
         saved={() => { setRegistering(undefined); void load(); }} />}
       {proofBatch?.disbursement && <PayrollDisbursementProof record={proofBatch.disbursement} close={() => setProofBatch(undefined)} />}

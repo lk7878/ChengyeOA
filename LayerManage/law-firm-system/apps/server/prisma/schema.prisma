@@ -1363,6 +1363,7 @@ model Communication {
 // ==================== 绩效模块 ====================
 
 model Performance {
+  payrollBonus HrPayrollBonus?
   id             String    @id @default(uuid())
   createdBy      String?
   updatedBy      String?
@@ -1633,6 +1634,8 @@ model OperationLog {
 
 // SPEC-APPR-20260911：材料在绑定审批后不可变；原件与编辑副本分别保存。
 model ApprovalAttachment {
+  hrBonusSources PayrollHrBonusImport[] @relation("HrBonusSource")
+  hrBonusResults PayrollHrBonusImport[] @relation("HrBonusResult")
   payrollDisbursement PayrollDisbursement?
   payrollBatches PayrollBatch[]
   id             String               @id @default(uuid())
@@ -1678,6 +1681,8 @@ model ApprovalSyncRecord {
 }
 
 model PayrollBatch {
+  hrBonuses HrPayrollBonus[]
+  hrBonusImport PayrollHrBonusImport?
   disbursement PayrollDisbursement?
   voidRequests PayrollVoidRequest[] @relation("PayrollVoidOriginal")
   correctionOf PayrollVoidRequest? @relation("PayrollVoidReplacement")
@@ -3325,4 +3330,37 @@ model CaseNumberReservation {
   createdAt DateTime @default(now())
   @@unique([organizationId, year, serial])
   @@map("case_number_reservation")
+}
+
+// Confirmed HR award snapshots; one award can enter only one payroll batch.
+model HrPayrollBonus {
+  performanceId String @id
+  performance Performance @relation(fields: [performanceId], references: [id], onDelete: Restrict)
+  employeeId String
+  employeeNo String
+  employeeName String
+  amount Decimal @db.Decimal(18, 2)
+  payPeriod String
+  financeUserId String
+  confirmedBy String
+  confirmedAt DateTime @default(now())
+  status String @default("CONFIRMED")
+  payrollId String?
+  payroll PayrollBatch? @relation(fields: [payrollId], references: [id], onDelete: Restrict)
+  version Int @default(1)
+  @@index([financeUserId, payPeriod, status])
+  @@index([payrollId])
+  @@map("hr_payroll_bonus")
+}
+
+model PayrollHrBonusImport {
+  batchId String @id
+  batch PayrollBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  sourceAttachmentId String
+  sourceAttachment ApprovalAttachment @relation("HrBonusSource", fields: [sourceAttachmentId], references: [id], onDelete: Restrict)
+  resultAttachmentId String
+  resultAttachment ApprovalAttachment @relation("HrBonusResult", fields: [resultAttachmentId], references: [id], onDelete: Restrict)
+  createdAt DateTime @default(now())
+  releasedAt DateTime?
+  @@map("payroll_hr_bonus_import")
 }

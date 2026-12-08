@@ -146,3 +146,20 @@ test('folder management cannot bypass a restricted descendant or purge another o
  await owner.restore(folder.id,{version:3});
  assert.equal(Buffer.from((await other.download(file.id)).content,'base64').toString(),'foreign');
 });
+
+
+test('owner retries an already completed soft deletion without a false permission error or duplicate audit',async()=>{
+ const folder=await owner.create({name:'重试删除文件夹',kind:'FOLDER'});
+ await owner.create({name:'子文件.txt',kind:'FILE',parentId:folder.id,content:Buffer.from('test').toString('base64')});
+ const request={files:[{id:folder.id,version:1}]};
+ assert.deepEqual(await owner.remove(request),{count:1});
+ assert.deepEqual(await owner.remove(request),{count:1});
+ assert.equal(await db.operationLog.count({where:{targetId:folder.id,action:'PERSONAL_FILE_DELETE'}}),1);
+ await assert.rejects(other.remove(request),/COLLAB_FORBIDDEN/);
+ await owner.restore(folder.id,{version:2});
+ await assert.rejects(owner.remove(request),/COLLAB_ACCESS_CONFLICT/);
+ assert.equal((await db.personalFile.findUniqueOrThrow({where:{id:folder.id}})).deletedAt,null);
+ const file=await create();
+ await owner.remove({files:[{id:file.id,version:1}]});
+ assert.deepEqual(await owner.remove({files:[{id:file.id,version:1},{id:folder.id,version:3}]}),{count:2});
+});

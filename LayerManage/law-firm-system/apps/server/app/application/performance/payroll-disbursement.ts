@@ -1,3 +1,4 @@
+import { validateHrPayroll } from './hr-payroll-bonus';
 import { createHash } from 'node:crypto';
 import { validateApprovalFile } from '../../domain/approval/approval-file-validation';
 import { assertExactKeys, normalizeRequiredText, normalizeVersion, parseIsoDate } from '../../domain/master-data/master-data-validation';
@@ -30,6 +31,7 @@ export async function registerPayrollDisbursement(service: SettlementService, ba
       where: { id: batchId, ownerUserId: actor.userId },
       include: {
         disbursement: true,
+        hrBonuses: true,
         instance: { select: { id: true, status: true, applicantId: true } },
         workflow: { select: { id: true, status: true, applicantId: true } },
         caseSettlements: { include: { case: { select: { caseNo: true } } } },
@@ -50,6 +52,7 @@ export async function registerPayrollDisbursement(service: SettlementService, ba
         '本批次已登记发放，请刷新查看已保存的凭证', 409);
       return { batchId };
     }
+    await validateHrPayroll(tx, batch);
     check(batch.version === version, '工资批次已变化，请刷新后核对', 409);
 
     // Payout, import, and void lock the batch before any linked settlement.
@@ -100,6 +103,7 @@ export async function registerPayrollDisbursement(service: SettlementService, ba
       data: { status: 'RECORDED', version: { increment: 1 } },
     });
     check(paid.count === settlementIds.length && recorded.count === adjustmentIds.length, '入薪记录已变化，请刷新核对', 409);
+    await tx.hrPayrollBonus.updateMany({ where: { payrollId: batchId, status: 'IN_PAYROLL' }, data: { status: 'PAID', version: { increment: 1 } } });
     await tx.payrollDisbursement.create({ data: { batchId, attachmentId, paidOn, registeredBy: actor.userId } });
     if (settlements.length || adjustments.length) {
       await tx.operationLog.createMany({
@@ -121,7 +125,7 @@ export async function registerPayrollDisbursement(service: SettlementService, ba
         userId: actor.userId, targetType: 'PAYROLL_BATCH', targetId: batchId, action: 'PAYROLL_DISBURSEMENT',
         newValues: JSON.stringify({
           paidOn: input.paidOn, attachmentId, approvalId: approval.id,
-          settlementIds, adjustmentIds,
+          settlementIds, adjustmentIds, hrBonusIds: batch.hrBonuses.map(r => r.performanceId),
           alreadyPaidSettlementIds: batch.caseSettlements.filter(row => row.status === 'PAID').map(row => row.id),
           alreadyPaidAdjustmentIds: batch.casePayAdjustments.filter(row => row.status === 'RECORDED').map(row => row.id),
         }),

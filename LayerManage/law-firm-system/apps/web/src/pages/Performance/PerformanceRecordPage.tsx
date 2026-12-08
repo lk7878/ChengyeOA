@@ -1,3 +1,4 @@
+import { PerformanceBonusConfirm } from './HrBonusPayroll';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Descriptions, Form, Input, InputNumber, Space, Spin, Tag, message } from 'antd';
 import Modal from '@/components/DraggableModal';
@@ -140,6 +141,7 @@ function PerformanceDetail({ id }: { id: string }) {
             {row.status !== 'CONFIRMED' && has('performance.confirm') && (
               <Button onClick={() => open('confirm')}>确认绩效</Button>
             )}
+            {(has('performance.confirm') || row.payrollBonus) && <PerformanceBonusConfirm row={row} saved={() => void refresh()} />}
             <BusinessTableLinks source="PERFORMANCES" recordId={id} />
           </Space>
           <Card>

@@ -13,6 +13,8 @@ import { lockPayrollBatch, payrollVoidBlocksPayment } from './payroll-batch-lock
 
 const correctionBatchInclude = {
   attachment: true,
+  hrBonuses: true,
+  hrBonusImport: true,
   disbursement: { select: { batchId: true } },
   workflow: { select: { id: true, status: true, applicantId: true } },
   instance: { select: { id: true, status: true, applicantId: true } },
@@ -35,7 +37,7 @@ async function lockBatchSettlements(tx: Prisma.TransactionClient, batch: Correct
 function verifyApprovalAndPaymentState(batch: CorrectionBatch) {
   const approval = batch.workflow ?? batch.instance;
   check(approval?.status === 'APPROVED' && approval.applicantId === batch.ownerUserId, '仅可作废本人已审批的工资批次', 409);
-  check(!batch.disbursement && batch.caseSettlements.every(row => row.status === 'IN_PAYROLL') &&
+  check(!batch.disbursement && batch.hrBonuses.every(row => row.status === 'IN_PAYROLL') && batch.caseSettlements.every(row => row.status === 'IN_PAYROLL') &&
     batch.casePayAdjustments.every(row => row.status === 'IN_PAYROLL'),
   '该批次已有发放登记或入薪记录状态已变化', 409);
   const includedAdjustments = new Set(batch.casePayAdjustments.map(row => row.id));
@@ -45,7 +47,7 @@ function verifyApprovalAndPaymentState(batch: CorrectionBatch) {
 
 async function verifyFinanceScope(db: PrismaClient, tx: Prisma.TransactionClient, actor: AuthorizationContext, batch: CorrectionBatch) {
   const { finance } = await new SettlementService(db, actor).rights(tx);
-  check(batch.caseSettlements.every(row => finance.includes(row.policyId)) &&
+  check(batch.hrBonuses.every(row => row.financeUserId === actor.userId) && batch.caseSettlements.every(row => finance.includes(row.policyId)) &&
     batch.casePayAdjustments.every(row => finance.includes(row.settlement.policyId)),
   '需要拥有原批次全部入薪记录的财务授权', 403);
 }
@@ -75,7 +77,13 @@ async function getReviewers(tx: Prisma.TransactionClient, batch: CorrectionBatch
 }
 
 async function cleanWorkbook(tx: Prisma.TransactionClient, batch: CorrectionBatch) {
-  const file = batch.attachment;
+  let file = batch.attachment;
+  if (batch.hrBonusImport && !batch.hrBonusImport.releasedAt) {
+    check(batch.hrBonusImport.resultAttachmentId === file.id && batch.hrBonuses.length, '人事奖金入薪快照不一致', 409);
+    const source = await tx.approvalAttachment.findFirst({ where: { id: batch.hrBonusImport.sourceAttachmentId, ownerUserId: batch.ownerUserId } });
+    check(source, '人事奖金入薪前的工资草稿不可用', 409);
+    file = source;
+  }
   if (!batch.caseSettlements.length && !batch.casePayAdjustments.length) return file;
   const imported = await tx.operationLog.findFirst({
     where: { targetId: batch.id, targetType: 'CASE_PERFORMANCE', action: 'CASE_PAY_PAYROLL' },
@@ -210,12 +218,15 @@ export class PayrollVoidService {
       await tx.casePayAdjustment.updateMany({
         where: { payrollId: batch.id }, data: { payrollId: null, status: 'APPROVED', version: { increment: 1 } },
       });
+      await tx.hrPayrollBonus.updateMany({ where: { payrollId: batch.id }, data: { payrollId: null, status: 'CONFIRMED', version: { increment: 1 } } });
+      if (batch.hrBonusImport) await tx.payrollHrBonusImport.update({ where: { batchId: batch.id }, data: { releasedAt: new Date() } });
       await tx.payrollVoidRequest.update({
         where: { id }, data: { ...decision, status: 'APPROVED', replacementId: replacement.id, approvedBy },
       });
       await tx.payrollBatch.update({ where: { id: batch.id }, data: { version: { increment: 1 } } });
       await voidAudit(tx, actor, batch.id, 'PAYROLL_VOID_APPROVED', {
         requestId: id, replacementId: replacement.id, confirmedUnpaid: true, sourceAttachmentId: source.id,
+        hrBonusIds: locked.hrBonuses.map(row => row.performanceId),
         settlementIds: locked.caseSettlements.map(row => row.id), adjustmentIds: locked.casePayAdjustments.map(row => row.id),
       });
       return { status: 'APPROVED', replacementId: replacement.id };

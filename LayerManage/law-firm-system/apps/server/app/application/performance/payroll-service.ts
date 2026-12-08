@@ -1,3 +1,5 @@
+import { validateHrPayroll } from './hr-payroll-bonus';
+import { validatePayrollTotals } from './payroll-workbook';
 import { requirePayrollPermission } from './payroll-access';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
@@ -24,6 +26,8 @@ export const payrollInclude = {
 } as const;
 const payrollWithLinks = {
   ...payrollInclude,
+  hrBonuses: { include: { performance: { select: { period: true, type: true } } } },
+  hrBonusImport: true,
   _count: { select: { caseSettlements: true, casePayAdjustments: true } },
   caseSettlements: { select: { status: true } },
   casePayAdjustments: { select: { status: true } },
@@ -45,13 +49,13 @@ function payrollPeriod(value: unknown) {
 }
 
 function hasBatchLinks(row: PayrollWithLinks) {
-  return !!(row.instanceId || row.workflowInstanceId || row._count.caseSettlements || row._count.casePayAdjustments);
+  return !!(row.instanceId || row.workflowInstanceId || row._count.caseSettlements || row._count.casePayAdjustments || row.hrBonusImport || row.hrBonuses.length);
 }
 
 // Releasing an import restores the workbook and clears the live links; the audit still records that it entered payroll.
 function payrollImports(db: Prisma.TransactionClient, ids: string[]) {
   return db.operationLog.findMany({
-    where: { targetType: 'CASE_PERFORMANCE', targetId: { in: ids }, action: 'CASE_PAY_PAYROLL' },
+    where: { targetId: { in: ids }, OR: [{ targetType: 'CASE_PERFORMANCE', action: 'CASE_PAY_PAYROLL' }, { targetType: 'HR_PAYROLL_BONUS', action: 'HR_BONUS_PAYROLL' }] },
     select: { targetId: true },
   });
 }
@@ -73,17 +77,21 @@ function payrollView(row: PayrollWithLinks, previouslyImported: boolean, names =
   const draftEditable = !hasBatchLinks(row) && !previouslyImported;
   const voidRequest = voidRequests[0] ?? null;
   const paymentSummary = {
+    bonuses: row.hrBonuses.length,
+    bonusesPaid: row.hrBonuses.filter(r => r.status === 'PAID').length,
     settlements: caseSettlements.length,
     adjustments: casePayAdjustments.length,
     settled: caseSettlements.filter(row => row.status === 'PAID').length,
     adjusted: casePayAdjustments.filter(row => row.status === 'RECORDED').length,
   };
-  const hasPayment = !!batch.disbursement || paymentSummary.settled + paymentSummary.adjusted > 0;
+  const hasPayment = !!batch.disbursement || paymentSummary.settled + paymentSummary.adjusted + paymentSummary.bonusesPaid > 0;
   const approvedAndActive = instance?.status === 'APPROVED' &&
     voidRequest?.status !== 'PENDING' && voidRequest?.status !== 'APPROVED';
   return {
-    ...batch, instance, draftEditable, canDeleteDraft: draftEditable && !correctionOf,
-    hasPayrollHistory: previouslyImported || _count.caseSettlements > 0 || _count.casePayAdjustments > 0,
+    ...batch, instance, draftEditable,
+    canImportHrBonuses: !instance && !row.hrBonusImport,
+    canReleaseHrBonuses: !!row.hrBonusImport && !row.hrBonusImport.releasedAt && ['DRAFT', 'WITHDRAWN', 'REJECTED'].includes(instance?.status ?? 'DRAFT'), canDeleteDraft: draftEditable && !correctionOf,
+    hasPayrollHistory: previouslyImported || _count.caseSettlements > 0 || _count.casePayAdjustments > 0 || !!row.hrBonusImport,
     correctionOf: correctionOf?.batch ?? null,
     voidRequest: voidRequest && {
       ...voidRequest,
@@ -255,5 +263,12 @@ export async function bindPayroll(
     attachmentIds[0] !== batch.attachmentId
   )
     fileError('APPROVAL_FILE_FROZEN', 409);
+  await validateHrPayroll(tx, batch);
+  const imported = await tx.caseSettlement.count({ where: { payrollId: id } }) +
+    await tx.casePayAdjustment.count({ where: { payrollId: id } });
+  if (imported) {
+    const file = await tx.approvalAttachment.findUniqueOrThrow({ where: { id: batch.attachmentId }, select: { bytes: true } });
+    await validatePayrollTotals(file.bytes);
+  }
   await tx.payrollBatch.update({ where: { id }, data: { instanceId, version: { increment: 1 } } });
 }

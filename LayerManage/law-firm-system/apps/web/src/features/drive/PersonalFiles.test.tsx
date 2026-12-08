@@ -3,10 +3,10 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import type { ModalProps } from 'antd';
 import PersonalFiles from './PersonalFiles';
-import { downloadFolder } from './file-transfer';
+import { downloadFolder, uploadFile } from './file-transfer';
 import { get, post } from '../workspaces/api';
 vi.mock('./file-transfer',()=>({uploadFile:vi.fn(),downloadVersion:vi.fn(),downloadFolder:vi.fn().mockResolvedValue(undefined),versionUrl:vi.fn()}));
-vi.mock('../workspaces/api',()=>({get:vi.fn(),post:vi.fn(),patch:vi.fn(),errorMessage:()=> '清理失败'}));
+vi.mock('../workspaces/api',()=>({get:vi.fn(),post:vi.fn(),patch:vi.fn(),errorMessage:()=> '清理失败',errorStatus:()=>403}));
 vi.mock('@/stores/authStore',()=>({useAuthStore:()=>({userId:'owner',isSystemSuperAdmin:false})}));
 // Test the confirmation state without relying on portal closing animations in jsdom.
 vi.mock('@/components/DraggableModal',()=>({DragSurface:({children}:{children:ReactNode})=><>{children}</>,default:(props:ModalProps)=>props.open?<section role="dialog" aria-label={String(props.title)}>{props.children}<button onClick={props.onCancel}>{props.cancelText??'取消'}</button><button disabled={props.confirmLoading} onClick={props.onOk}>{props.okText??'确定'}</button></section>:null}));
@@ -160,4 +160,47 @@ test('recipients can inspect sender and inherited folder without opening sharing
  expect(screen.getByText('通过文件夹：共享案件')).toBeInTheDocument();
  expect(screen.queryByRole('button',{name:'共享材料.txt的分享管理'})).not.toBeInTheDocument();
  expect(post).not.toHaveBeenCalled();
+});
+
+
+test('folder upload shows one byte-weighted percentage and cancels before starting the next file',async()=>{
+ vi.mocked(get).mockResolvedValue({items:[],path:[],canUpload:true});
+ vi.mocked(post).mockResolvedValue({id:'folder'});
+ let cancelSignal:AbortSignal|undefined;
+ vi.mocked(uploadFile).mockImplementation(async(_file,_target,progress,signal)=>{
+   cancelSignal=signal;progress(2);
+   return new Promise((_resolve,reject)=>signal!.addEventListener('abort',()=>reject(signal!.reason),{once:true}));
+ });
+ const {container}=render(<PersonalFiles scope="mine"/>);
+ await screen.findByRole('button',{name:'上传文件夹'});
+ const first=new File(['abcd'],'same.txt'),second=new File(['abcdefghijkl'],'same.txt');
+ Object.defineProperty(first,'webkitRelativePath',{value:'folder/first/same.txt'});
+ Object.defineProperty(second,'webkitRelativePath',{value:'folder/second/same.txt'});
+ fireEvent.change(container.querySelector('input[webkitdirectory]')!,{target:{files:[first,second]}});
+ await waitFor(()=>expect(screen.getByRole('progressbar',{name:'总上传进度'})).toHaveAttribute('aria-valuenow','12'));
+ expect(screen.queryByText(/same.txt/)).not.toBeInTheDocument();
+ fireEvent.click(screen.getByRole('button',{name:'取消上传'}));
+ await screen.findByText('上传已取消，已保存的文件保留。');
+ expect(cancelSignal?.aborted).toBe(true);
+ expect(uploadFile).toHaveBeenCalledTimes(1);
+ expect(post).toHaveBeenCalledTimes(2);
+ expect(screen.queryByRole('button',{name:'重试失败文件（续传）'})).not.toBeInTheDocument();
+ expect(screen.getByRole('button',{name:'上传文件夹'})).toBeEnabled();
+ vi.mocked(uploadFile).mockResolvedValue({id:'saved',version:1});
+ fireEvent.change(container.querySelector('input[webkitdirectory]')!,{target:{files:[first]}});
+ await waitFor(()=>expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow','100'));
+ expect(screen.queryByText('上传已取消，已保存的文件保留。')).not.toBeInTheDocument();
+});
+
+test('cancelling during folder creation prevents file transfer',async()=>{
+ vi.mocked(get).mockResolvedValue({items:[],path:[],canUpload:true});
+ vi.mocked(post).mockImplementation(async(_url,_body,_key,_timeout,signal)=>new Promise((_resolve,reject)=>signal!.addEventListener('abort',()=>reject(signal!.reason),{once:true})));
+ const {container}=render(<PersonalFiles scope="mine"/>);
+ await screen.findByRole('button',{name:'上传文件夹'});
+ const file=new File(['abc'],'test.txt');Object.defineProperty(file,'webkitRelativePath',{value:'folder/test.txt'});
+ fireEvent.change(container.querySelector('input[webkitdirectory]')!,{target:{files:[file]}});
+ await waitFor(()=>expect(post).toHaveBeenCalledTimes(1));
+ fireEvent.click(screen.getByRole('button',{name:'取消上传'}));
+ await screen.findByText('上传已取消，已保存的文件保留。');
+ expect(uploadFile).not.toHaveBeenCalled();
 });

@@ -3,6 +3,8 @@ import { seedCaseNumbering } from '../helpers/case-numbering';
 // 串行运行：npx tsx --test --test-concurrency=1 --test-force-exit test/app/case-file-api.test.ts
 
 import assert from 'node:assert/strict';
+import { mkdir, writeFile, unlink } from 'node:fs/promises';
+import path from 'node:path';
 import { createHmac, randomUUID } from 'node:crypto';
 import { MfaSecretCrypto } from '../../app/domain/security/mfa-factor-crypto';
 import { decodeBase32 } from '../../app/domain/security/base32';
@@ -282,4 +284,31 @@ test('assigned seal reviewer removes current attachment through API, retains dow
     const path = await import('node:path');
     for (const file of await prisma.caseFile.findMany({ where: { caseId: parent.id } })) await fs.rm(path.join(process.cwd(), 'var/storage/case-files', file.filePath), { force: true });
   }
+});
+
+
+test('creator can retrieve stamped contracts through both authenticated HTTP download and preview without generic file permission',async()=>{
+ const creator=await createFileSession([]),stranger=await createFileSession([]);
+ const customerId=await seedCustomer();
+ const contract=await prisma.contract.create({data:{contractNo:randomUUID(),title:'合成盖章合同',contractType:'FORMAL',customerId,status:'SIGNED',createdBy:creator.userId}});
+ const row=await prisma.case.create({data:{caseNo:randomUUID(),title:'合成盖章案件',customerId,contractId:contract.id,caseType:'民事',createdBy:creator.userId,status:'ACCEPTED'}});
+ const bytes=Buffer.from('%PDF-1.4\nsynthetic stamped contract\n%%EOF');
+ const storage=path.join(process.cwd(),'var/storage/case-files');await mkdir(storage,{recursive:true});
+ const storageKey=randomUUID();await writeFile(path.join(storage,storageKey),bytes);
+ try{
+  const file=await prisma.caseFile.create({data:{caseId:row.id,fileName:'盖章合同.pdf',fileType:'application/pdf',category:'合同附件',filePath:storageKey,fileSize:bytes.length,uploadedBy:stranger.userId}});
+  await prisma.caseSealRequest.create({data:{caseId:row.id,contractId:contract.id,registrationId:randomUUID(),assigneeId:stranger.userId,submittedBy:creator.userId,status:'STAMPED',snapshot:{},stampedFileIds:[file.id]}});
+  const url='/api/v1/files/'+file.id+'/download';
+  await app.httpRequest().get(url).expect(401);
+  await app.httpRequest().get(url).set(bearer(stranger.token)).expect(403);
+  await app.httpRequest().get(url+'?preview=1').set(bearer(stranger.token)).expect(403);
+  const download=await app.httpRequest().get(url).set(bearer(creator.token)).expect(200);
+  assert.equal(download.body.data.base64,bytes.toString('base64'));
+  const preview=await app.httpRequest().get(url+'?preview=1').set(bearer(creator.token)).expect(200);
+  assert.equal(preview.headers['x-oa-preview'],'pdf');
+  assert.equal(preview.headers['cache-control'],'private, no-store');
+  assert.deepEqual(preview.body,bytes);
+  await prisma.caseFile.update({where:{id:file.id},data:{retiredAt:new Date()}});
+  await app.httpRequest().get(url).set(bearer(creator.token)).expect(403);
+ }finally{await unlink(path.join(storage,storageKey));}
 });

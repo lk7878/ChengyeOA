@@ -39,7 +39,7 @@ test('payroll file entry opens the original worksheet without formula or print c
   vi.mocked(authenticatedFetch).mockResolvedValue(new Response(content, { headers: { 'X-OA-Preview': 'spreadsheet' } }));
   render(<FilePreviewButton payroll name="测试工资.xlsx" url="/api/v1/approval-files/file" />);
   fireEvent.click(screen.getByTitle('在线预览'));
-  expect(await screen.findByText('1,000.00')).toBeInTheDocument();
+  expect(await screen.findByText('1000')).toBeInTheDocument();
   expect(screen.queryByText('=500+500')).not.toBeInTheDocument();
   expect(screen.queryByRole('rowheader', { name: '6' })).not.toBeInTheDocument();
   expect(screen.queryByText('打印版式')).not.toBeInTheDocument();

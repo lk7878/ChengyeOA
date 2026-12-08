@@ -35,7 +35,14 @@ export interface PayrollDisbursement {
   registeredByName?: string;
   attachment: { id: string; fileName: string };
 }
+export interface HrPayrollBonus {
+  performanceId: string; employeeNo: string; employeeName: string; amount: string;
+  payPeriod: string; status: string; performance?: { period: string; type: string };
+}
 export interface PayrollBatch {
+  hrBonuses?: HrPayrollBonus[];
+  canImportHrBonuses?: boolean;
+  canReleaseHrBonuses?: boolean;
   id: string;
   title: string;
   period: string;
@@ -47,7 +54,7 @@ export interface PayrollBatch {
   hasPayment?: boolean;
   canRegisterDisbursement?: boolean;
   disbursement?: PayrollDisbursement | null;
-  paymentSummary?: { settlements: number; adjustments: number; settled: number; adjusted: number };
+  paymentSummary?: { settlements: number; adjustments: number; settled: number; adjusted: number; bonuses?: number; bonusesPaid?: number };
   voidRequest?: PayrollVoidRecord | null;
   correctionOf?: PayrollBatchReference | null;
   attachmentId: string;
@@ -71,6 +78,9 @@ export interface SyncRule {
   syncRule: { target: string } | null;
 }
 export const integrationApi = {
+  hrBonusCandidates: (id: string) => request.get<ApiResponse<HrPayrollBonus[]>>(`/v1/payroll-batches/${id}/hr-bonuses`),
+  importHrBonuses: (id: string, data: { version: number; ids: string[] }) => request.post(`/v1/payroll-batches/${id}/hr-bonuses`, data),
+  releaseHrBonuses: (id: string, version: number) => request.post(`/v1/payroll-batches/${id}/hr-bonuses/release`, { version }),
   bindCase: (id: string, data: { contractId: string; version: number }) =>
     request.post(`/v1/cases/${id}/finance-contract`, data),
   payroll: (page = 1) =>

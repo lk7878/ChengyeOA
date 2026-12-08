@@ -1,12 +1,13 @@
 import request from '@/api/request';
 import { runtimeSession } from '@/features/auth/runtime-session';
-export async function get<T>(url: string): Promise<T> {
-  return (await request.get<{ data: T }>('/v1' + url, { suppressGlobalError: true })).data;
+export async function get<T>(url: string, signal?: AbortSignal): Promise<T> {
+  return (await request.get<{ data: T }>('/v1' + url, { suppressGlobalError: true, signal })).data;
 }
-export async function post<T>(url: string, body: unknown, key: string = crypto.randomUUID(), timeout?: number): Promise<T> {
+export async function post<T>(url: string, body: unknown, key: string = crypto.randomUUID(), timeout?: number, signal?: AbortSignal): Promise<T> {
   return (
     await request.post<{ data: T }>('/v1' + url, body, {
       suppressGlobalError: true,
+      signal,
       ...(timeout === undefined ? {} : { timeout }),
       headers: { 'Idempotency-Key': key },
     })

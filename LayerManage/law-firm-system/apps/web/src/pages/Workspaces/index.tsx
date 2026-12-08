@@ -1,4 +1,5 @@
 import Table from '@/components/ResizableTable';
+import { canOpen, findEntry } from '@/features/navigation/catalog';
 import CaseContractAttachments from '@/features/workspaces/CaseContractAttachments';
 import { CASE_RELATION_TARGET, relationTargets } from '@/features/workspaces/relation-targets';
 import { FieldManagement } from '@/features/workspaces/FieldManagement';
@@ -135,6 +136,10 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
   useEffect(() => { summaryModeRef.current = ['INVENTORY_SUMMARY', 'OFFICE_SUMMARY', 'OFFICE_STOCK'].includes(detail?.table.inventoryKind || ''); }, [detail?.table.inventoryKind]);
   const creation = domainCreate(detail?.table.source);
   const canCreateDomain = useAuthStore((s) => !!creation && s.hasPermission(creation.permission));
+  // Table editing grants do not replace the employee and performance permissions
+  // required by the standalone HR registration page.
+  const performanceCreateBlocked = useAuthStore((s) => detail?.table.source === 'PERFORMANCES'
+    && !canOpen(findEntry('/performances/new')!, s.authorization));
   const [directory, setDirectory] = useState<Directory>(emptyDirectory);
   const [result, setResult] = useState<QueryResult>();
   const [config, setConfig] = useState<ViewConfig>({});
@@ -1169,7 +1174,7 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                     type="primary"
                     icon={<PlusOutlined aria-hidden="true" />}
                     disabled={
-                      detail.access.level < 2 || detail.access.add === false ||
+                      performanceCreateBlocked || detail.access.level < 2 || detail.access.add === false ||
                       (detail.table.source !== 'CUSTOM' && !detail.canCreateBusiness && !canCreateDomain && !(creation && detail.businessPermissions?.includes(creation.permission)))
                     }
                     onClick={() => {
@@ -1205,6 +1210,9 @@ export function WorkspaceEditor({ businessMode = false }: { businessMode?: boole
                   >
                     {['INVENTORY_REGISTER', 'OFFICE_REGISTER'].includes(detail.table.inventoryKind || '') ? '新增领用登记' : creation?.label || (detail.table.source === 'LEADS' ? '新建线索' : detail.table.source === 'FOLLOWS' ? '新增跟进' : '添加记录')}
                   </Button>
+                  {performanceCreateBlocked && <span role="note" style={{ color: 'var(--ant-color-text-secondary)', fontSize: 13 }}>
+                    登记绩效需要“绩效创建”和“员工读取”权限，请由具备权限的人事人员办理。
+                  </span>}
                   <Button
                     disabled={
                       detail.access.level < 2 || inlineDirty || !!editing || loading || !visibleFields.length

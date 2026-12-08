@@ -1,3 +1,4 @@
+import { HrPayrollBonusService } from '../application/performance/hr-payroll-bonus';
 // SPEC-037 Task 3: performance HTTP 控制器（替代遗留原型——直连 ctx.prisma、无权限门禁、
 // 无校验/审计/测试，本版本替换为薄控制器调正规 service 层）。
 // 薄控制器纪律（仿 case.ts / payment.ts）：传输层解析 → 调 performance 服务 → 包络响应
@@ -80,6 +81,12 @@ export default class PerformanceController extends Controller {
     this.respond(await performanceService(this.ctx).managerReview(this.ctx.params.id, body as never));
   }
 
+  async bonusFinanceOptions() {
+    this.respond(await new HrPayrollBonusService(this.ctx.prisma, this.ctx.state.authorization).financeOptions());
+  }
+  async confirmBonus() {
+    this.respond(await new HrPayrollBonusService(this.ctx.prisma, this.ctx.state.authorization).confirm(this.ctx.params.id, this.ctx.request.body));
+  }
   private respond(data: unknown): void {
     this.ctx.body = { code: 200, message: 'success', data };
   }

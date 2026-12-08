@@ -547,7 +547,8 @@ export default (app: Application) => {
   // SPEC-042：案件文件/证据——listFiles/uploadFile 挂 /cases/:id/files；download/remove 挂 /files/:id。
   router.get('/api/v1/cases/:id/files', requirePermission('case.file.read'), controller.case.listFiles);
   router.post('/api/v1/cases/:id/files', requirePermission('case.file.manage'), controller.case.uploadFile);
-  router.get('/api/v1/files/:id/download', requirePermission('case.file.read'), controller.case.downloadFile);
+  // The service checks either creator access to a current stamped contract or the normal file-read scope.
+  router.get('/api/v1/files/:id/download', controller.case.downloadFile);
   router.delete('/api/v1/files/:id', requirePermission('case.file.manage'), controller.case.removeFile);
 
   // 审批中心模块（SPEC-013 Task 6：全部经 requirePermission。definitions 字面量路由必须先于
@@ -601,6 +602,8 @@ export default (app: Application) => {
 
   // 绩效模块（SPEC-037：+requirePermission 门禁——替代遗留原型直连 prisma，路由 22→26）
   router.get('/api/v1/performances', requirePermission('performance.read'), controller.performance.index);
+  router.get('/api/v1/performances/bonus-finance-options', requirePermission('performance.confirm'), controller.performance.bonusFinanceOptions);
+  router.post('/api/v1/performances/:id/confirm-bonus', requirePermission('performance.confirm'), controller.performance.confirmBonus);
   router.get('/api/v1/performances/:id', requirePermission('performance.read'), controller.performance.show);
   // SPEC-044：绩效业务指标（/performances/:id/metrics 字面量先于 :id 后段无冲突——metrics 为独立子段）。
   router.get('/api/v1/performances/:id/metrics', requirePermission('performance.read'), controller.performance.metrics);
@@ -630,6 +633,9 @@ export default (app: Application) => {
   router.post('/api/v1/approval-ledger/:id/retry', requirePermission('approval.manage'), controller.approval.retired);
   router.get('/api/v1/approval-sync-rules', requirePermission('approval.manage'), controller.approval.retired);
   router.put('/api/v1/approval-sync-rules/:id', requirePermission('approval.manage'), controller.approval.retired);
+  router.get('/api/v1/payroll-batches/:id/hr-bonuses', requireAnyPermission(payrollPermissions.update), controller.businessIntegration.hrBonusCandidates);
+  router.post('/api/v1/payroll-batches/:id/hr-bonuses', requireAnyPermission(payrollPermissions.update), controller.businessIntegration.hrBonusImport);
+  router.post('/api/v1/payroll-batches/:id/hr-bonuses/release', requireAnyPermission(payrollPermissions.update), controller.businessIntegration.hrBonusRelease);
   router.get('/api/v1/payroll-batches', requireAnyPermission(payrollPermissions.read), controller.businessIntegration.payrollList);
   router.get('/api/v1/payroll-batches/:id', requireAnyPermission(payrollPermissions.read), controller.businessIntegration.payrollGet);
   router.post('/api/v1/payroll-batches', requireAnyPermission(payrollPermissions.create), controller.businessIntegration.payrollSave);

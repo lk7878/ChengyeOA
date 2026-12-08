@@ -70,6 +70,8 @@ export const notificationApi = {
 };
 
 export const performanceApi = {
+  bonusFinanceOptions: () => request.get<ApiResponse<{ id: string; label: string }[]>>('/v1/performances/bonus-finance-options'),
+  confirmBonus: (id: string, data: { version: number; payPeriod: string; financeUserId: string }) => request.post(`/v1/performances/${id}/confirm-bonus`, data),
   list: (params?: QueryParams) =>
     request.get<ApiResponse<PagedResult<Performance>>>('/v1/performances', { params }),
   detail: (id: string) => request.get<ApiResponse<Performance>>(`/v1/performances/${id}`),

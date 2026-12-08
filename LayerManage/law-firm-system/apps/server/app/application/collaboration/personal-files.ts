@@ -253,16 +253,26 @@ export class PersonalFiles extends CollaborationService {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('personal-files',0))`;
       // Validate the whole batch before any mutation, including inherited rights.
       const snapshot=await this.snapshot(tx);
-      for(const file of files){const resolved=snapshot.resolve(file.id);if(!resolved||resolved.access.level<3)fail('COLLAB_FORBIDDEN',403);const {row}=resolved;if(row.version!==file.version)fail('COLLAB_ACCESS_CONFLICT',409);}
-      for(const row of subtree(snapshot.rows,files.map(f=>f.id))){
+      // A successful deletion can outlive a lost response or a stale browser tab.
+      // Only the owner may acknowledge that exact already-completed version.
+      const removed=await tx.personalFile.findMany({where:{id:{in:files.map(f=>f.id)},deletedAt:{not:null}},select:{id:true,ownerId:true,version:true}});
+      const alreadyRemoved=new Set<string>();
+      for(const row of removed){
+        if(row.ownerId!==this.actor.userId)fail('COLLAB_FORBIDDEN',403);
+        if(row.version!==files.find(f=>f.id===row.id)!.version+1)fail('COLLAB_ACCESS_CONFLICT',409);
+        alreadyRemoved.add(row.id);
+      }
+      const activeFiles=files.filter(file=>!alreadyRemoved.has(file.id));
+      for(const file of activeFiles){const resolved=snapshot.resolve(file.id);if(!resolved||resolved.access.level<3)fail('COLLAB_FORBIDDEN',403);const {row}=resolved;if(row.version!==file.version)fail('COLLAB_ACCESS_CONFLICT',409);}
+      for(const row of subtree(snapshot.rows,activeFiles.map(f=>f.id))){
         if((snapshot.resolve(row.id)?.access.level??0)<3)fail('COLLAB_FORBIDDEN',403);
       }
       // Only tombstone selected roots. Their descendants become inaccessible through
       // the ancestor check and restore together; earlier trashed children stay trashed.
-      const selected=new Set(files.map(f=>f.id));
-      const roots=files.filter(f=>!snapshot.resolve(f.id)!.path.slice(0,-1).some(p=>selected.has(p.id)));
+      const selected=new Set(activeFiles.map(f=>f.id));
+      const roots=activeFiles.filter(f=>!snapshot.resolve(f.id)!.path.slice(0,-1).some(p=>selected.has(p.id)));
       for(const file of roots){await tx.personalFile.update({where:{id:file.id},data:{deletedAt:new Date(),version:{increment:1}}});await tx.operationLog.create({data:{userId:this.actor.userId,action:'PERSONAL_FILE_DELETE',targetType:'PERSONAL_FILE',targetId:file.id}});}
-      return {count:roots.length};
+      return {count:roots.length+alreadyRemoved.size};
     });
   }
   async trash(){

@@ -1,7 +1,7 @@
 // SPEC-037 Task 2: performance 应用层 DTO + 输出视图投影。
 // 形态镜像 case-types：入参白名单、视图全字段投影、PagedResult 复用。
 
-import { Performance } from '@prisma/client';
+import { Performance, HrPayrollBonus } from '@prisma/client';
 import { projectEmployeeWithPrimaryAssignment } from '../master-data/employee-projection';
 
 export type { PagedResult } from '../crm/lead-types';
@@ -61,6 +61,7 @@ export interface PerformanceListQuery {
 }
 
 export interface PerformanceView {
+  payrollBonus?: Omit<HrPayrollBonus, 'amount'> & { amount: string } | null;
   createdBy: string | null;
   updatedBy: string | null;
   version: number;
@@ -87,10 +88,12 @@ export interface PerformanceView {
 
 export function projectPerformance(
   row: Performance & {
+    payrollBonus?: HrPayrollBonus | null;
     employee: Parameters<typeof projectEmployeeWithPrimaryAssignment>[0];
   },
 ): PerformanceView {
   return {
+    payrollBonus: row.payrollBonus ? { ...row.payrollBonus, amount: row.payrollBonus.amount.toFixed(2) } : null,
     id: row.id,
     createdBy: row.createdBy,
     updatedBy: row.updatedBy,

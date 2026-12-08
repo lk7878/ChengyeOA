@@ -1,3 +1,4 @@
+import { HrPayrollBonusService } from '../../app/application/performance/hr-payroll-bonus';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import test from 'node:test';
@@ -18,7 +19,7 @@ import {
 import { PayrollVoidService } from '../../app/application/performance/payroll-void';
 import { registerPayrollDisbursement } from '../../app/application/performance/payroll-disbursement';
 import { ApprovalAttachmentService } from '../../app/application/approval/approval-attachment-service';
-import { PayrollService } from '../../app/application/performance/payroll-service';
+import { bindPayroll, PayrollService } from '../../app/application/performance/payroll-service';
 import { WorkflowService } from '../../app/application/workflow/workflow-service';
 import { PerformanceService } from '../../app/application/performance/performance-service';
 import { WorkflowSchema } from '../../app/domain/workflow/schema';
@@ -339,11 +340,17 @@ test('team and personal case selection, unique master, allocation, sharing and a
     const book = new ExcelJS.Workbook(),
       sheet = book.addWorksheet('工资');
     sheet.addRows([
-      ['员工编号', '原工资', '案件绩效'],
+      ['员工编号', '基本工资', '案件绩效', '其他应发', '应发合计', '扣款合计', '实发工资'],
       ['M', 5000, null],
       ['A', 3000, null],
       ['B', 2000, null],
     ]);
+    for (let row = 2; row <= 4; row++) {
+      const base = Number(sheet.getCell(`B${row}`).value);
+      sheet.getCell(`E${row}`).value = { formula: `IF(A${row}="","",ROUND(SUM(B${row}:D${row}),2))`, result: base };
+      sheet.getCell(`F${row}`).value = row === 2 ? 10 : 0;
+      sheet.getCell(`G${row}`).value = { formula: `IF(A${row}="","",ROUND(E${row}-F${row},2))`, result: base - (row === 2 ? 10 : 0) };
+    }
     const bytes = Buffer.from(await book.xlsx.writeBuffer());
     const file = await db.approvalAttachment.create({
       data: {
@@ -366,6 +373,20 @@ test('team and personal case selection, unique master, allocation, sharing and a
     await db.refundAllocation.updateMany({ where: { refundId: originalRefund.id }, data: { amount: 5000 } });
     await assert.rejects(bindEarnings(f, batch.id, { ids: [id, idB], version: 1 }), /净到账已变化/);
     await db.refundAllocation.updateMany({ where: { refundId: originalRefund.id }, data: { amount: 3000 } });
+    // A formula failure must roll back the file revision, batch and all settlement links.
+    const badBook = new ExcelJS.Workbook();
+    await badBook.xlsx.load(Uint8Array.from(bytes).buffer);
+    badBook.worksheets[0].getCell('E4').value = { formula: 'B4+D4', result: 2000 };
+    const invalidBytes = Buffer.from(await badBook.xlsx.writeBuffer());
+    await db.approvalAttachment.update({ where: { id: file.id }, data: { bytes: invalidBytes } });
+    const attachmentCount = await db.approvalAttachment.count();
+    await assert.rejects(bindEarnings(f, batch.id, { ids: [id, idB], version: 1 }), /E4.*无法安全重算/);
+    assert.equal(await db.approvalAttachment.count(), attachmentCount);
+    assert.equal((await payroll.get(batch.id)).version, 1);
+    assert.equal((await payroll.get(batch.id)).attachmentId, file.id);
+    assert.equal(await db.caseSettlement.count({ where: { payrollId: batch.id } }), 0);
+    assert.equal(await db.operationLog.count({ where: { action: 'CASE_PAY_PAYROLL' } }), 0);
+    await db.approvalAttachment.update({ where: { id: file.id }, data: { bytes } });
     await Promise.all([1, 2].map(() => bindEarnings(f, batch.id, { ids: [id, idB], version: 1 })));
     assert.equal(await db.operationLog.count({ where: { action: 'CASE_PAY_PAYROLL' } }), 1);
     assert.equal((await payroll.get(batch.id)).draftEditable, false);
@@ -377,17 +398,31 @@ test('team and personal case selection, unique master, allocation, sharing and a
     assert.equal((await payroll.get(batch.id)).attachmentId, file.id);
     assert.equal((await f.view(period)).rows[0].status, 'CONFIRMED');
     await bindEarnings(f, batch.id, { version: 3, ids: [id, idB] });
-    const merged = await db.payrollBatch.findUniqueOrThrow({
+    let merged = await db.payrollBatch.findUniqueOrThrow({
       where: { id: batch.id },
       include: { attachment: true },
     });
     await book.xlsx.load(Uint8Array.from(merged.attachment.bytes).buffer);
-    assert.deepEqual(book.worksheets[0].getRow(2).values.slice(1), ['M', 5000, 3600]);
-    assert.deepEqual(book.worksheets[0].getRow(3).values.slice(1), ['A', 3000, 8400]);
-    assert.deepEqual(book.worksheets[0].getRow(4).values.slice(1), ['B', 2000, 1000]);
+    assert.deepEqual(book.worksheets[0].getRow(2).values.slice(1, 4), ['M', 5000, 3600]);
+    assert.deepEqual(book.worksheets[0].getRow(3).values.slice(1, 4), ['A', 3000, 8400]);
+    assert.deepEqual(book.worksheets[0].getRow(4).values.slice(1, 4), ['B', 2000, 1000]);
+    assert.deepEqual([2, 3, 4].map(r => book.worksheets[0].getCell(`E${r}`).result), [8600, 11400, 3000]);
+    assert.deepEqual([2, 3, 4].map(r => book.worksheets[0].getCell(`G${r}`).result), [8590, 11400, 3000]);
+    assert.equal(merged.attachment.sourceId, file.id);
+    assert.deepEqual((await db.approvalAttachment.findUniqueOrThrow({ where: { id: file.id } })).bytes, bytes);
     await assert.rejects(
       payroll.save({ period, title: '修改', attachmentId: file.id, version: merged.version }, batch.id),
     );
+    const hrAward = await db.performance.create({ data: { employeeId: a.actor.employeeId!, period, type: 'MONTHLY', status: 'CONFIRMED', kpiData: '{}', bonus: '123.45' } });
+    await new HrPayrollBonusService(db, admin.actor).confirm(hrAward.id, { version: 1, payPeriod: period, financeUserId: f.actor.userId });
+    const hrPayroll = new HrPayrollBonusService(db, f.actor);
+    await hrPayroll.bind(batch.id, { version: merged.version, ids: [hrAward.id] });
+    await assert.rejects(releaseEarnings(f, batch.id, { version: merged.version + 1 }), /先撤销人事/);
+    merged = await db.payrollBatch.findUniqueOrThrow({ where: { id: batch.id }, include: { attachment: true } });
+    const hrBook = new ExcelJS.Workbook(); await hrBook.xlsx.load(Uint8Array.from(merged.attachment.bytes).buffer);
+    assert.equal(hrBook.worksheets[0].getCell('D3').value, 123.45);
+    assert.equal(hrBook.worksheets[0].getCell('E3').result, 11523.45);
+    assert.equal(hrBook.worksheets[0].getCell('G3').result, 11523.45);
     async function recordPayment(settlementId: string, payrollId: string) {
       const row = await db.caseSettlement.findUniqueOrThrow({ where: { id: settlementId } });
       return markPaid(f, settlementId, { payrollId, version: row.version });
@@ -419,6 +454,26 @@ test('team and personal case selection, unique master, allocation, sharing and a
       schema,
       publish: true,
     });
+    // Submission must not freeze stale cached salary values into approval snapshots.
+    const staleBook = new ExcelJS.Workbook();
+    await staleBook.xlsx.load(Uint8Array.from(merged.attachment.bytes).buffer);
+    staleBook.worksheets[0].getCell('G2').value = { formula: 'E2-F2', result: 4990 };
+    const staleBytes = Buffer.from(await staleBook.xlsx.writeBuffer());
+    await db.approvalAttachment.update({ where: { id: merged.attachmentId }, data: {
+      bytes: staleBytes, sha256: createHash('sha256').update(staleBytes).digest('hex'),
+    } });
+    await assert.rejects(db.$transaction(tx => bindPayroll(tx, batch.id, merged.version,
+      'not-created', [merged.attachmentId], { actorUserId: f.actor.userId }, period)), /G2.*8590.00/);
+    const workflowCount = await db.workflowInstance.count();
+    await assert.rejects(new WorkflowService(db, f.actor).start({
+      definitionId: definition.id, title: '拒绝过期金额', content: { title: '工资' },
+      payrollBatchId: batch.id, payrollVersion: merged.version,
+    }, randomUUID()), /G2.*8590.00/);
+    assert.equal(await db.workflowInstance.count(), workflowCount);
+    assert.equal((await payroll.get(batch.id)).version, merged.version);
+    await db.approvalAttachment.update({ where: { id: merged.attachmentId }, data: {
+      bytes: merged.attachment.bytes, sha256: merged.attachment.sha256,
+    } });
     const instance = await new WorkflowService(db, f.actor).start(
       {
         definitionId: definition.id,
@@ -494,6 +549,8 @@ test('team and personal case selection, unique master, allocation, sharing and a
     await bindEarnings(f, replacementId, { version: rightMonth.version, ids: [id, idB] });
     await assert.rejects(recordPayment(id, batch.id), /批次已变更/);
     await assert.rejects(recordPayment(id, replacementId), /审批/);
+    assert.equal((await db.hrPayrollBonus.findUniqueOrThrow({ where: { performanceId: hrAward.id } })).status, 'CONFIRMED');
+    await hrPayroll.bind(replacementId, { version: (await payroll.get(replacementId)).version, ids: [hrAward.id] });
     const resubmission = await new WorkflowService(db, f.actor).start({
       definitionId: definition.id, title: '更正工资', content: { title: '更正工资' },
       payrollBatchId: replacementId, payrollVersion: (await payroll.get(replacementId)).version,
@@ -602,7 +659,7 @@ test('team and personal case selection, unique master, allocation, sharing and a
     assert.deepEqual(disbursements, [{ batchId: replacementId }, { batchId: replacementId }]);
     assert.deepEqual(await db.caseSettlement.findUniqueOrThrow({ where: { id } }), earlier);
     assert.equal((await db.caseSettlement.findUniqueOrThrow({ where: { id: idB } })).status, 'PAID');
-    assert.deepEqual((await payroll.get(replacementId)).paymentSummary, { settlements: 2, adjustments: 0, settled: 2, adjusted: 0 });
+    assert.deepEqual((await payroll.get(replacementId)).paymentSummary, { settlements: 2, adjustments: 0, settled: 2, adjusted: 0, bonuses: 1, bonusesPaid: 1 });
     assert.equal((await payroll.get(replacementId)).disbursement?.attachment.id, proof1.id);
     assert.equal((await payroll.get(replacementId)).disbursement?.registeredByName, '财务');
     assert.equal(await db.operationLog.count({ where: { targetId: replacementId, action: 'PAYROLL_DISBURSEMENT' } }), 1);
@@ -719,6 +776,8 @@ test('team and personal case selection, unique master, allocation, sharing and a
     await book.xlsx.load(Uint8Array.from(adjusted.attachment.bytes).buffer);
     assert.equal(book.worksheets[0].getRow(2).getCell(3).value, 70);
     assert.equal(book.worksheets[0].getRow(3).getCell(3).value, -100);
+    assert.equal(book.worksheets[0].getCell('G2').result, 5060);
+    assert.equal(book.worksheets[0].getCell('G3').result, 2900);
     const secondApproval = await new WorkflowService(db, f.actor).start({
       definitionId: definition.id, title: '调整工资', content: { title: '调整工资' },
       payrollBatchId: adjustmentBatch.id, payrollVersion: adjusted.version,
@@ -754,7 +813,7 @@ test('team and personal case selection, unique master, allocation, sharing and a
     await assert.rejects(submitVoid(adjustmentReplacement.id), /已有发放登记/);
     const finishedAdjustment = await db.casePayAdjustment.findUniqueOrThrow({ where: { id: correctionId } });
     const historicalBatch = await payroll.get(adjustmentReplacement.id);
-    assert.deepEqual(historicalBatch.paymentSummary, { settlements: 0, adjustments: 1, settled: 0, adjusted: 1 });
+    assert.deepEqual(historicalBatch.paymentSummary, { settlements: 0, adjustments: 1, settled: 0, adjusted: 1, bonuses: 0, bonusesPaid: 0 });
     assert.equal(historicalBatch.canRegisterDisbursement, true);
     const proof2 = await files.upload('合成历史回单.pdf', Buffer.from('%PDF-1.4 historical'));
     const historicalInput = { ...registeredInput, version: historicalBatch.version };

@@ -3,7 +3,7 @@ import { assertRegistrationEditable } from './registration-policy';
 import { requireCaseAccess } from './case-scope';
 // SPEC-042 Task 2: case-file-service —— 案件文件/证据台账（upload/list/download/remove）。
 // 形态镜像 case-service：3 参构造 (prisma, actor, authorizationContext)；requireAction 每公开
-// 方法第一行；assertExactKeys 入参白名单；同事务 OperationLog 审计。
+// 方法先授权；已盖章合同另允许案件创建人只读领取；assertExactKeys 入参白名单；同事务 OperationLog 审计。
 // 存储：base64 上传 → 解码落盘 var/storage/case-files/<uuid>（UUID 文件名防路径穿越，
 // fileName 仅存元数据）；下载读盘返回 base64 信封。大小上限 10MB。
 
@@ -116,14 +116,31 @@ export class CaseFileService {
     return { list: rows.map(row => projectCaseFile(row)), page, pageSize, total };
   }
 
-  /** 文件下载：case.file.read → 记录 + 案件存在（404）→ 读盘返回 base64 信封。 */
+  /** 文件下载/预览：创建人读取本案当前盖章合同；其他文件沿用 case.file.read 及数据范围。 */
   async download(fileId: string): Promise<CaseFileDownloadView> {
-    this.authorization.requireAction(this.authorizationContext, 'case.file.read');
     const id = normalizeRequiredText(fileId, 1, 100);
+    // The seal administrator delivers this evidence to the case creator. This
+    // grants no general file permission and never applies to drafts/retired files.
+    const creatorDelivery = await this.prisma.caseSealRequest.findFirst({
+      where: {
+        status: 'STAMPED',
+        stampedFileIds: { array_contains: [id] },
+        case: {
+          createdBy: this.authorizationContext.userId,
+          deletedAt: null,
+          files: { some: { id, category: '合同附件', retiredAt: null } },
+        },
+        contract: { deletedAt: null },
+      },
+      select: { caseId: true },
+    });
+    if (!creatorDelivery) this.authorization.requireAction(this.authorizationContext, 'case.file.read');
     const record = await this.prisma.caseFile.findUnique({ where: { id } });
     if (!record) throw new CaseError(CASE_ERROR_CODES.CASE_FILE_NOT_FOUND, 404, 'case file not found');
 
-    await requireCaseAccess(this.prisma, this.authorizationContext, record.caseId, 'case.file.read');
+    if (!creatorDelivery || creatorDelivery.caseId !== record.caseId) {
+      await requireCaseAccess(this.prisma, this.authorizationContext, record.caseId, 'case.file.read');
+    }
     const storedPath = path.join(storageRoot(), record.filePath);
     let buffer: Buffer;
     try {

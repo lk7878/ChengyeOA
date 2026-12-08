@@ -45,7 +45,7 @@ const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 100;
 
 const PERFORMANCE_WITH_EMPLOYEE = {
-  include: { employee: { include: EMPLOYEE_PRIMARY_ASSIGNMENT_INCLUDE } },
+  include: { payrollBonus: true, employee: { include: EMPLOYEE_PRIMARY_ASSIGNMENT_INCLUDE } },
 } as const;
 
 export class PerformanceService {

@@ -1,3 +1,5 @@
+import { validateHrPayroll } from '../performance/hr-payroll-bonus';
+import { validatePayrollTotals } from '../performance/payroll-workbook';
 import { requireCurrentAdjustmentReceipts } from '../performance/settlement-adjustment';
 import { lockCaseReceiptLedger } from '../finance/case-net-receipts';
 import { requireCurrentSettlementReceipts } from '../performance/settlement-receipt-basis';
@@ -47,10 +49,12 @@ export async function preparePayroll(
       ),
     '工资审批必须人工处理，不能自动通过或跳过审核',
   );
+  await validateHrPayroll(tx, row);
   const settlements = await tx.caseSettlement.findMany({ where: { payrollId: id } });
   const adjustments = await tx.casePayAdjustment.findMany({
     where: { payrollId: id }, include: { settlement: { select: { caseId: true } } },
   });
+  if (settlements.length || adjustments.length) await validatePayrollTotals(row.attachment.bytes);
   await lockCaseReceiptLedger(tx, [...settlements.map(entry => entry.caseId), ...adjustments.map(entry => entry.settlement.caseId)]);
   await requireCurrentSettlementReceipts(tx, settlements);
   await requireCurrentAdjustmentReceipts(tx, adjustments);

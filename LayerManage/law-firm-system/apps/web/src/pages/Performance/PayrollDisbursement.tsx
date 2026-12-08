@@ -9,8 +9,8 @@ const paymentDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai'
 
 export function disbursementCounts(batch: PayrollBatch) {
   const summary = batch.paymentSummary;
-  const total = (summary?.settlements ?? 0) + (summary?.adjustments ?? 0);
-  const registered = (summary?.settled ?? 0) + (summary?.adjusted ?? 0);
+  const total = (summary?.settlements ?? 0) + (summary?.adjustments ?? 0) + (summary?.bonuses ?? 0);
+  const registered = (summary?.settled ?? 0) + (summary?.adjusted ?? 0) + (summary?.bonusesPaid ?? 0);
   return { total, registered, remaining: total - registered, proofOnly: total > 0 && registered === total };
 }
 
@@ -26,8 +26,8 @@ export function RegisterPayrollDisbursement({ batch, close, saved }: {
 
   return <Modal open title={title} footer={null} closable={!busy} onCancel={() => { if (!busy) close(); }}>
     <p>{batch.title} · {batch.period}</p>
-    <p>关联结算和调整记录已登记 {registered} 条，待登记 {remaining} 条。</p>
-    <p>{proofOnly ? '本次仅保存批次发放日期和凭证，保留原逐笔登记记录。' : '请确认整批已实际付款。提交后，将同步更新本批次待登记的结算单与调整记录。'}</p>
+    <p>关联结算、调整及人事奖金已登记 {registered} 条，待登记 {remaining} 条。</p>
+    <p>{proofOnly ? '本次仅保存批次发放日期和凭证，保留原逐笔登记记录。' : '请确认整批已实际付款。提交后，将同步更新本批次待登记的结算单、调整记录与人事奖金。'}</p>
     {error && <Alert type="error" showIcon title={error} />}
     <Form layout="vertical" onFinish={async (values: { paidOn: string; confirmedPaid: boolean }) => {
       if (!file || busy) return;

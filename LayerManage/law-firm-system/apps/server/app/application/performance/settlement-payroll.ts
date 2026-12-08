@@ -1,3 +1,4 @@
+import { checkPayrollTotals, payrollLayout, validatePayrollTotals } from './payroll-workbook';
 import { lockPayrollBatch, payrollVoidBlocksPayment } from './payroll-batch-lock';
 import { adjustmentLines, requireCurrentAdjustmentReceipts } from './settlement-adjustment';
 import { lockCaseReceiptLedger, readCaseReceiptTotals } from '../finance/case-net-receipts';
@@ -29,6 +30,7 @@ export async function bindEarnings(service: SettlementService, batchId: string, 
         include: { attachment: true },
       });
       check(batch && !batch.instanceId && !batch.workflowInstanceId, '工资草稿不可用', 409);
+      check(!await tx.payrollHrBonusImport.count({ where: { batchId, releasedAt: null } }), '请先撤销人事奖金入薪，再调整案件绩效；完成后重新导入人事奖金', 409);
       const access = await service.rights(tx);
       const parents = await tx.casePayAdjustment.findMany({
         where: { id: { in: adjustmentIds } }, select: { settlementId: true },
@@ -52,6 +54,7 @@ export async function bindEarnings(service: SettlementService, batchId: string, 
         const count = await tx.caseSettlement.count({ where: { payrollId: batchId } }) +
           await tx.casePayAdjustment.count({ where: { payrollId: batchId } });
         check(count === ids.length + adjustmentIds.length, '已入薪记录与本次清单不一致', 409);
+        await validatePayrollTotals(batch.attachment.bytes);
         return batch.id;
       }
       check(batch.version === b.version, '工资表已更新，请刷新', 409);
@@ -100,28 +103,14 @@ export async function bindEarnings(service: SettlementService, batchId: string, 
       } catch {
         check(false, '工资附件无法读取，请先上传有效的 XLSX 工资草稿');
       }
-      const sheets = book.worksheets
-        .map((sheet) => {
-          const heads = new Map<string, number[]>();
-          sheet.getRow(1).eachCell((cell, i) => {
-            const label = cell.text.trim();
-            heads.set(label, [...(heads.get(label) ?? []), i]);
-          });
-          return { sheet, no: heads.get('员工编号'), pay: heads.get('案件绩效') };
-        })
-        .filter((s) => s.no && s.pay);
-      check(
-        sheets.length === 1 && sheets[0].no?.length === 1 && sheets[0].pay?.length === 1,
-        '工资表须有且仅有一张工作表首行包含“员工编号”和“案件绩效”两列',
-      );
-      const { sheet, no, pay } = sheets[0],
-        seen = new Set<string>();
+      const { sheet, columns } = payrollLayout(book);
+      const no = columns.员工编号, pay = columns.案件绩效, seen = new Set<string>();
       sheet.eachRow((row, i) => {
         if (i === 1) return;
-        const employeeNo = row.getCell(no[0]).text.trim(),
+        const employeeNo = row.getCell(no).text.trim(),
           total = totals.get(employeeNo);
         if (!total) return;
-        const cell = row.getCell(pay[0]);
+        const cell = row.getCell(pay);
         check(!seen.has(employeeNo), '工资表有重复员工编号：' + employeeNo);
         check(
           cell.value == null || cell.value === 0 || cell.value === '',
@@ -133,6 +122,8 @@ export async function bindEarnings(service: SettlementService, batchId: string, 
         seen.add(employeeNo);
       });
       check(seen.size === totals.size, '工资表缺少分配明细中的员工编号');
+      checkPayrollTotals(book, true);
+      checkPayrollTotals(book);
       book.calcProperties.fullCalcOnLoad = true;
       const bytes = Buffer.from(await book.xlsx.writeBuffer());
       validateApprovalFile(batch.attachment.fileName, bytes);
@@ -209,6 +200,7 @@ export async function releaseEarnings(service: SettlementService, batchId: strin
     check(batch && batch.version === version, '工资批次不可用或已更新', 409);
     const state = (batch.workflow ?? batch.instance)?.status ?? 'DRAFT';
     check(['DRAFT', 'WITHDRAWN', 'REJECTED'].includes(state), '审批中或已通过的工资表不可撤销入薪', 409);
+    check(!await tx.payrollHrBonusImport.count({ where: { batchId, releasedAt: null } }), '请先撤销人事奖金入薪，再撤销案件绩效入薪', 409);
     const rights = await service.rights(tx);
     const rows = await tx.caseSettlement.findMany({
       where: { payrollId: batchId },

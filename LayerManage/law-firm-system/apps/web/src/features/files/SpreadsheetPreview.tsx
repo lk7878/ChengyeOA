@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Alert, Button, Checkbox, Input, InputNumber, Pagination, Select, Space, Spin, message } from 'antd';
-import type { Workbook } from 'exceljs';
+import type { Cell, Workbook } from 'exceljs';
 import { cellText, displayedCell, readWorkbook, setCellText } from './workbook';
-import { hasPayrollRecord, payrollSheetLayout } from './payroll-sheet';
+import { hasPayrollRecord, payrollPreviewCheck, payrollSheetLayout } from './payroll-sheet';
 import './file-preview.css';
 
 const pageSize = 25;
@@ -23,9 +23,16 @@ export function WorkbookGrid({ workbook, onChange, modified = false, payroll = f
   const columns = Array.from({ length: Math.max(sheet.columnCount, 1) }, (_, index) => sheet.getColumn(index + 1))
     .filter(column => onChange || !column.hidden);
   const layout = payroll && !onChange ? payrollSheetLayout(sheet) : undefined;
+  const payrollCheck = payroll && !onChange ? payrollPreviewCheck(sheet) : undefined;
   const columnNumbers = columns.map(column => column.number);
   const formatFor = (column: number) => layout?.amounts.has(column) ? '#,##0.00' : '';
   const showFormulaText = !payroll && showFormulas;
+  const visibleText = (cell: Cell) => {
+    const reference = payrollCheck?.differences.get(cell.address);
+    const text = reference ?? displayedCell(cell, modified, showFormulaText, formatFor(Number(cell.col)));
+    const numeric = reference !== undefined || typeof (cell.formula ? cell.result : cell.value) === 'number';
+    return layout?.totals.has(Number(cell.col)) && numeric ? text.replace(/,/g, '').replace(/\.00$/, '') : text;
+  };
   const widths = columns.map(column => Math.min(320, Math.max(82, Math.round((column.width || 14) * 8 + 16))));
   const term = query.trim().toLowerCase();
   const rows = Array.from({ length: Math.max(sheet.rowCount, 1) }, (_, index) => index + 1).filter(row => {
@@ -36,7 +43,7 @@ export function WorkbookGrid({ workbook, onChange, modified = false, payroll = f
     return columns.some(column => {
       const cell = record?.findCell(column.number);
       if (!cell) return false;
-      const text = displayedCell(cell, modified, showFormulaText, formatFor(column.number));
+      const text = visibleText(cell);
       return term ? text.toLowerCase().includes(term) : Boolean(text.trim());
     });
   });
@@ -69,8 +76,12 @@ export function WorkbookGrid({ workbook, onChange, modified = false, payroll = f
       {!onChange && !payroll && <Checkbox checked={showEmpty} onChange={event => { setShowEmpty(event.target.checked); setPage(1); }}>显示空白行</Checkbox>}
     </Space>
     <div className="oa-preview-note">{modified ? '单元格已修改，公式将在 Excel/WPS 打开后重新计算。' : payroll
-      ? '金额按工资表保存的结果显示，预览不重新计算。'
+      ? '应发合计和实发工资按本表明细核算显示；预览核算不改变原附件、下载文件及发放记录。'
       : '公式默认显示文件保存时的结果，在线预览不重新计算。'}</div>
+    {!!payrollCheck?.uncheckedRows.length && <Alert className="oa-payroll-check" type="warning" showIcon
+      title="部分工资行无法自动核算"
+      description={`第 ${[...new Set(payrollCheck.uncheckedRows)].slice(0, 10).join('、')} 行含公式输入、非数字或超出精度范围的金额，保留原保存结果，请核对原文件。`} />}
+    {payrollCheck && !payrollCheck.supported && <div className="oa-preview-note">此工作表缺少唯一的标准工资列，暂未核算，以下显示原保存金额。</div>}
     {onChange && <Space wrap className="oa-file-toolbar">
       <span>行号</span><InputNumber aria-label="操作行号" min={1} max={sheet.rowCount + 1} value={rowNumber} onChange={value => setRowNumber(value || 1)} />
       <Button onClick={() => changeStructure('row', false)}>插入行</Button><Button danger onClick={() => changeStructure('row', true)}>删除行</Button>
@@ -91,10 +102,10 @@ export function WorkbookGrid({ workbook, onChange, modified = false, payroll = f
           <th scope="row">{row}</th>
           {columns.map(column => {
             const cell = sheet.getCell(row, column.number);
-            const text = displayedCell(cell, modified, showFormulaText, formatFor(column.number));
-            const number = typeof (cell.formula ? cell.result : cell.value) === 'number' && !showFormulaText;
+            const text = visibleText(cell);
+            const number = (payrollCheck?.differences.has(cell.address) || typeof (cell.formula ? cell.result : cell.value) === 'number') && !showFormulaText;
             const takeHome = layout?.takeHome === column.number;
-            return <td key={column.number} className={[number && 'oa-workbook-number', takeHome && 'oa-payroll-take-home'].filter(Boolean).join(' ')}>
+            return <td key={column.number} className={[number && 'oa-workbook-number', takeHome && 'oa-payroll-take-home', layout?.totals.has(column.number) && 'oa-payroll-final-total'].filter(Boolean).join(' ')}>
               {onChange && !cell.formula && !cell.isMerged
                 ? <Input size="small" aria-label={`${sheet.name} ${cell.address}`} value={cellText(cell.value)}
                   onChange={event => { setCellText(sheet, row, column.number, event.target.value); onChange(); }} />

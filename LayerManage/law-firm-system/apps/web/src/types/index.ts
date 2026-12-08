@@ -264,6 +264,7 @@ export interface Notification {
 
 // 绩效
 export interface Performance {
+  payrollBonus?: { amount: string; payPeriod: string; status: string } | null;
   version: number;
   createdBy?: string | null;
   updatedBy?: string | null;
