@@ -391,6 +391,7 @@ export class WorkflowService {
       const d = await tx.workflowDefinition.create({ data: { name: title, managedType: input.kind, draft: json(schema), published: json(schema), version: 1, createdBy: this.actor.userId } });
       const i = await tx.workflowInstance.create({ data: { definitionId: d.id, definitionVersion: 1, businessType: input.kind, title, snapshot: json(schema), content: json(content), selections: {}, applicantId: this.actor.userId, currentNode: 'start', requestKey, requestHash } });
       await tx.officeRequest.create({ data: { workflowId: i.id, kind: input.kind, applicantId: this.actor.userId, employeeId: applicant.employee!.id, applicantName: applicant.employee!.name, organizationId: org.id, organizationName: org.name, organizationPath: org.path, policySnapshot: json(policy), content: json(content), requestedAmount: input.kind === 'REIMBURSEMENT' ? decimal(content.amount) : 0 } });
+      if(input.kind==='REIMBURSEMENT'&&content.receiptNo) await tx.stockDocument.update({where:{number:String(content.receiptNo)},data:{workflowId:i.id}});
       await this.log(tx, i, 'APPLY'); await this.advance(tx, i, 'review'); return i.id;
     }, { timeout: 30000 });
     return this.detail(id);
@@ -1030,6 +1031,9 @@ export class WorkflowService {
                 i.selections = json({ ...(i.selections as Values), followup: [] }) as Prisma.JsonValue;
                 const office = new OfficeService(this.db, this.actor);
                 await office.checkCase(tx, values);
+                check(values.receiptNo === (i.content as Values).receiptNo,'关联入库单不可变更，请撤回后重新发起');
+                const request=await tx.officeRequest.findUniqueOrThrow({where:{workflowId:i.id}});
+                await office.normalizeStock(tx,i.businessType as OfficeKind,request.policySnapshot as unknown as import('@prisma/client').OfficePolicy,values,i.id);
               }
               if (n.id === 'review' && input.action === 'APPROVE') {
                 const ids = input.nextApproverIds ?? [];
@@ -1171,6 +1175,7 @@ export class WorkflowService {
             }
           }
         }
+        if (isOffice(i.businessType) && ['REJECT','WITHDRAW'].includes(input.action)) await tx.stockDocument.updateMany({where:{workflowId:id},data:{workflowId:null}});
         if (isOffice(i.businessType) && ['REJECT','WITHDRAW'].includes(input.action)) await tx.officeRequest.update({ where: { workflowId: id }, data: { status: input.action === 'REJECT' ? 'REJECTED' : 'WITHDRAWN', version: { increment: 1 } } });
         if (i.caseRefundRecordId && ['REJECT', 'WITHDRAW'].includes(input.action))
           await refreshCaseRefundRecord(tx, i.caseRefundRecordId, this.actor.userId);

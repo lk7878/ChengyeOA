@@ -9,11 +9,13 @@ export const expenseCategories = ['办公费', '交通费', '差旅费', '招待
 export function officeFields(kind: OfficeKind): FormField[] {
   const common: FormField[] = [{ key: 'reason', label: '用途 / 事由', type: 'textarea', required: true }];
   return kind === 'OFFICE_SUPPLIES' ? [...common, { key: 'lines', label: '申领明细', type: 'detail', required: true, children: [
-    { key: 'item', label: '物品名称', type: 'select', options: officeItems, required: true },
+    { key: 'itemCode', label: '物品编码', type: 'text' },
+    { key: 'item', label: '物品名称', type: 'text', required: true },
     { key: 'spec', label: '规格', type: 'text', required: true },
     { key: 'unit', label: '单位', type: 'text', required: true },
     { key: 'quantity', label: '申请数量', type: 'number', required: true },
   ] }] : [...common,
+    { key: 'receiptNo', label: '关联采购入库单号', type: 'text' },
     { key: 'date', label: '费用发生日期', type: 'date', required: true },
     { key: 'category', label: '费用类别', type: 'select', options: expenseCategories, required: true },
     { key: 'amount', label: '申请金额（元）', type: 'number', required: true },
@@ -49,7 +51,7 @@ export function validateOfficeContent(kind: OfficeKind, content: Values, approve
     const lines = content.lines as Values[];
     check(Array.isArray(lines) && lines.length > 0 && lines.length <= 50, '请填写1至50项申领明细');
     for (const line of lines) {
-      check(officeItems.includes(String(line.item)), '请选择台账中的物品');
+      check(!!line.itemCode || officeItems.includes(String(line.item)), '请选择台账中的物品');
       check(['item','spec','unit'].every(k => typeof line[k] === 'string' && String(line[k]).trim().length > 0 && String(line[k]).length <= 100), '物品、规格、单位不能为空或过长');
       check(decimal(line.quantity, 3).gt(0), '申领数量须大于零');
     }

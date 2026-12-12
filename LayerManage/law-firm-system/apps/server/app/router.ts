@@ -652,6 +652,12 @@ export default (app: Application) => {
   router.get('/api/v1/payroll-void-requests', requirePermission('approval.process'), controller.businessIntegration.payrollVoidAssigned);
   router.post('/api/v1/payroll-void-requests/:id/decision', requireAnyPermission(['approval.process', ...payrollPermissions.update]), controller.businessIntegration.payrollVoidDecision);
 
+  router.get('/api/v1/office/stock-counts', requirePermission('approval.read'), controller.inventory.stockInbox);
+  router.get('/api/v1/stock/bases', requirePermission('inventory.read'), controller.inventory.stockBases);
+  router.get('/api/v1/stock/:baseId', requirePermission('inventory.read'), controller.inventory.stockList);
+  router.post('/api/v1/stock/:baseId/items', controller.inventory.stockItem);
+  router.post('/api/v1/stock/:baseId/documents', controller.inventory.stockCreate);
+  router.post('/api/v1/stock/documents/:id/review', controller.inventory.stockReview);
   router.get('/api/v1/inventory', requirePermission('inventory.read'), controller.inventory.index);
   router.get('/api/v1/inventory/items/:id', requirePermission('inventory.read'), controller.inventory.showItem);
   router.get('/api/v1/inventory/movements/:id', requirePermission('inventory.read'), controller.inventory.showMovement);

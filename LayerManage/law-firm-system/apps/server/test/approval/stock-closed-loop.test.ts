@@ -1,0 +1,150 @@
+import { StockService } from '../../app/application/inventory/stock-service';
+import { enableStockLedger } from '../../scripts/maintenance/enable-stock-ledger';
+import { stockStatistics } from '../../app/application/inventory/stock-statistics';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID as key } from 'node:crypto';
+import { PrismaClient } from '@prisma/client';
+import { clearTestApplicationData, createTestPrisma } from '../helpers/test-database';
+import { WorkflowService } from '../../app/application/workflow/workflow-service';
+import { upgradeOfficeLedgers, upgradeOfficeCostMenu } from '../../scripts/maintenance/office-ledger-links';
+import { CostService } from '../../app/application/finance/cost-service';
+import { ensureExpenseSettlementFields } from '../../app/application/collaboration/administrative-expenses';
+import { OfficeService } from '../../app/application/office/office-service';
+import { AuthorizationContextLoader } from '../../app/application/authorization/authorization-context-loader';
+import { DriveService } from '../../app/application/collaboration/drive-service';
+import { PERMISSION_CATALOG } from '../../app/domain/authorization/permission-catalog';
+import { officeItems } from '../../app/application/collaboration/inventory-worksheets';
+let db: PrismaClient, admin: WorkflowService, applicant: WorkflowService, reviewer: WorkflowService, director: WorkflowService, partner: WorkflowService, outsider: WorkflowService, drive: DriveService;
+let org: string, stockBase: string, expense: string, inbound: string, outbound: string, register: string;
+const office = (s: WorkflowService) => new OfficeService(db,s.actor);
+const perms = ['approval.read','approval.apply','approval.process'];
+async function person(name: string, root = false) {
+ const employee = await db.employee.create({data:{employeeNo:name,name,phone:'000',type:'ADMIN',status:'FORMAL',entryDate:new Date('2020-01-01')}});
+ const u = await db.user.create({data:{username:name,password:'unused',employeeId:employee.id}});
+ const r = await db.role.create({data:{code:root?'SYSTEM_SUPER_ADMIN':name,name,type:root?'SYSTEM':'BUSINESS',permissions:{create:PERMISSION_CATALOG.filter(p=>root||perms.includes(p.code)).map(p=>({permissionId:p.id}))}}});
+ await db.userRole.create({data:{userId:u.id,roleId:r.id,validFrom:new Date('2020-01-01')}});
+ const p = await db.position.create({data:{organizationId:org,code:key(),name:'员工',categoryCode:'ADMIN'}});
+ await db.employeeAssignment.create({data:{employeeId:employee.id,organizationId:org,positionId:p.id,assignmentType:'PRIMARY',startedAt:new Date('2020-01-01')}});
+ return new WorkflowService(db,await new AuthorizationContextLoader(db).load(u.id));
+}
+async function act(s:WorkflowService,id:string,action:string,extra:Record<string,unknown>={}) {
+ const i=await db.workflowInstance.findUniqueOrThrow({where:{id}});
+ return s.act(id,{action,version:i.version,...extra} as Parameters<WorkflowService['act']>[1],key());
+}
+const request = (id:string) => db.officeRequest.findUniqueOrThrow({where:{workflowId:id}});
+async function reimb() {
+ const f=await applicant.upload('凭证.pdf',Buffer.from('%PDF-1.4 synthetic voucher'));
+ return applicant.startOffice({kind:'REIMBURSEMENT',organizationId:org,content:{reason:'回归报销',date:new Date().toISOString().slice(0,10),category:'交通费',amount:100,payee:'申请人',bank:'测试银行',account:'test-only',vouchers:[f.id]}},key());
+}
+async function stock(n:number, spec='常规', unit='个') {
+ const detail=await drive.describe(inbound), f=Object.fromEntries(detail.fields.map(f=>[f.name,f.id]));
+ return drive.saveRecord(inbound,undefined,{schemaVersion:detail.table.schemaVersion,values:{[f['日期']]:new Date().toISOString(),[f['产品名称']]:officeItems[0],[f['产品规格']]:spec,[f['单位']]:unit,[f['入库数量']]:n,[f['入库人']]:'测试管理员'}},key());
+}
+test.before(()=>{db=createTestPrisma();});
+test.beforeEach(async()=>{
+ await clearTestApplicationData(db); org=key();
+ await db.organization.create({data:{id:org,code:key(),name:'测试总所',type:'FIRM',path:'/'+org}});
+ admin=await person('admin',true); applicant=await person('applicant');reviewer=await person('reviewer');director=await person('director');partner=await person('partner');outsider=await person('outsider');
+ drive=new DriveService(db,admin.actor);
+ const root=(await drive.createWorkspace({name:'测试空间',organizationId:org},key())).id;
+ const sw=(await drive.provisionModuleWorkspace(root,{source:'INVENTORY_ITEMS'},key())).id;
+ stockBase=(await drive.createDriveBase(sw,{name:'办公用品',moduleSource:'INVENTORY_ITEMS'},key())).id;
+ for(const [kind,name] of [['OFFICE_INBOUND','入库'],['OFFICE_OUTBOUND','出库'],['OFFICE_REGISTER','领用']]) {
+  const t=await drive.createTable(stockBase,{name,template:kind},key());
+  if(kind==='OFFICE_INBOUND') inbound=t.id; else if(kind==='OFFICE_OUTBOUND') outbound=t.id; else register=t.id;
+ }
+ const ew=(await drive.provisionModuleWorkspace(root,{source:'INVENTORY_MOVEMENTS'},key())).id;
+ const eb=(await drive.createDriveBase(ew,{name:'行政费用',moduleSource:'INVENTORY_MOVEMENTS',connectBusiness:true},key())).id;
+ expense=(await db.collabTable.findFirstOrThrow({where:{baseId:eb}})).id;
+ await office(admin).savePolicy({organizationId:org,reviewerId:reviewer.actor.userId,suppliesBaseId:stockBase,expenseTableId:expense});
+});
+test.after(async()=>{await clearTestApplicationData(db);await db.$disconnect();});
+
+async function enable(){
+ for(const k of ['OFFICE_STOCK','OFFICE_STOCKTAKE','OFFICE_SUMMARY'])await drive.createTable(stockBase,{name:k,template:k},key());
+ const role=await db.role.findUniqueOrThrow({where:{code:'reviewer'}});
+ await db.rolePermission.createMany({data:PERMISSION_CATALOG.filter(p=>p.code.startsWith('inventory.')||p.code==='menu.inventory').map(p=>({roleId:role.id,permissionId:p.id})),skipDuplicates:true});
+ reviewer=new WorkflowService(db,await new AuthorizationContextLoader(db).load(reviewer.actor.userId));
+ const b=await db.collabBase.findUniqueOrThrow({where:{id:stockBase}});
+ await drive.saveMember(b.workspaceId,{principalType:'ROLE',principalId:role.id,baseId:stockBase,role:'MANAGER',rowScope:'ALL',canCreate:true},key());
+ await enableStockLedger(db,stockBase,admin.actor.userId);
+ return new StockService(db,admin.actor);
+}
+test('complete receipt, reimbursement approval, partial payment, partial issue and reviewed stocktake; replay never double counts',async()=>{
+ const service=await enable(),now=new Date().toISOString();
+ const item=await service.createItem(stockBase,{name:'打印纸',specification:'A4',unit:'包'});
+ const input={kind:'RECEIPT',occurredAt:now,supplier:'虚拟供应商',reason:'验收用打印纸',lines:[{itemId:item.id,quantity:100,price:20}]},k=key();
+ const receipt=await service.create(stockBase,input,k);assert.equal((await service.create(stockBase,input,k)).id,receipt.id);assert.equal(String(receipt.amount),'2000');
+ assert.equal(String((await db.inventoryItem.findUniqueOrThrow({where:{id:item.id}})).stock),'100');
+ assert.equal(await db.costEntry.count(),0);
+ const voucher=await admin.upload('测试报销.pdf',Buffer.from('%PDF-1.4 synthetic'));
+ const claim={kind:'REIMBURSEMENT' as const,organizationId:org,content:{reason:'耗材采购',receiptNo:receipt.number,date:now.slice(0,10),category:'办公费',amount:2000,payee:'测试经办',bank:'虚拟银行',account:'test-only',vouchers:[voucher.id]}};
+ const workflow=await admin.startOffice(claim,key());await assert.rejects(admin.startOffice(claim,key()),/重复报销/);
+ await act(reviewer,workflow.id,'APPROVE',{values:{approvedAmount:2000}});
+ let r=await request(workflow.id);assert.equal(String(r.approvedAmount),'2000');assert.equal(await db.costEntry.count(),1);
+ const proof=await admin.upload('测试付款.pdf',Buffer.from('%PDF-1.4 synthetic paid'));
+ for(const amount of [800,1200]) {r=await request(workflow.id);const pay={version:r.version,occurredAt:now,amount,method:'模拟登记',account:'test-only',proofIds:[proof.id]},payKey=key();const event=await office(admin).execute(r.id,pay,payKey);assert.equal((await office(admin).execute(r.id,pay,payKey)).id,event.id);}
+ r=await request(workflow.id);assert.equal(String(r.paidAmount),'2000');assert.equal(r.status,'COMPLETED');assert.equal(await db.costEntry.count(),1);
+ const supply=await applicant.startOffice({kind:'OFFICE_SUPPLIES',organizationId:org,content:{reason:'测试领用',lines:[{itemCode:item.code,item:item.name,spec:'A4',unit:'包',quantity:30}]}},key());
+ await act(reviewer,supply.id,'APPROVE');assert.equal(String((await db.inventoryItem.findUniqueOrThrow({where:{id:item.id}})).stock),'100');
+ for(const quantity of [10,20]) {const s=await request(supply.id),payload={version:s.version,occurredAt:now,quantities:{'0':quantity}},issueKey=key();const event=await office(reviewer).execute(s.id,payload,issueKey);assert.equal((await office(reviewer).execute(s.id,payload,issueKey)).id,event.id);}
+ assert.equal(String((await db.inventoryItem.findUniqueOrThrow({where:{id:item.id}})).stock),'70');
+ assert.equal((await stockStatistics(db,admin.actor,{kind:'OFFICE'},0,100)).list[0].quantity,'30');
+ const count=await service.create(stockBase,{kind:'COUNT',occurredAt:now,reason:'实盘发现损耗2包',lines:[{itemId:item.id,actual:68}]},key());
+ assert.equal(String((await db.inventoryItem.findUniqueOrThrow({where:{id:item.id}})).stock),'70');
+ await assert.rejects(service.review(count.id,{version:count.version,action:'APPROVE',note:'自审'}),/权限/);
+ const reviewRole=await db.role.findUniqueOrThrow({where:{code:'reviewer'}});await db.collabMember.deleteMany({where:{principalId:reviewRole.id}});
+ const review=new StockService(db,reviewer.actor);await assert.rejects(review.list(stockBase));assert.equal((await review.inbox()).length,1);
+ const payload={version:count.version,action:'APPROVE',note:'复核损耗2包属实'};
+ await review.review(count.id,payload);await review.review(count.id,payload);
+ assert.equal(String((await db.inventoryItem.findUniqueOrThrow({where:{id:item.id}})).stock),'68');assert.equal(await db.inventoryMovement.count({where:{action:'ADJUST'}}),1);
+ assert.equal((await stockStatistics(db,admin.actor,{kind:'OFFICE'},0,100)).list[0].quantity,'30');
+ const stockTable=await db.collabTable.findFirstOrThrow({where:{baseId:stockBase,inventoryKind:'OFFICE_STOCK'}}),detail=await drive.describe(stockTable.id),view=await drive.query(stockTable.id,{});
+ assert.equal(view.records[0].values[detail.fields.find(f=>f.name==='库存数量')!.id],68);
+ await assert.rejects(drive.saveRecord(inbound,undefined,{schemaVersion:1,values:{}},key()),/COLLAB_USE_BUSINESS_ACTION/);
+ await assert.rejects(drive.previewTableMove(inbound,{targetBaseId:stockBase}),/COLLAB_USE_BUSINESS_ACTION/);
+ await assert.rejects(drive.mutateTable(inbound,{archived:true,version:2},key()),/COLLAB_USE_BUSINESS_ACTION/);
+ await assert.rejects(new StockService(db,outsider.actor).list(stockBase));
+ assert.equal(await db.inventoryMovement.count(),4);assert.equal(await db.officeExecution.count(),4);
+});
+test('migration preserves historical balances, records and grants; stale counts are rejected, mixed units remain separate',async()=>{
+ await stock(5);const before=await db.collabRecord.findMany({where:{tableId:inbound}});const service=await enable();
+ assert.equal((await service.list(stockBase)).items[0].stock.toString(),'5');
+ const members=await db.collabMember.findMany();assert.equal((await enableStockLedger(db,stockBase,admin.actor.userId)).alreadyEnabled,true);assert.deepEqual(await db.collabMember.findMany(),members);assert.equal((await db.collabRecord.findUniqueOrThrow({where:{id:before[0].id}})).archived,false);
+ const item=(await service.list(stockBase)).items[0],other=await service.createItem(stockBase,{name:item.name,specification:item.specification,unit:'箱'}),now=new Date().toISOString();
+ const count=await service.create(stockBase,{kind:'COUNT',occurredAt:now,reason:'测试过期盘点',lines:[{itemId:item.id,actual:4}]},key());
+ await service.create(stockBase,{kind:'RECEIPT',occurredAt:now,reason:'盘点后新入库',supplier:'测试',lines:[{itemId:item.id,quantity:1,price:1},{itemId:other.id,quantity:2,price:10}]},key());
+ const review=new StockService(db,reviewer.actor);await assert.rejects(review.review(count.id,{version:1,action:'APPROVE',note:'测试'}),/库存已发生变化/);
+ assert.equal((await db.stockDocument.findUniqueOrThrow({where:{id:count.id}})).status,'PENDING');
+ await review.review(count.id,{version:1,action:'REJECT',note:'请重新盘点'});
+ assert.equal(String((await db.inventoryItem.findUniqueOrThrow({where:{id:item.id}})).stock),'6');assert.equal(String((await db.inventoryItem.findUniqueOrThrow({where:{id:other.id}})).stock),'2');
+});
+test('concurrent distinct applications cannot oversell; failed multi-line receipt rolls back; claim amount and ownership are checked',async()=>{
+ const service=await enable(),now=new Date().toISOString();
+ const item=await service.createItem(stockBase,{name:'新耗材',specification:'标准',unit:'个'});
+ const invalid={kind:'RECEIPT',occurredAt:now,reason:'多项原子性',supplier:'测试',lines:[{itemId:item.id,quantity:10,price:1},{itemId:key(),quantity:1,price:1}]};
+ await assert.rejects(service.create(stockBase,invalid,key()));assert.equal(await db.inventoryMovement.count(),0);assert.equal(await db.stockDocument.count(),0);
+ const receipt=await service.create(stockBase,{...invalid,lines:[invalid.lines[0]]},key());
+ const voucher=await admin.upload('合成.pdf',Buffer.from('%PDF-1.4 synthetic'));
+ const claim={kind:'REIMBURSEMENT' as const,organizationId:org,content:{reason:'测试',receiptNo:receipt.number,date:now.slice(0,10),category:'办公费',amount:11,payee:'测试',bank:'测试',account:'test',vouchers:[voucher.id]}};
+ await assert.rejects(admin.startOffice(claim,key()),/须等于/);
+ const otherVoucher=await applicant.upload('合成.pdf',Buffer.from('%PDF-1.4 synthetic'));
+ await assert.rejects(applicant.startOffice({...claim,content:{...claim.content,amount:10,vouchers:[otherVoucher.id]}},key()),/不可关联/);
+ const orders=[];
+ for(let n=0;n<2;n++){const i=await applicant.startOffice({kind:'OFFICE_SUPPLIES',organizationId:org,content:{reason:'并发测试',lines:[{itemCode:item.code,item:item.name,spec:item.specification,unit:item.unit,quantity:6}]}},key());await act(reviewer,i.id,'APPROVE');orders.push(await request(i.id));}
+ const results=await Promise.allSettled(orders.map(r=>office(reviewer).execute(r.id,{version:r.version,occurredAt:now,quantities:{'0':6}},key())));
+ assert.equal(results.filter(r=>r.status==='fulfilled').length,1);assert.equal(String((await db.inventoryItem.findUniqueOrThrow({where:{id:item.id}})).stock),'4');
+ assert.equal(await db.officeExecution.count(),1);assert.equal(await db.inventoryMovement.count({where:{action:'OUTBOUND'}}),1);
+ assert.equal((await stockStatistics(db,admin.actor,{kind:'OFFICE'},0,100)).list[0].quantity,'6');
+});
+test('warehouse operator can receive for another purchaser; withdrawal releases receipt for that purchaser only',async()=>{
+ const service=await enable(),now=new Date().toISOString(),item=await service.createItem(stockBase,{name:'打印纸',specification:'A4',unit:'包'});
+ const receipt=await service.create(stockBase,{kind:'RECEIPT',claimantId:applicant.actor.userId,occurredAt:now,supplier:'虚拟供应商',reason:'代验收入库',lines:[{itemId:item.id,quantity:3,price:20}]},key());
+ assert.equal(receipt.claimantId,applicant.actor.userId);assert.equal((await office(applicant).options()).receipts.length,1);assert.equal((await office(admin).options()).receipts.length,0);
+ const f=await applicant.upload('虚拟凭证.pdf',Buffer.from('%PDF-1.4 synthetic'));
+ const input={kind:'REIMBURSEMENT' as const,organizationId:org,content:{reason:'采购',receiptNo:receipt.number,date:now.slice(0,10),category:'办公费',amount:60,payee:'虚拟员工',bank:'虚拟银行',account:'test-only',vouchers:[f.id]}};
+ const i=await applicant.startOffice(input,key());await act(applicant,i.id,'WITHDRAW',{remark:'测试撤回'});
+ assert.equal((await db.stockDocument.findUniqueOrThrow({where:{id:receipt.id}})).workflowId,null);
+ const again=await applicant.startOffice(input,key());assert.notEqual(again.id,i.id);assert.equal(await db.costEntry.count(),0);assert.equal(String((await db.inventoryItem.findUniqueOrThrow({where:{id:item.id}})).stock),'3');
+});

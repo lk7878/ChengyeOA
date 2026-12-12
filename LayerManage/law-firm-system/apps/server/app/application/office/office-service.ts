@@ -1,3 +1,4 @@
+import { lockStock, postStock } from '../inventory/stock-service';
 import { caseNumberSearch } from '../case/case-numbering';
 import { createHash, randomUUID } from 'node:crypto';
 import { OfficePolicy, Prisma, PrismaClient, WorkflowInstance } from '@prisma/client';
@@ -26,7 +27,11 @@ export class OfficeService {
     const organizations = await this.db.organization.findMany({ where: { status: 'ENABLED', ...(this.actor.isSystemSuperAdmin ? {} : { assignments: { some: { employeeId: this.actor.employeeId ?? '', endedAt: null, startedAt: { lte: new Date() } } } }) }, select: { id: true, name: true, path: true } });
     const policies = await this.db.officePolicy.findMany({ where: { enabled: true } });
     const orgs = await this.db.organization.findMany({ where: { id: { in: policies.map(p => p.organizationId) }, status: 'ENABLED' } });
-    return { organizations: organizations.filter(o => policies.some(p => { const root = orgs.find(r => r.id === p.organizationId); return root && inPath(o.path, root.path); })), fields: Object.fromEntries(officeKinds.map(k => [k, officeFields(k)])), officeItems, admin: this.actor.isSystemSuperAdmin, canApply: this.actor.permissionCodes.includes('approval.apply') };
+    const allowedBases=policies.filter(p=>p.suppliesBaseId && organizations.some(o=>{const root=orgs.find(r=>r.id===p.organizationId);return root&&inPath(o.path,root.path)})).map(p=>p.suppliesBaseId!);
+    const products=await this.db.inventoryItem.findMany({where:{baseId:{in:allowedBases},status:'ENABLED'},select:{id:true,baseId:true,code:true,name:true,specification:true,unit:true}});
+    const receipts=await this.db.stockDocument.findMany({where:{baseId:{in:allowedBases},claimantId:this.actor.userId,kind:'RECEIPT',workflowId:null},select:{id:true,baseId:true,number:true,amount:true,reason:true},orderBy:{createdAt:'desc'}});
+    const orgBases=Object.fromEntries(organizations.map(o=>{const root=orgs.filter(r=>inPath(o.path,r.path)).sort((a,b)=>b.path.length-a.path.length)[0];return [o.id,policies.find(p=>p.organizationId===root?.id)?.suppliesBaseId]}));
+    return { products,receipts,orgBases,stockPolicies:policies.filter(p=>allowedBases.includes(p.suppliesBaseId??'')).map(p=>({organizationId:p.organizationId,baseId:p.suppliesBaseId})), organizations: organizations.filter(o => policies.some(p => { const root = orgs.find(r => r.id === p.organizationId); return root && inPath(o.path, root.path); })), fields: Object.fromEntries(officeKinds.map(k => [k, officeFields(k)])), officeItems, admin: this.actor.isSystemSuperAdmin, canApply: this.actor.permissionCodes.includes('approval.apply') };
   }
   async cases(input: { search?: string; id?: string } = {}) {
     this.auth('approval.read');
@@ -85,10 +90,28 @@ export class OfficeService {
     check(kind !== 'OFFICE_SUPPLIES' || policy.suppliesBaseId, '该组织尚未关联办公用品台账');
     check(kind !== 'REIMBURSEMENT' || policy.expenseTableId, '该组织尚未关联费用台账');
     const values = { ...content }; delete values.approvedAmount;
+    await this.normalizeStock(tx, kind, policy, values);
     validateValues(officeFields(kind), values); validateOfficeContent(kind, values);
     await this.checkCase(tx, values);
-    if (kind === 'OFFICE_SUPPLIES') for (const line of values.lines as Values[]) check(officeItems.includes(String(line.item)), '请选择办公用品台账已有的物品名称');
+    if (kind === 'OFFICE_SUPPLIES') for (const line of values.lines as Values[]) check(!!line.itemCode || officeItems.includes(String(line.item)), '请选择办公用品台账已有的物品名称');
     return { org, applicant, policy, values, schema: officeSchema(kind, policy.reviewerId) };
+  }
+  async normalizeStock(tx: Tx, kind: OfficeKind, policy: OfficePolicy, values: Values, workflowId?:string) {
+    if(kind==='REIMBURSEMENT' && values.receiptNo) {
+      const doc=await tx.stockDocument.findUnique({where:{number:String(values.receiptNo)}});
+      check(doc&&doc.kind==='RECEIPT'&&doc.baseId===policy.suppliesBaseId&&doc.claimantId===this.actor.userId,'采购入库单不可关联',403);
+      await lockStock(tx,doc.baseId);
+      const current=await tx.stockDocument.findUniqueOrThrow({where:{id:doc.id}});
+      check(!current.workflowId||current.workflowId===workflowId,'该入库单已关联报销，不能重复报销',409);
+      check(decimal(values.amount).equals(doc.amount),'报销申请金额须等于所关联采购入库单金额');
+    }
+    if(kind==='OFFICE_SUPPLIES' && policy.suppliesBaseId && (await tx.collabBase.findUnique({where:{id:policy.suppliesBaseId}}))?.inventoryManaged) {
+      check(Array.isArray(values.lines),'请填写申领明细');
+      for(const l of values.lines as Values[]) {
+        const item=await tx.inventoryItem.findFirst({where:{baseId:policy.suppliesBaseId,status:'ENABLED',...(l.itemCode?{code:String(l.itemCode)}:{name:String(l.item),specification:String(l.spec),unit:String(l.unit)})}});
+        check(item,'申领物品尚未建档，或规格、单位不一致');Object.assign(l,{itemCode:item.code,item:item.name,spec:item.specification,unit:item.unit});
+      }
+    }
   }
   async checkCase(tx: Tx, values: Values) {
     if (!values.caseId) return;
@@ -215,6 +238,15 @@ export class OfficeService {
         // Serialize stock decisions with manual ledger mutations.
         await tx.$queryRaw`SELECT id FROM collab_base WHERE id=${policy.suppliesBaseId} FOR UPDATE`;
         const inbound = tables.find(t => t.inventoryKind === 'OFFICE_INBOUND')!, outbound = tables.find(t => t.inventoryKind === 'OFFICE_OUTBOUND')!, register = tables.find(t => t.inventoryKind === 'OFFICE_REGISTER')!;
+        const ledgerIds: string[] = [];
+        if(base.inventoryManaged) {
+          for(const x of issues) {
+            const item=await tx.inventoryItem.findFirst({where:{baseId:base.id,...(x.line.itemCode?{code:String(x.line.itemCode)}:{name:String(x.line.item),specification:String(x.line.spec),unit:String(x.line.unit)})}});
+            check(item,'申领物品未关联统一库存');
+            ledgerIds.push(await postStock(tx,item,x.quantity.negated(),'OUTBOUND',this.actor.userId,when,`申领 ${r.id} / 发放 ${executionId}`,{officeRequestId:r.id,employeeId:r.employeeId,employeeName:r.applicantName,organizationId:r.organizationId,organizationPath:r.organizationPath,organizationName:r.organizationName}));
+            fulfilled[x.k]=decimal(fulfilled[x.k]??0,3).add(x.quantity).toString();
+          }
+        } else {
         const pending = new Map<string, Prisma.Decimal>();
         const stockKey = (item: unknown, spec: unknown, unit: unknown) => JSON.stringify([item, spec, unit]);
         for (const x of issues) {
@@ -231,17 +263,18 @@ export class OfficeService {
           for (const row of records) { const v = object(row.values), product = stockKey(v[name], v[spec], v[unit]); if (pending.has(product)) balance.set(product, (balance.get(product) ?? decimal(0)).add(new Prisma.Decimal(String(v[qty] ?? 0)).mul(t.id === inbound.id ? 1 : -1))); }
         }
         for (const [item,n] of pending) check((balance.get(item) ?? decimal(0)).gte(n), `${JSON.parse(item).join(" / ")} 库存不足，本次未出库`,409);
-        const ledgerIds: string[] = [];
+
         for (const x of issues) {
           ledgerIds.push(await writeOfficeLedger(tx, outbound.id, { '日期': when.toISOString(), '产品名称':x.line.item,'产品规格':x.line.spec,'单位':x.line.unit,'出库数量':x.quantity.toNumber(),'出库人':r.applicantName,'备注':`申请 ${r.id} / 执行 ${executionId}` }, this.actor.userId, r.id));
           fulfilled[x.k] = decimal(fulfilled[x.k] ?? 0,3).add(x.quantity).toString();
+        }
         }
         const usage: Values = { '领取日期':when.toISOString(),'领取部门':r.organizationName,'领用人':r.applicantName };
         for (const x of issues) {
           const item = String(x.line.item);
           usage[item] = decimal(usage[item] ?? 0, 3).add(x.quantity).toNumber();
         }
-        ledgerIds.push(await writeOfficeLedger(tx, register.id, usage, this.actor.userId, r.id));
+        if(!base.inventoryManaged)ledgerIds.push(await writeOfficeLedger(tx, register.id, usage, this.actor.userId, r.id));
         status = lines.every((l,k) => decimal(fulfilled[k] ?? 0,3).equals(decimal(l.quantity,3))) ? 'COMPLETED':'PARTIAL';
         payload = { ...payload, quantities: Object.fromEntries(issues.map(x=>[x.k,x.quantity.toString()])), ledgerIds };
         await tx.officeRequest.update({ where: { id }, data: { status, fulfilled:json(fulfilled),version:{increment:1} } });

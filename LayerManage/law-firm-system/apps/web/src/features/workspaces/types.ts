@@ -66,6 +66,7 @@ export interface View extends Option {
   config: ViewConfig;
 }
 export interface DataTable extends Option {
+  inventoryManaged?: boolean;
   hrLinked?: boolean;
   inventoryKind?: string | null;
   lifecycleKind?: string | null;

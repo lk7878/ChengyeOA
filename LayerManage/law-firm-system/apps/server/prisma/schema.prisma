@@ -1745,6 +1745,9 @@ model PayrollVoidRequest {
 }
 
 model InventoryItem {
+  baseId String?
+  @@unique([baseId, name, specification, unit])
+  @@index([baseId])
   id            String               @id @default(uuid())
   code          String               @unique
   name          String
@@ -1768,6 +1771,9 @@ model InventoryItem {
 }
 
 model InventoryMovement {
+  sourceRecordId String? @unique
+  stockDocumentId String?
+  @@index([stockDocumentId])
   id                String        @id @default(uuid())
   documentNo        String        @unique
   requestKey        String        @unique
@@ -1861,6 +1867,7 @@ model CollabMember {
 }
 
 model CollabBase {
+  inventoryManaged Boolean @default(false)
   moduleSource  String?
   driveNode     DriveNode?
   accessPolicy  Json?
@@ -1951,6 +1958,7 @@ model WorksheetRolePolicy {
 }
 
 model CollabTable {
+  inventoryManaged Boolean @default(false)
   hrLinked Boolean @default(false)
   followSupportKind String?
   originBaseId String?
@@ -2016,6 +2024,8 @@ model CollabView {
 }
 
 model CollabRecord {
+  stockItemId String?
+  stockDocumentId String?
   hrEmployeeId String?
   hrEmployee Employee? @relation(fields: [hrEmployeeId], references: [id], onDelete: Restrict)
   recruitmentConversion HrRecruitmentConversion?
@@ -3401,4 +3411,30 @@ model HrAppointmentPlan {
   employee Employee @relation(fields: [employeeId], references: [id], onDelete: Restrict)
   @@index([status,effectiveAt])
   @@map("hr_appointment_plan")
+}
+
+model StockDocument {
+  claimantId String?
+  id String @id @default(uuid())
+  baseId String
+  kind String
+  status String
+  number String @unique
+  requestKey String @unique
+  requestHash String
+  lines Json
+  amount Decimal @default(0) @db.Decimal(18,2)
+  reason String
+  supplier String?
+  createdBy String
+  reviewerId String?
+  reviewedBy String?
+  reviewNote String?
+  workflowId String? @unique
+  version Int @default(1)
+  occurredAt DateTime
+  createdAt DateTime @default(now())
+  reviewedAt DateTime?
+  @@index([baseId,kind,status])
+  @@map("stock_document")
 }

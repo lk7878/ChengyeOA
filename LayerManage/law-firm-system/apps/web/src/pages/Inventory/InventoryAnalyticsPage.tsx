@@ -135,7 +135,7 @@ export default function InventoryAnalyticsPage() {
       title: '物品名称',
       dataIndex: 'itemName',
       width: 200,
-      render: (name: string, row: InventoryRow) => row.itemId ? <Link to={'/inventory/items/' + row.itemId}>{name}</Link> : name,
+      render: (name: string, row: InventoryRow) => row.itemId ? <Link to={row.baseId?'/inventory/control?base='+row.baseId:'/inventory/items/'+row.itemId}>{name}</Link> : name,
     },
     { title: '领用人', dataIndex: 'employeeName', width: 130 },
     { title: '领用组织', dataIndex: 'organizationPath', width: 300 },
@@ -146,7 +146,7 @@ export default function InventoryAnalyticsPage() {
   return (
     <div>
       <h2>{titles[section] || '综合行政管理'}</h2>
-      <p>{isStats ? '实时汇总低值易耗品中对应领用登记表的可见记录；修改或删除登记后，统计自动更新。领用笔数按该物品数量大于零的登记行计数。' : '实际领用与出库共用同一单据，历史记录保留。'}</p>
+      <p>{section==='office-statistics'||isDashboard ? '统一库存的办公耗材按实际领用出库流水统计，按物品编码区分规格与单位；盘点调整不计入领用。历史登记表保留查阅。' : isStats ? '实时汇总低值易耗品中对应领用登记表的可见记录；修改或删除登记后，统计自动更新。领用笔数按该物品数量大于零的登记行计数。' : '实际领用与出库共用同一单据，历史记录保留。'}</p>
       <Space wrap style={{ marginBottom: 16 }}>
         <Input
           aria-label="物品查询"

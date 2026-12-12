@@ -349,6 +349,7 @@ export class CollaborationService {
     if (isHrKind(row.inventoryKind) && level >= 2 && !canManageHr(this.actor)) fail('COLLAB_FORBIDDEN',403);
     if (row._moduleGroup && row._moduleSource && row.source === 'CUSTOM') this.moduleSource(row._moduleSource);
     // Record mutations request level 2; directory administration requests level 3.
+    if (row.inventoryManaged && level === 2) fail('COLLAB_USE_BUSINESS_ACTION',409);
     if (isInventorySummary(row.inventoryKind) && level === 2) fail('COLLAB_READONLY_FIELD', 403);
     const {
       _rolePolicy,
@@ -1250,6 +1251,7 @@ export class CollaborationService {
   }
   private async moveSnapshot(tableId:string,targetBaseId:string,tx:Tx=this.db){
     const {table,access}=await this.tableAccess(tableId,tx,3),destination=await this.baseAccess(targetBaseId,tx,3);
+    if(table.inventoryManaged)fail('COLLAB_USE_BUSINESS_ACTION',409);
     if(!access.canManageAccess||!destination.access.canManageAccess||table.baseId===targetBaseId||retiredSources.includes(destination.base.moduleSource??''))fail('COLLAB_FORBIDDEN',403);
     if(await tx.collabTable.count({where:{baseId:targetBaseId,name:table.name}}))fail('COLLAB_TABLE_NAME_CONFLICT',409);
     const identity={tableId,sourceBaseId:table.baseId,targetBaseId,tableVersion:table.schemaVersion,accessVersion:table.accessVersion,destinationVersion:destination.base.version,destinationAccessVersion:destination.base.accessVersion};
@@ -1352,6 +1354,7 @@ export class CollaborationService {
       const initial = await this.tableAccess(tableId, tx, 3);
       await this.lock(tx, initial.access.workspaceId);
       const { table, access } = await this.tableAccess(tableId, tx, 3);
+      if (table.inventoryManaged) fail('COLLAB_USE_BUSINESS_ACTION',409);
       if (access.selfOnly || access.hidden.length || access.readonly.length) fail('COLLAB_FORBIDDEN', 403);
       if (
         table.source !== 'CUSTOM' ||
@@ -1531,7 +1534,7 @@ export class CollaborationService {
     return {
       table: { ...table, accessPolicy: null as null, fields: [] as CollabField[] },
       businessPermissions: this.actor.permissionCodes,
-      canDeleteRecords: !table.hrLinked && access.remove !== false &&
+      canDeleteRecords: !table.inventoryManaged && !table.hrLinked && access.remove !== false &&
         (!isHrKind(table.inventoryKind) || canManageHr(this.actor)) &&
         !isInventorySummary(table.inventoryKind) &&
         access.level >= 2 &&
@@ -1583,7 +1586,7 @@ export class CollaborationService {
         queryable:
           !object(f.options).worksheetMasked && !object(f.options).conditionalField && !hrPrivate(f) && !object(f.options).hrAge && (table.source === 'CUSTOM' || !['phone', 'wechat'].includes(String(object(f.options).businessKey))),
         writable:
-          (table.source === 'CUSTOM' ||
+          !table.inventoryManaged && (table.source === 'CUSTOM' ||
             (table.source === 'PAYMENTS' && paymentWorksheetKeys.includes(String(object(f.options).businessKey)) && this.actor.permissionCodes.includes('payment.confirm')) ||
             (table.source === 'REFUNDS' && refundExecutionKeys.includes(String(object(f.options).businessKey)) && this.actor.permissionCodes.includes('refund.execute')) ||
             (editableCrmKey(table.source, String(object(f.options).businessKey), this.actor) &&
@@ -1640,6 +1643,7 @@ export class CollaborationService {
     return this.write(key, ['table.update', tableId, input], async (tx) => {
       await this.lock(tx, initial.access.workspaceId);
       const { table } = await this.tableAccess(tableId, tx, 3, true);
+      if (table.inventoryManaged) fail('COLLAB_USE_BUSINESS_ACTION',409);
       if (table.schemaVersion !== integer(input.version)) fail('COLLAB_SCHEMA_CONFLICT', 409);
       if (input.duplicate) {
         if (table.source !== 'CUSTOM') fail('COLLAB_USE_BUSINESS_ACTION', 409);
@@ -2039,7 +2043,7 @@ export class CollaborationService {
       ...record,
       values,
       ...(record.hrEmployeeId && record.archived ? {writable:false}:{}),
-      ...(record.officeRequestId ? {writable:false}:{}),
+      ...(record.officeRequestId || record.stockItemId || record.stockDocumentId ? {writable:false}:{}),
       ...(typeof original._lifecycleWritable === 'boolean' ? { writable: original._lifecycleWritable && !original._refundApproved } : {}),
       ...(original._refundApproved ? { refundApproved: true, refundCorrectionWritable: original._lifecycleWritable === true } : {}),
       ...(link && original._lifecycleLabel

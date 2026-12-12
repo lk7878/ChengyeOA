@@ -58,6 +58,8 @@ export async function queryCustomRecords(
     .filter((row) => row.id !== null)
     .map((row) => ({
       id: row.id,
+      stockItemId: row.stockItemId ?? null,
+      stockDocumentId: row.stockDocumentId ?? null,
       hrEmployeeId: row.hrEmployeeId ?? null,
       officeRequestId: row.officeRequestId ?? null,
       tableId: row.tableId,

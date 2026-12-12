@@ -1111,6 +1111,7 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
               <Button type="text" icon={<ReloadOutlined />} aria-label="刷新数据" onClick={refresh} />
             </div>
             {detail?.table.inventoryKind==='ADMIN_EXPENSES'&&<Alert type="info" showIcon title="行政费用支出表" description="报销审批生成的费用金额为核准成本，不代表已经付款。报销已付金额、待付金额与付款状态随实际付款登记更新；手工费用记录的报销状态留空。"/>}
+            {detail?.table.inventoryManaged&&<Alert type="info" showIcon title="已接入统一库存，流水与历史资料只读保留" description={<Space wrap><span>入库、盘点审核请进入库存管理；领用由申领审批后的实际发放生成。未关联物品编码的历史目录须核对后建档。</span><Button onClick={()=>navigate('/inventory/control?base='+baseId)}>库存管理与盘点</Button></Space>}/>}
             {detail?.table.hrLinked&&<Alert type="info" showIcon title="人员名单已关联员工档案" description={'新增、修改基础档案或办理离职，请使用员工操作入口；表内“补充资料”用于维护人事资料。关联名册不单独新增或删除员工，历史资料只读保留。'+(detail.table.inventoryKind==='HR_NEW_HIRES'?'当前名单显示近 90 天入职员工，可在表内核对入职资料。':detail.table.inventoryKind==='HR_INTERNS'?'实习律师按人员类型识别，与试用期状态不同。':detail.table.inventoryKind==='HR_CONTACTS'?'“工作电话”仅填写获准公开的号码，私人联系方式另行授权。':'修改基础信息或办理离职，请进入员工档案。')}/>}
             {detail && (
               <>
@@ -1181,7 +1182,7 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
                 </div>
                 <div className="workspace-toolbar">
                   {detail.table.source === 'PAYMENTS' && <Button onClick={() => navigate('/payments?caseFinance=1')}>案件财务待办</Button>}
-                  {!detail.table.hrLinked && <Button
+                  {!detail.table.inventoryManaged && !detail.table.hrLinked && <Button
                     type="primary"
                     icon={<PlusOutlined aria-hidden="true" />}
                     disabled={
@@ -1224,7 +1225,7 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
                   {performanceCreateBlocked && <span role="note" style={{ color: 'var(--ant-color-text-secondary)', fontSize: 13 }}>
                     登记绩效需要“绩效创建”和“员工读取”权限，请由具备权限的人事人员办理。
                   </span>}
-                  {!detail.table.hrLinked && <Button
+                  {!detail.table.inventoryManaged && !detail.table.hrLinked && <Button
                     disabled={
                       detail.access.level < 2 || inlineDirty || !!editing || loading || !visibleFields.length
                     }
@@ -1269,7 +1270,7 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
                   )}
                   <>{detail.table.hrLinked&&<Checkbox checked={personnelHistory} onChange={e=>{setPersonnelHistory(e.target.checked);setPage(1);}}>包含历史人员资料（只读）</Checkbox>}</>
                   <HrPersonnelActions key={`hr-${tableId}`} disabled={inlineDirty||configDirty||!!editing||busy} detail={detail} selected={records.filter(r=>selectedRecords.includes(r.id))} onChanged={refresh}/>
-                  {detail.access.level >= 2 && <RecordOperations key={tableId} tableId={tableId} schemaVersion={detail.table.schemaVersion} selected={records.filter(r => selectedRecords.includes(r.id))} canDelete={Boolean(detail.canDeleteRecords)} hideTrash={detail.table.hrLinked} paymentTrash={detail.table.source === 'PAYMENTS'} disabled={inlineDirty || busy} revision={revision} onChanged={refresh} />}
+                  {!detail.table.inventoryManaged && detail.access.level >= 2 && <RecordOperations key={tableId} tableId={tableId} schemaVersion={detail.table.schemaVersion} selected={records.filter(r => selectedRecords.includes(r.id))} canDelete={Boolean(detail.canDeleteRecords)} hideTrash={detail.table.hrLinked} paymentTrash={detail.table.source === 'PAYMENTS'} disabled={inlineDirty || busy} revision={revision} onChanged={refresh} />}
                   {canStartWorkflow && detail.access.automate !== false && <Button disabled={inlineDirty || busy} onClick={() => navigate('/approvals?table=' + tableId + (selectedRecords.length === 1 ? '&record=' + selectedRecords[0] : ''))}>发起审批</Button>}
                   <details className="workspace-management-menu">
                     <summary>表格管理</summary>

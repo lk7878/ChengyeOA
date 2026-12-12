@@ -1,0 +1,55 @@
+import { useEffect, useState } from 'react';
+import { Alert, Button, DatePicker, Form, Input, InputNumber, Select, Space, Table, Tabs, Tag } from 'antd';
+import { useNavigate, useSearchParams } from 'react-router';
+import dayjs from 'dayjs';
+import Modal from '@/components/DraggableModal';
+import { get, post, errorText, type Values } from '../approvals/visual/api';
+interface Item {id:string;code:string;name:string;specification:string;unit:string;stock:string}
+interface Doc {id:string;number:string;kind:string;status:string;version:number;amount:string;supplier:string;reason:string;reviewNote?:string;workflowId?:string;canReview:boolean;lines:Array<Record<string,string>>}
+interface Movement {id:string;documentNo:string;itemName:string;itemSpecification:string;unit:string;quantity:string;beforeStock:string;afterStock:string;action:string;employeeName:string;occurredAt:string;reason:string}
+interface Data {buyers?:Array<{id:string;name:string}>;defaultClaimantId?:string;items:Item[];documents:Doc[];movements:Movement[];canReceive:boolean;canCount:boolean;canManage:boolean}
+const stateNames:Record<string,string>={POSTED:'已入库',PENDING:'待审核',APPROVED:'已审核调账',REJECTED:'已驳回'};
+export default function StockConsole(){
+ const navigate=useNavigate(),[params,setParams]=useSearchParams();
+ const [bases,setBases]=useState<Array<{id:string;name:string}>>([]),[data,setData]=useState<Data>(),[revision,setRevision]=useState(0),[error,setError]=useState(''),[busy,setBusy]=useState(false),[tab,setTab]=useState('items');
+ const [mode,setMode]=useState(''),[values,setValues]=useState<Values>({}),[lines,setLines]=useState<Values[]>([]),[selected,setSelected]=useState<Doc>(),[key,setKey]=useState(crypto.randomUUID());
+ const base=params.get('base')??'';
+ useEffect(()=>{let active=true;get<Array<{id:string;name:string}>>('/stock/bases').then(v=>{if(active){setBases(v);if(!base&&v[0])setParams({base:v[0].id},{replace:true})}}).catch(e=>{if(active)setError(errorText(e))});return()=>{active=false}},[base,setParams]);
+ useEffect(()=>{if(!base)return;let active=true;setData(undefined);get<Data>('/stock/'+base).then(v=>{if(active){setData(v);setError('')}}).catch(e=>{if(active)setError(errorText(e))});return()=>{active=false}},[base,revision]);
+ const open=(type:string)=>{setMode(type);setValues({occurredAt:dayjs().format('YYYY-MM-DD'),claimantId:data?.defaultClaimantId});setLines([{}]);setKey(crypto.randomUUID());setError('')};
+ const submit=async()=>{setBusy(true);setError('');try{
+  if(mode==='ITEM')await post('/stock/'+base+'/items',values,key);
+  else if(mode==='REVIEW')await post('/stock/documents/'+selected!.id+'/review',{version:selected!.version,...values},key);
+  else await post('/stock/'+base+'/documents',{...values,kind:mode,lines},key);
+  setMode('');setSelected(undefined);setRevision(r=>r+1);
+ }catch(e){setError(errorText(e))}finally{setBusy(false)}};
+ const product=(id:unknown)=>data?.items.find(i=>i.id===id);
+ return <main className="unified-area-page">
+  <h1>耗材库存管理</h1>
+  <Alert showIcon type="info" title="采购入库 → 关联报销；申领审批 → 实际发放；盘点 → 差异审核 → 调整库存" description="库存按物品编码、规格及单位分别核算。已过账流水只读；盘点差异审核通过后调整库存。历史表格保留查询，领用统计以实际出库流水为准。"/>
+  {error&&<Alert type="error" showIcon title={error}/>}
+  <Space wrap style={{margin:'16px 0'}}><Select aria-label="库存工作表" style={{minWidth:230}} value={base||undefined} options={bases.map(b=>({label:b.name,value:b.id}))} onChange={id=>setParams({base:id})}/><Button onClick={()=>setRevision(r=>r+1)}>刷新库存</Button><Button onClick={()=>navigate('/office-operations')}>申领与报销</Button><Button onClick={()=>navigate('/inventory/items?worksheets=1')}>查看原有工作表</Button><Button onClick={()=>navigate('/inventory/office-statistics')}>领用统计</Button></Space>
+  {!bases.length&&<Alert type="warning" title="暂无可完整访问的统一库存台账，请联系管理员核对台账授权。"/>}
+  <Space wrap style={{marginBottom:16}}>{data?.canManage&&<Button onClick={()=>open('ITEM')}>新增物品</Button>}{data?.canReceive&&<Button type="primary" onClick={()=>open('RECEIPT')}>采购入库</Button>}{data?.canCount&&<Button onClick={()=>open('COUNT')}>提交盘点</Button>}</Space>
+  <Tabs activeKey={tab} onChange={setTab} items={[{key:'items',label:'当前库存'},{key:'documents',label:'入库单与盘点审核'},{key:'movements',label:'库存流水'}]}/>
+  {tab==='items'&&<Table<Item> rowKey="id" dataSource={data?.items??[]} scroll={{x:800}} columns={[{title:'物品编码',dataIndex:'code'},{title:'物品名称',dataIndex:'name'},{title:'规格',dataIndex:'specification'},{title:'单位',dataIndex:'unit'},{title:'库存数量',dataIndex:'stock',render:v=><Tag color={Number(v)<0?'red':'blue'}>{v}</Tag>}]}/>}
+  {tab==='documents'&&<><p>显示最近 200 张单据。采购报销由入库单指定的采购经办人在“申领与报销”中选择关联单号；已关联的入库单不能重复报销。</p><Table<Doc> rowKey="id" dataSource={data?.documents??[]} scroll={{x:1050}} columns={[{title:'单号',dataIndex:'number'},{title:'类型',render:(_,r)=>r.kind==='COUNT'?'盘点':'采购入库'},{title:'金额（元）',render:(_,r)=>r.kind==='RECEIPT'?r.amount:'—'},{title:'状态',render:(_,r)=>stateNames[r.status]??r.status},{title:'说明',dataIndex:'reason'},{title:'操作',render:(_,r)=><Space wrap><Button onClick={()=>{setSelected(r);setMode('DETAIL')}}>明细</Button>{r.workflowId&&<Button onClick={()=>navigate('/office-operations?workflow='+r.workflowId)}>报销办理</Button>}{r.canReview&&<Button onClick={()=>{setSelected(r);setValues({action:'APPROVE'});setMode('REVIEW');setKey(crypto.randomUUID())}}>审核盘点</Button>}</Space>}]}/></>}
+  {tab==='movements'&&<><p>显示最近 500 条流水；盘点调整不计入员工领用数量。</p><Table<Movement> rowKey="id" dataSource={data?.movements??[]} scroll={{x:1100}} columns={[{title:'日期',render:(_,r)=>dayjs(r.occurredAt).format('YYYY-MM-DD')},{title:'物品',dataIndex:'itemName'},{title:'规格',dataIndex:'itemSpecification'},{title:'单位',dataIndex:'unit'},{title:'类型',render:(_,r)=>({INBOUND:'入库',OUTBOUND:'领用出库',ADJUST:'盘点调整'}[r.action]??r.action)},{title:'变动数量',dataIndex:'quantity'},{title:'变动前',dataIndex:'beforeStock'},{title:'变动后',dataIndex:'afterStock'},{title:'领用人',dataIndex:'employeeName'},{title:'说明',dataIndex:'reason'}]}/></>}
+  <Modal open={!!mode} width={900} title={{ITEM:'新增物品',RECEIPT:'采购验收入库',COUNT:'提交实物盘点',REVIEW:'审核盘点差异',DETAIL:'单据明细'}[mode]} onCancel={()=>!busy&&setMode('')} onOk={submit} confirmLoading={busy} footer={mode==='DETAIL'?null:undefined} okText={mode==='COUNT'?'提交审核':'确认'} destroyOnHidden>
+   {error&&<Alert type="error" title={error}/>}
+   {(mode==='DETAIL'||mode==='REVIEW')&&selected&&<><p>{selected.number} · {selected.reason}</p><Table rowKey="itemId" pagination={false} dataSource={selected.lines} columns={[{title:'物品',dataIndex:'name'},{title:'规格',dataIndex:'spec'},{title:'单位',dataIndex:'unit'},...(selected.kind==='COUNT'?[{title:'账面数量',dataIndex:'book'},{title:'实盘数量',dataIndex:'actual'},{title:'差异',dataIndex:'difference'}]:[{title:'入库数量',dataIndex:'quantity'},{title:'单价',dataIndex:'price'},{title:'金额',dataIndex:'amount'}])]}/>{selected.reviewNote&&<p>审核意见：{selected.reviewNote}</p>}</>}
+   <Form layout="vertical">
+    {mode==='ITEM'&&(['name','specification','unit'] as const).map((k,i)=><Form.Item key={k} required label={['名称','规格','计量单位'][i]}><Input value={values[k] as string} onChange={e=>setValues({...values,[k]:e.target.value})}/></Form.Item>)}
+    {mode==='REVIEW'&&<><Alert type="info" title="审核通过后按差异调整库存。若提交盘点后发生其他库存变动，请驳回并重新盘点。"/><Form.Item label="审核结果"><Select value={values.action as string} options={[{value:'APPROVE',label:'通过并调账'},{value:'REJECT',label:'驳回'}]} onChange={v=>setValues({...values,action:v})}/></Form.Item><Form.Item label="审核意见" required><Input.TextArea aria-label="审核意见" value={values.note as string} onChange={e=>setValues({...values,note:e.target.value})}/></Form.Item></>}
+    {(mode==='RECEIPT'||mode==='COUNT')&&<>
+     <Form.Item label={mode==='COUNT'?'盘点日期':'验收入库日期'} required><DatePicker value={dayjs(String(values.occurredAt))} onChange={v=>setValues({...values,occurredAt:v?.format('YYYY-MM-DD')})}/></Form.Item>
+     {mode==='RECEIPT'&&<Form.Item label="采购经办人（后续报销申请人）" required><Select value={values.claimantId as string} options={data?.buyers?.map(b=>({value:b.id,label:b.name}))} onChange={v=>setValues({...values,claimantId:v})}/></Form.Item>}
+     {mode==='RECEIPT'&&<Form.Item label="供应商" required><Input value={values.supplier as string} onChange={e=>setValues({...values,supplier:e.target.value})}/></Form.Item>}
+     {lines.map((l,i)=><Space key={i} wrap style={{display:'flex',marginBottom:12}}><Select aria-label={'物品'+(i+1)} showSearch optionFilterProp="label" style={{minWidth:300}} value={l.itemId as string} options={data?.items.map(p=>({value:p.id,label:`${p.name} / ${p.specification} / ${p.unit}（${p.code}）`}))} onChange={v=>setLines(lines.map((x,j)=>j===i?{itemId:v}:x))}/><span>账面：{product(l.itemId)?.stock??'—'}</span><InputNumber aria-label={mode==='COUNT'?'实盘数量':'入库数量'} placeholder={mode==='COUNT'?'实盘数量':'入库数量'} min={0} precision={3} value={l[mode==='COUNT'?'actual':'quantity'] as number} onChange={v=>setLines(lines.map((x,j)=>j===i?{...x,[mode==='COUNT'?'actual':'quantity']:v}:x))}/>{mode==='RECEIPT'&&<InputNumber aria-label="单价" placeholder="单价（元）" min={0} precision={2} value={l.price as number} onChange={v=>setLines(lines.map((x,j)=>j===i?{...x,price:v}:x))}/>}<Button onClick={()=>setLines(lines.filter((_,j)=>j!==i))}>移除</Button></Space>)}
+     <Button onClick={()=>setLines([...lines,{}])}>添加物品明细</Button>
+     <Form.Item label={mode==='COUNT'?'盘点说明及差异原因':'采购用途 / 验收说明'} required><Input.TextArea value={values.reason as string} onChange={e=>setValues({...values,reason:e.target.value})}/></Form.Item>
+    </>}
+   </Form>
+  </Modal>
+ </main>;
+}

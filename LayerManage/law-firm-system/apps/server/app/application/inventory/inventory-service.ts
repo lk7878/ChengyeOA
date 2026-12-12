@@ -1,3 +1,5 @@
+import { StockService } from './stock-service';
+import { stockStatistics } from './stock-statistics';
 import { worksheetStatistics } from './worksheet-statistics';
 import { crmTransaction } from '../crm/crm-transaction';
 import { createOnce } from '../finance/domain-mutation';
@@ -99,6 +101,7 @@ export class InventoryService {
     });
   }
   async saveItem(input: unknown, id?: string, transaction?: Prisma.TransactionClient) {
+    if(id && (await (transaction ?? this.prisma).inventoryItem.findUnique({where:{id}}))?.baseId) fail('COLLAB_USE_BUSINESS_ACTION',409);
     this.auth.requireAction(this.context, 'inventory.manage');
     assertExactKeys(input, [
       'name',
@@ -236,6 +239,7 @@ export class InventoryService {
       'version',
       'idempotencyKey',
     ]);
+    if((await this.prisma.inventoryItem.findUnique({where:{id:String(input.itemId)}}))?.baseId) fail('COLLAB_USE_BUSINESS_ACTION',409);
     const action = normalizeAllowedValue(input.action, ['INBOUND', 'OUTBOUND']);
     this.auth.requireAction(this.context, action === 'INBOUND' ? 'inventory.inbound' : 'inventory.outbound');
     const itemId = normalizeRequiredText(input.itemId, 1, 100),
@@ -349,6 +353,7 @@ export class InventoryService {
   }
   async stocktake(input: unknown) {
     this.auth.requireAction(this.context, 'inventory.stocktake');
+    if((await this.prisma.inventoryItem.findUnique({where:{id:String((input as Record<string,unknown>).itemId)}}))?.baseId) fail('COLLAB_USE_BUSINESS_ACTION',409);
     assertExactKeys(input, ['itemId', 'actualStock', 'reason', 'occurredAt', 'version', 'idempotencyKey']);
     const itemId = normalizeRequiredText(input.itemId, 1, 100),
       actualStock = quantity(input.actualStock),
@@ -517,6 +522,9 @@ export class InventoryService {
     const f = this.filters(query),
       skip = exporting ? 0 : f.skip,
       take = exporting ? 10001 : f.take;
+    if ((f.view==='dashboard'||f.view==='worksheet-statistics' && (query as Record<string,string>).kind==='OFFICE') && await this.prisma.collabBase.count({where:{inventoryManaged:true}})) {
+      const result=await stockStatistics(this.prisma,this.context,query as Record<string,string>,skip,take,exporting);return f.view==='dashboard'?result.dashboard:result;
+    }
     if (f.view === 'worksheet-statistics') {
       const q = query as Record<string, string>;
       const scope = exporting ? await inventoryScope(this.prisma, this.context, 'inventory.export', 'items') : undefined;
@@ -529,6 +537,7 @@ export class InventoryService {
       f[source] = {
         AND: [
           f[source],
+          source==='items'?{baseId:null}:{item:{baseId:null}},
           await inventoryScope(this.prisma, this.context, 'inventory.read', source),
           ...(exporting ? [await inventoryScope(this.prisma, this.context, 'inventory.export', source)] : []),
         ],
@@ -586,6 +595,8 @@ export class InventoryService {
           ? await this.prisma.inventoryMovement.findFirst({ where })
           : await this.prisma.inventoryStocktake.findFirst({ where });
     if (!row) return fail('INVENTORY_NOT_FOUND', 404);
+    const item=source==='items'?row as {baseId?:string}:await this.prisma.inventoryItem.findUnique({where:{id:(row as {itemId:string}).itemId}});
+    if(item?.baseId)await new StockService(this.prisma,this.context).access(item.baseId);
     return (await this.present([row]))[0];
   }
   private async present<T extends { createdBy: string }>(rows: T[], reader: Db = this.prisma) {

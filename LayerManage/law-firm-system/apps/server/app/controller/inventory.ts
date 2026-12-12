@@ -1,3 +1,4 @@
+import { StockService } from '../application/inventory/stock-service';
 import { MasterDataError } from '../domain/master-data/master-data-errors';
 import { Controller } from 'egg';
 import { InventoryService } from '../application/inventory/inventory-service';
@@ -5,6 +6,13 @@ import { AuthorizationContext } from '../application/authorization/authorization
 import { auditActor } from '../application/master-data/master-data-factory';
 import { assertExactKeys } from '../domain/master-data/master-data-validation';
 export default class InventoryController extends Controller {
+  private stock() { return new StockService(this.ctx.prisma, this.ctx.state.authorization as AuthorizationContext); }
+  async stockInbox() { this.respond(await this.stock().inbox()); }
+  async stockBases() { this.respond(await this.stock().bases()); }
+  async stockList() { this.respond(await this.stock().list(this.ctx.params.baseId)); }
+  async stockItem() { this.respond(await this.stock().createItem(this.ctx.params.baseId,this.ctx.request.body)); }
+  async stockCreate() { this.respond(await this.stock().create(this.ctx.params.baseId,this.ctx.request.body,this.ctx.get('idempotency-key'))); }
+  async stockReview() { this.respond(await this.stock().review(this.ctx.params.id,this.ctx.request.body)); }
   private inventory() {
     return new InventoryService(
       this.ctx.prisma,

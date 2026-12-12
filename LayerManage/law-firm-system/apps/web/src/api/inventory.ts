@@ -2,6 +2,7 @@ import request from './request';
 import type { ApiResponse } from '@/types';
 export type ItemKind = 'OFFICE' | 'CUSTOMIZED';
 export interface InventoryRow {
+  baseId?: string;
   itemId?: string;
   createdBy?: string;
   createdByName?: string;

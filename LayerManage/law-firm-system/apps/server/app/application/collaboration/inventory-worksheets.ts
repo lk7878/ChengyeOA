@@ -140,7 +140,7 @@ export async function inventorySummarySql(
   authorize: (id: string) => Promise<{ fields: CollabField[]; access: Access }>,
 ) {
   if (table.inventoryKind === expenseKind) return expenseProjection(table, fields);
-  if (table.inventoryKind === 'OFFICE_STOCK') return officeStockSql(tx, table, fields, actorId, authorize);
+  if (table.inventoryKind === 'OFFICE_STOCK' || table.inventoryManaged && table.inventoryKind==='OFFICE_SUMMARY') return officeStockSql(tx, table, fields, actorId, authorize);
   const items = table.inventoryKind === 'OFFICE_SUMMARY' ? officeItems : inventoryItems;
   const name = fields.find((f) => object(f.options).inventoryKey === '物品名称');
   const total = fields.find((f) => object(f.options).inventoryKey === '领用数量');
@@ -197,6 +197,13 @@ async function officeStockSql(
   actorId: string,
   authorize: (id: string) => Promise<{ fields: CollabField[]; access: Access }>,
 ) {
+  if (table.inventoryManaged) {
+    const sources = await tx.collabTable.findMany({where:{baseId:table.originBaseId ?? table.baseId,archived:false,inventoryKind:{in:['OFFICE_INBOUND','OFFICE_OUTBOUND']}}});
+    if(sources.length!==2) fail('COLLAB_INVENTORY_MOVEMENTS_REQUIRED');
+    for(const source of sources) { const a=await authorize(source.id); if(a.access.selfOnly||a.access.rowIds||a.access.hidden.length||a.access.masked?.length||a.access.conditional?.length)fail('COLLAB_FORBIDDEN',403); }
+    const values=fields.filter(f=>f.type==='FORMULA').flatMap(f=>[Prisma.sql`${f.id}::text`, object(f.options).inventoryKey==='库存数量'?Prisma.sql`i.stock`:object(f.options).inventoryKey==='领用数量'?Prisma.sql`(SELECT COALESCE(-sum(m.quantity),0) FROM inventory_movement m WHERE m."itemId"=i.id AND m.action='OUTBOUND')`:object(f.options).inventoryKey==='入库数量'?Prisma.sql`(SELECT COALESCE(sum(m.quantity),0) FROM inventory_movement m WHERE m."itemId"=i.id AND m.quantity>0)`:Prisma.sql`(SELECT COALESCE(-sum(m.quantity),0) FROM inventory_movement m WHERE m."itemId"=i.id AND m.quantity<0)`]);
+    return Prisma.sql`SELECT r.id,r."tableId",r."createdBy",r."updatedBy",r."ownerId",r.version,r.archived,r."createdAt",r."updatedAt",r."stockItemId",r."stockDocumentId",r.values || jsonb_build_object(${Prisma.join(values)}) AS values FROM collab_record r LEFT JOIN inventory_item i ON i.id=r."stockItemId" WHERE r."tableId"=${table.id}`;
+  }
   const name = fields.find(f => object(f.options).inventoryKey === '产品名称');
   const computed = fields.filter(f => f.type === 'FORMULA');
   if (!computed.length) return Prisma.sql`SELECT r.* FROM collab_record r WHERE r."tableId"=${table.id}`;
