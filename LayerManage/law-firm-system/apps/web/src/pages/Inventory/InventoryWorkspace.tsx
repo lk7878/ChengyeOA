@@ -7,7 +7,7 @@ import { inventoryWorksheetRoutes } from './worksheet-routes';
 export default function InventoryWorkspace() {
   const { pathname, search } = useLocation();
   const section = pathname.split('/')[2] || 'dashboard';
-  if(section==='control'||section==='items'&&!new URLSearchParams(search).has('base')&&!new URLSearchParams(search).has('worksheets'))return <StockConsole/>;
+  if(section==='control'||section==='items'&&!new URLSearchParams(search).has('table')&&!new URLSearchParams(search).has('worksheets'))return <StockConsole/>;
   if (section === 'dashboard' || section.endsWith('statistics')) return <InventoryAnalyticsPage />;
   if (inventoryWorksheetRoutes[section]) return <InventoryWorksheetPage key={section} section={section} />;
   return (
