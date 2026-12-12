@@ -2,6 +2,8 @@ import { AppointmentService, type AppointmentView } from '../crm/appointment-ser
 import { Prisma, PrismaClient, CalendarEvent } from '@prisma/client';
 import { CollaborationService } from '../collaboration/collaboration-service';
 import { boolean, choice, exact, fail, integer, strings, text } from '../collaboration/collaboration-policy';
+import { createHash } from 'node:crypto';
+import { APPROVAL_FILE_LIMIT, validateApprovalFile } from '../../domain/approval/approval-file-validation';
 
 export const calendarLock = (tx: Prisma.TransactionClient) =>
   tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('calendar-reminders', 0))`;
@@ -11,8 +13,47 @@ function date(value: unknown) {
   return new Date(value);
 }
 const eventInclude = { invitations: true, reminders: { orderBy: { minutesBefore: 'desc' as const } } };
+const attachmentSelect = { id: true, name: true, mimeType: true, size: true };
+const draftCutoff = () => new Date(Date.now() - 24 * 3600000);
+const attachmentTotalLimit = 100 * 1024 * 1024;
 
 export class CalendarService extends CollaborationService {
+  async uploadAttachment(raw: unknown, key: string) {
+    const input = exact(raw, ['name', 'content']);
+    const name = text(input.name, 200);
+    if (typeof input.content !== 'string' || !input.content.length || input.content.length > 4 * Math.ceil(APPROVAL_FILE_LIMIT / 3))
+      fail('CALENDAR_ATTACHMENT_SIZE');
+    if (input.content.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(input.content)) fail('CALENDAR_ATTACHMENT_INVALID');
+    const bytes = Buffer.from(input.content, 'base64');
+    let mimeType: string;
+    try { mimeType = validateApprovalFile(name, bytes); }
+    catch { fail('CALENDAR_ATTACHMENT_INVALID'); }
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    return this.write(key, ['calendar.upload', name, hash], async tx => {
+      await calendarLock(tx);
+      const pending = await tx.calendarAttachment.aggregate({ where: { ownerId: this.actor.userId, eventId: null,
+        createdAt: { gt: draftCutoff() } }, _sum: { size: true }, _count: true });
+      if (pending._count >= 100 || (pending._sum.size || 0) + bytes.length > attachmentTotalLimit)
+        fail('CALENDAR_ATTACHMENT_QUOTA');
+      return tx.calendarAttachment.create({ data: { ownerId: this.actor.userId, name, mimeType, size: bytes.length, bytes }, select: attachmentSelect });
+    });
+  }
+  private readableAttachment(id: string): Prisma.CalendarAttachmentWhereInput {
+    return { id, removedAt: null, OR: [
+      { eventId: null, ownerId: this.actor.userId, createdAt: { gt: draftCutoff() } },
+      { event: { cancelledAt: null, ...this.visible() } },
+    ] };
+  }
+  async assertAttachmentReadable(id: string) {
+    if (!await this.db.calendarAttachment.count({ where: this.readableAttachment(id) })) fail('CALENDAR_ATTACHMENT_NOT_FOUND', 404);
+  }
+  async calendarAttachment(id: string) {
+    // Filter by live calendar visibility in the same query that reads the bytes.
+    const file = await this.db.calendarAttachment.findFirst({ where: this.readableAttachment(id),
+      select: { ...attachmentSelect, bytes: true } });
+    if (!file) fail('CALENDAR_ATTACHMENT_NOT_FOUND', 404);
+    return file;
+  }
   private visible(): Prisma.CalendarEventWhereInput {
     return { OR: [{ ownerId: this.actor.userId }, { visibility: 'PUBLIC' },
       { visibility: 'INVITEES', invitations: { some: { userId: this.actor.userId } } }] };
@@ -58,7 +99,9 @@ export class CalendarService extends CollaborationService {
       try { recordUrl = await this.recordLink(event.tableId, event.recordId); }
       catch (error) { if (![403, 404].includes(Number((error as {status?:number}).status))) throw error; }
     }
-    return { ...event, mine: event.ownerId === this.actor.userId,
+    const attachments = event.cancelledAt ? [] : await this.db.calendarAttachment.findMany({
+      where: { eventId: event.id, removedAt: null, event: { cancelledAt: null, ...this.visible() } }, select: attachmentSelect, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+    return { ...event, attachments, mine: event.ownerId === this.actor.userId,
       myResponse: event.invitations.find(i => i.userId === this.actor.userId)?.status,
       people: people.map(u => ({ id: u.id, name: u.employee?.name || u.username, username: u.username })), recordUrl };
   }
@@ -69,7 +112,8 @@ export class CalendarService extends CollaborationService {
   }
   async saveEvent(id: string | undefined, raw: unknown, key: string) {
     const input = exact(raw, ['title', 'description', 'location', 'startAt', 'endAt', 'important', 'visibility',
-      'invitees', 'reminders', 'tableId', 'recordId', 'version']);
+      'invitees', 'reminders', 'tableId', 'recordId', 'version', 'attachmentIds']);
+    const attachmentIds = input.attachmentIds === undefined ? undefined : strings(input.attachmentIds, 20);
     const startAt = date(input.startAt), endAt = date(input.endAt);
     if (endAt <= startAt) fail('CALENDAR_INVALID_TIME');
     const visibility = choice(input.visibility ?? 'PRIVATE', ['PRIVATE', 'INVITEES', 'PUBLIC']);
@@ -91,8 +135,19 @@ export class CalendarService extends CollaborationService {
       if (old && old.version !== integer(input.version)) fail('CALENDAR_VERSION_CONFLICT', 409);
       if (await tx.user.count({ where: { id: { in: invitees }, status: 'ENABLED' } }) !== invitees.length)
         fail('CALENDAR_INVALID_INVITEE');
+      if (attachmentIds) {
+        const attachments = await tx.calendarAttachment.findMany({ where: { id: { in: attachmentIds }, ownerId: this.actor.userId,
+          removedAt: null, OR: [{ eventId: null, createdAt: { gt: draftCutoff() } }, ...(old ? [{ eventId: old.id }] : [])] },
+          select: { id: true, size: true } });
+        if (attachments.length !== attachmentIds.length) fail('CALENDAR_ATTACHMENT_NOT_FOUND', 404);
+        if (attachments.reduce((sum, file) => sum + file.size, 0) > attachmentTotalLimit) fail('CALENDAR_ATTACHMENT_QUOTA');
+      }
       const event = old ? await tx.calendarEvent.update({ where: { id: old.id }, data: { ...data, version: { increment: 1 } } })
         : await tx.calendarEvent.create({ data: { ...data, ownerId: this.actor.userId } });
+      if (attachmentIds) {
+        await tx.calendarAttachment.updateMany({ where: { eventId: event.id, removedAt: null, id: { notIn: attachmentIds } }, data: { removedAt: new Date() } });
+        await tx.calendarAttachment.updateMany({ where: { id: { in: attachmentIds } }, data: { eventId: event.id } });
+      }
       const moved = old && (old.startAt.getTime() !== startAt.getTime() || old.endAt.getTime() !== endAt.getTime());
       await tx.calendarInvitation.deleteMany({ where: { eventId: event.id, userId: { notIn: invitees } } });
       for (const userId of invitees) await tx.calendarInvitation.upsert({ where: { eventId_userId: { eventId: event.id, userId } },
@@ -106,7 +161,8 @@ export class CalendarService extends CollaborationService {
       const recipients = [...new Set([...invitees, ...(old?.invitations.map(i => i.userId) ?? [])])];
       for (const userId of recipients) await calendarNotice(tx, event, userId,
         invitees.includes(userId) ? old ? '日程已更新，请查看安排' : '你收到一项日程邀请' : '日程邀请已撤回', `change:${event.version}`);
-      await auditCalendar(tx, this.actor.userId, old ? 'CALENDAR_UPDATE' : 'CALENDAR_CREATE', event.id, old, event);
+      await auditCalendar(tx, this.actor.userId, old ? 'CALENDAR_UPDATE' : 'CALENDAR_CREATE', event.id, old,
+        { ...event, ...(attachmentIds ? { attachmentIds } : {}) });
       return event;
     });
   }
@@ -145,6 +201,17 @@ export class CalendarService extends CollaborationService {
 async function auditCalendar(tx: Prisma.TransactionClient, userId: string, action: string, targetId: string, before: unknown, after: unknown) {
   await tx.operationLog.create({ data: { userId, action, targetType: 'CALENDAR_EVENT', targetId,
     oldValues: JSON.stringify(before), newValues: JSON.stringify(after) } });
+}
+
+/** Abandoned uploads and detached files expire; linked materials are never deleted by this job. */
+export async function cleanupCalendarAttachments(db: PrismaClient, now = new Date()) {
+  const cutoff = new Date(now.getTime() - 24 * 3600000);
+  return db.$transaction(async tx => {
+    await calendarLock(tx);
+    return tx.calendarAttachment.deleteMany({ where: { OR: [
+      { eventId: null, createdAt: { lte: cutoff } }, { removedAt: { lte: cutoff } },
+    ] } });
+  });
 }
 async function calendarNotice(tx: Prisma.TransactionClient, event: CalendarEvent, userId: string, title: string, key: string) {
   await tx.notification.upsert({ where: { deduplicationKey: `calendar:${event.id}:${key}:${userId}` }, update: {},

@@ -592,6 +592,8 @@ export default (app: Application) => {
   router.get('/api/v1/notifications', controller.notification.index);
   router.get('/api/v1/calendar/events', controller.calendar.index);
   router.get('/api/v1/calendar/people', controller.calendar.people);
+  router.post('/api/v1/calendar/files', controller.calendar.upload);
+  router.get('/api/v1/calendar/files/:fileId', controller.calendar.file);
   router.get('/api/v1/calendar/events/:id', controller.calendar.show);
   router.post('/api/v1/calendar/events', controller.calendar.create);
   router.patch('/api/v1/calendar/events/:id', controller.calendar.update);

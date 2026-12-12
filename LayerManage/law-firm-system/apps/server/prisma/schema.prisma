@@ -2156,9 +2156,26 @@ model CalendarEvent {
   updatedAt DateTime @updatedAt
   invitations CalendarInvitation[]
   reminders CalendarReminder[]
+  attachments CalendarAttachment[]
   @@index([startAt, endAt])
   @@index([ownerId])
   @@map("calendar_event")
+}
+
+model CalendarAttachment {
+  id String @id @default(uuid())
+  ownerId String
+  eventId String?
+  name String
+  mimeType String
+  size Int
+  bytes Bytes
+  createdAt DateTime @default(now())
+  removedAt DateTime?
+  event CalendarEvent? @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  @@index([eventId, removedAt])
+  @@index([ownerId, createdAt])
+  @@map("calendar_attachment")
 }
 
 model CalendarInvitation {

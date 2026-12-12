@@ -1,3 +1,4 @@
+import CalendarAttachmentEditor, { CalendarAttachmentList, type CalendarAttachment } from './Attachments';
 import { appointmentApi } from '@/api/appointment';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Calendar, Checkbox, Empty, Form, Input, Popconfirm, Segmented, Select, Space, Tag, message } from 'antd';
@@ -11,9 +12,9 @@ import { get, post, patch, errorMessage, errorStatus } from '@/features/workspac
 type Person = { id: string; name: string; username: string };
 type Event = { type?: 'EVENT'|'VISIT'; appointmentId?: string; canConfirmVisit?: boolean; status?: string; id: string; title: string; description: string; location: string; startAt: string; endAt: string;
   important: boolean; visibility: string; mine: boolean; version: number; ownerId: string; cancelledAt?: string;
-  tableId?: string; recordId?: string; recordUrl?: string; myResponse?: string; people?: Person[];
+  attachments?: CalendarAttachment[]; tableId?: string; recordId?: string; recordUrl?: string; myResponse?: string; people?: Person[];
   invitations: { userId: string; status: string }[]; reminders: { minutesBefore: number }[] };
-type Draft = { id?: string; version?: number; title: string; description: string; location: string; startAt: string; endAt: string;
+type Draft = { attachments: CalendarAttachment[]; id?: string; version?: number; title: string; description: string; location: string; startAt: string; endAt: string;
   important: boolean; visibility: string; invitees: string[]; reminders: number[]; tableId?: string; recordId?: string };
 const responses: Record<string,string> = {PENDING:'待回复',ACCEPTED:'已接受',DECLINED:'已拒绝',TENTATIVE:'待定'};
 const scopes: Record<string,string> = {PRIVATE:'仅自己',INVITEES:'发起人与受邀成员',PUBLIC:'全体成员可见',BUSINESS:'按客户业务权限'};
@@ -26,6 +27,7 @@ export default function CalendarPage() {
   const [draft, setDraft] = useState<Draft>(), [people, setPeople] = useState<Person[]>([]);
   const [error, setError] = useState(''), [formError, setFormError] = useState(''), [busy, setBusy] = useState(false);
   const [truncated, setTruncated] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const seq = useRef(0), peopleSeq = useRef(0), key = useRef(crypto.randomUUID());
   const [knownPeople, setKnownPeople] = useState<Record<string,Person>>({});
   const start = view === 'month' ? anchor.startOf('month').locale('zh-cn').startOf('week') : view === 'week'
@@ -55,7 +57,7 @@ export default function CalendarPage() {
   },[]);
   const create = useCallback((at: string, link?: {tableId?:string;recordId?:string}) => {
     key.current=crypto.randomUUID(); setFormError('');
-    setDraft({title:'',description:'',location:'',startAt:localTime(at),endAt:localTime(dayjs(at).add(1,'hour').toISOString()),
+    setDraft({attachments:[],title:'',description:'',location:'',startAt:localTime(at),endAt:localTime(dayjs(at).add(1,'hour').toISOString()),
       important:false,visibility:'PRIVATE',invitees:[],reminders:[1440,60],...link});
     void searchPeople();
   },[searchPeople]);
@@ -66,13 +68,13 @@ export default function CalendarPage() {
   } },[linkedTable,linkedRecord,create]);
   const update = (values: Partial<Draft>) => { key.current=crypto.randomUUID(); setDraft(d=>d?{...d,...values}:d); };
   const save = async () => {
-    if(!draft || busy) return;
+    if(!draft || busy || uploading) return;
     if(!draft.title.trim() || !draft.startAt || !draft.endAt || !dayjs(draft.startAt).isValid() ||
       !dayjs(draft.endAt).isAfter(dayjs(draft.startAt))) {setFormError('请填写标题和有效时间，结束时间必须晚于开始时间。');return;}
     setBusy(true);
     try {
-      const {id,...data}=draft;
-      const payload={...data,startAt:dayjs(data.startAt).toISOString(),endAt:dayjs(data.endAt).toISOString()};
+      const {id,attachments,...data}=draft;
+      const payload={...data,attachmentIds:attachments.map(file=>file.id),startAt:dayjs(data.startAt).toISOString(),endAt:dayjs(data.endAt).toISOString()};
       const result=id ? await patch<Event>('/calendar/events/'+id,payload,key.current)
         : await post<Event>('/calendar/events',payload,key.current);
       setDraft(undefined);setParams({event:result.id}); message.success('日程已保存'); await load();
@@ -119,6 +121,7 @@ export default function CalendarPage() {
         <p>{dayjs(detail.startAt).format('YYYY-MM-DD HH:mm')} 至 {dayjs(detail.endAt).format('YYYY-MM-DD HH:mm')}</p>
         <p>地点：{detail.location || '未填写'}</p><p>可见范围：{scopes[detail.visibility]}</p>
         <p style={{whiteSpace:'pre-wrap'}}>{detail.description}</p>
+        {!!detail.attachments?.length && !detail.cancelledAt && <><h3>日程附件</h3><CalendarAttachmentList key={detail.id} files={detail.attachments} /></>}
         {detail.recordUrl ? <Link to={detail.recordUrl}>打开关联业务记录</Link> : detail.recordId && <p>关联记录已删除或你无权查看。</p>}
         {detail.type === 'VISIT' && <Space><Tag>{({PENDING:'待到访',CONFIRMED:'已确认',VISITED:'已到访',CANCELLED:'已取消',RESCHEDULED:'已改期',NOSHOW:'未到访'} as Record<string,string>)[detail.status || '']}</Tag>
           {detail.canConfirmVisit && <Popconfirm title="确认客户已到访？" onConfirm={async()=>{
@@ -134,7 +137,7 @@ export default function CalendarPage() {
         {detail.mine && !detail.cancelledAt && <Space style={{marginTop:16}}><Button onClick={()=>{
           key.current=crypto.randomUUID();setFormError('');setPeople(detail.people || []);
           setKnownPeople(previous=>({...previous,...Object.fromEntries((detail.people || []).map(person=>[person.id,person]))}));
-          setDraft({id:detail.id,version:detail.version,title:detail.title,description:detail.description,location:detail.location,
+          setDraft({attachments:detail.attachments || [],id:detail.id,version:detail.version,title:detail.title,description:detail.description,location:detail.location,
             startAt:localTime(detail.startAt),endAt:localTime(detail.endAt),important:detail.important,visibility:detail.visibility,
             invitees:detail.invitations.map(i=>i.userId),reminders:detail.reminders.map(r=>r.minutesBefore),tableId:detail.tableId||undefined,recordId:detail.recordId||undefined});
         }}>编辑日程</Button><Popconfirm title="取消日程并通知受邀成员？" onConfirm={async()=>{
@@ -142,7 +145,7 @@ export default function CalendarPage() {
         }}><Button danger>取消日程</Button></Popconfirm></Space>}
       </>}
     </Drawer>
-    <Modal title={draft?.id?'编辑日程':'新建日程'} open={!!draft} width={680} confirmLoading={busy} okText="保存日程" cancelText="取消"
+    <Modal title={draft?.id?'编辑日程':'新建日程'} open={!!draft} width={680} confirmLoading={busy} okButtonProps={{disabled:uploading}} okText="保存日程" cancelText="取消"
       onOk={()=>void save()} onCancel={()=>{if(!busy){setDraft(undefined);if(linkedRecord)setParams({});}}}>
       {draft && <Form layout="vertical" disabled={busy}>
         {formError && <Alert type="error" title={formError}/>}
@@ -151,8 +154,9 @@ export default function CalendarPage() {
         <Form.Item label="结束时间" required><Input aria-label="结束时间" type="datetime-local" value={draft.endAt} onChange={e=>update({endAt:e.target.value})}/></Form.Item>
         <Form.Item label="地点"><Input value={draft.location} maxLength={300} onChange={e=>update({location:e.target.value})}/></Form.Item>
         <Form.Item label="事项说明"><Input.TextArea value={draft.description} maxLength={5000} onChange={e=>update({description:e.target.value})}/></Form.Item>
+        <Form.Item label="日程附件"><CalendarAttachmentEditor files={draft.attachments} onChange={attachments=>update({attachments})} onBusy={setUploading} disabled={busy} /></Form.Item>
         <Form.Item><Checkbox checked={draft.important} onChange={e=>update({important:e.target.checked})}>标记为重要事项</Checkbox></Form.Item>
-        <Form.Item label="可见范围"><Select aria-label="可见范围" value={draft.visibility} onChange={visibility=>update({visibility})} options={Object.entries(scopes).map(([value,label])=>({value,label}))}/></Form.Item>
+        <Form.Item label="可见范围"><Select aria-label="可见范围" value={draft.visibility} onChange={visibility=>update({visibility})} options={Object.entries(scopes).filter(([value])=>value!=='BUSINESS').map(([value,label])=>({value,label}))}/></Form.Item>
         <Form.Item label="邀请成员" extra="修改日程时间后，受邀成员需重新确认。私人日程不能邀请其他人。">
           <Select aria-label="邀请成员" mode="multiple" showSearch filterOption={false} value={draft.invitees}
             onSearch={s=>void searchPeople(s)} onOpenChange={open=>{if(open)void searchPeople();}}
