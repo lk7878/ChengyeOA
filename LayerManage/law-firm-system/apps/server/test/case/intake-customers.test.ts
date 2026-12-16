@@ -48,9 +48,14 @@ test('case-only lawyer creates canonical own customer, reuses same name+phone, p
   const risk = await cases.screenConflict({ customerId: one.customer.id });
   assert.ok(risk);
   const numberingOrganizationId = await seedCaseNumbering(db);
-  const row = await cases.createCase({ branchId: numberingOrganizationId, customerId: one.customer.id, lawyerId: lawyer.employeeId!, caseType: '民事' });
+  const caseInput = {
+    branchId: numberingOrganizationId, lawyerId: lawyer.employeeId!, caseType: '民事',
+    intakeData: { contractSigning: '需要签署' },
+  };
+  const row = await cases.createCase({ ...caseInput, customerId: one.customer.id });
   assert.equal(row.customerId, one.customer.id);
-  await assert.rejects(cases.createCase({ customerId: hiddenDuplicate.customer.id, lawyerId: lawyer.employeeId!, caseType: '民事' }));
+  await assert.rejects(cases.createCase({ ...caseInput, customerId: hiddenDuplicate.customer.id }),
+    { code: 'CASE_CUSTOMER_UNAVAILABLE' });
   assert.equal(await db.operationLog.count({ where: { action: 'CASE_INTAKE_CUSTOMER_CREATE' } }), 3);
   await assert.rejects(service(lawyer).create({ ...input, createdBy: other.userId } as never));
   assert.throws(() => service({ ...lawyer, permissionCodes: [] }));

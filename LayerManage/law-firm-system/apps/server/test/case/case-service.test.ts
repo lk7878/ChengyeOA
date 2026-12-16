@@ -137,7 +137,11 @@ test('editing persists every intake field, exact money, customer/lawyer names an
   assert.equal((await service.getCase(id)).lawyerName, '律师甲');
   for (const keyword of ['字段-contractNumber', '字段-region', '刑事', '客户甲']) assert.equal((await service.listCases({ keyword })).list.some(item => item.id === id), true);
   const cleared = await service.updateCase(id, { intakeData: {}, fee: '0', description: '', version: 2 });
-  assert.deepEqual(cleared.intakeData, Object.fromEntries(Object.entries(intakeData).filter(([key]) => !CASE_FIELD_ORDER.includes('intake.' + key))));
+  assert.deepEqual(cleared.intakeData, {
+    ...Object.fromEntries(Object.entries(intakeData).filter(([key]) => !CASE_FIELD_ORDER.includes('intake.' + key))),
+    contractSigning: intakeData.contractSigning,
+    businessDepartment: intakeData.businessDepartment,
+  });
   assert.equal(cleared.description, null);
   await assert.rejects(() => service.updateCase(id, { lawyerId: null, version: 3 }), { code: 'VALIDATION_FAILED' });
   await assert.rejects(() => service.updateCase(id, { intakeData: { departmentId: 'missing' }, version: 3 }), { code: 'VALIDATION_FAILED' });
@@ -147,7 +151,7 @@ test('editing attachments is atomic, rejects foreign files and cleans replaced d
   const context = caseContext('files', { permissionCodes: [...CASE_PERMISSIONS, 'case.file.manage', 'case.file.read'] });
   const service = new CaseService(prisma, actor('files'), context);
   const file = { fileName: '合同.pdf', fileType: 'application/pdf', category: '合同附件' as const, base64: Buffer.from('original').toString('base64') };
-  const created = await service.createCase({ branchId: numberingOrganizationId,  title: '带附件', caseType: '民事', customerId: await seedCustomer(), lawyerId: await seedEmployee(), attachments: [file] });
+  const created = await service.createCase({ branchId: numberingOrganizationId,  title: '带附件', caseType: '民事', intakeData: { contractSigning: '需要签署' }, customerId: await seedCustomer(), lawyerId: await seedEmployee(), attachments: [file] });
   const stored = await prisma.caseFile.findFirstOrThrow({ where: { caseId: created.id } });
   const disk = path.join(process.cwd(), 'var/storage/case-files', stored.filePath);
   const failing = prisma.$extends({ query: { operationLog: { create: async () => { throw new Error('injected audit failure'); } } } });
@@ -207,6 +211,7 @@ test('createCase persists a PENDING case with configured case number and audit, 
   const lawyerId = await seedEmployee();
 
   const view = await service.createCase({ branchId: numberingOrganizationId,
+    intakeData: { contractSigning: '需要签署' },
     title: '合同纠纷案', customerId, lawyerId, caseType: '合同纠纷', priority: 'HIGH', fee: '12000.00',
   });
   assert.equal(view.status, 'PENDING');
@@ -218,10 +223,11 @@ test('createCase persists a PENDING case with configured case number and audit, 
   const audit = await prisma.operationLog.findFirst({ where: { action: 'CASE_CREATE', targetType: 'CASE' } });
   assert.ok(audit, 'a CASE_CREATE audit is written');
 
-  // 客户不存在 → 400。
+  // Supply a valid lawyer and signing choice so the customer scope check is reached.
   await assert.rejects(
-    () => service.createCase({ branchId: numberingOrganizationId,  title: 'x', customerId: randomUUID(), caseType: '民事' }),
-    { name: 'MasterDataError' },
+    () => service.createCase({ branchId: numberingOrganizationId, lawyerId, customerId: randomUUID(),
+      caseType: '民事', intakeData: { contractSigning: '需要签署' } }),
+    { code: CASE_ERROR_CODES.CASE_CUSTOMER_UNAVAILABLE },
   );
 
   // 无 case.create → 403。
@@ -235,13 +241,13 @@ test('createCase persists a PENDING case with configured case number and audit, 
 test('case intake and categorized attachments persist atomically and missing lawyer/invalid department are rejected', async () => {
   const customerId = await seedCustomer(), lawyerId = await seedEmployee();
   const service = serviceFor('intake-user', actor('intake-user'), { permissionCodes: [...CASE_PERMISSIONS, 'case.file.manage'] });
-  const input = { title: '扩展建档', customerId, lawyerId, caseType: '合同纠纷' };
+  const input = { title: '扩展建档', customerId, lawyerId, caseType: '合同纠纷', intakeData: { contractSigning: '需要签署' } };
   await assert.rejects(() => service.createCase({ branchId: numberingOrganizationId,  ...input, lawyerId: undefined }), { code: 'VALIDATION_FAILED' });
   await assert.rejects(() => service.createCase({ branchId: numberingOrganizationId,  ...input, customerId: '' }), { code: 'VALIDATION_FAILED' });
-  await assert.rejects(() => service.createCase({ branchId: numberingOrganizationId,  ...input, intakeData: { departmentId: 'missing' } }), { code: 'VALIDATION_FAILED' });
+  await assert.rejects(() => service.createCase({ branchId: numberingOrganizationId,  ...input, intakeData: { ...input.intakeData, departmentId: 'missing' } }), { code: 'VALIDATION_FAILED' });
   const attachments = [{ fileName: '合同.pdf', fileType: 'application/pdf', category: '合同附件' as const, base64: Buffer.from('test document').toString('base64') }];
   await assert.rejects(() => serviceFor('no-files', actor('no-files')).createCase({ branchId: numberingOrganizationId,  ...input, attachments }), { name: 'AuthorizationError' });
-  const row = await service.createCase({ branchId: numberingOrganizationId,  ...input, intakeData: { fixedAgencyFee: '12.30', signedDate: '2026-09-14', caseCategory: '民事', totalReceivedAmount: '1000', riskAgencyRatio: '20' }, attachments });
+  const row = await service.createCase({ branchId: numberingOrganizationId,  ...input, intakeData: { ...input.intakeData, fixedAgencyFee: '12.30', signedDate: '2026-09-14', caseCategory: '民事', totalReceivedAmount: '1000', riskAgencyRatio: '20' }, attachments });
   const stored = await service.getCase(row.id);
   assert.equal(stored.intakeData.fixedAgencyFee, '12.30');
   assert.equal(stored.intakeData.riskAgencyRatio, '20.00');
@@ -392,9 +398,9 @@ test('screening distinguishes a reversed pair, a shared name and a retired case;
   const customerId=await seedCustomer(),other=await seedCustomer();
   await prisma.customer.update({where:{id:other},data:{name:'客户乙'}});
   const lawyerId=await seedEmployee();
-  const first=await svc.createCase({ branchId: numberingOrganizationId, customerId,lawyerId,caseType:'合同纠纷',intakeData:{opposingParty:'第三人、客户乙',region:'重庆'}});
+  const first=await svc.createCase({ branchId: numberingOrganizationId, customerId,lawyerId,caseType:'合同纠纷',intakeData:{contractSigning:'需要签署',opposingParty:'第三人、客户乙',region:'重庆'}});
   assert.equal(first.title,'客户甲 · 合同纠纷');
-  const input={customerId:other,lawyerId,caseType:'买卖纠纷',intakeData:{opposingParty:' 客户甲 ',region:'重庆'}};
+  const input={customerId:other,lawyerId,caseType:'买卖纠纷',intakeData:{contractSigning:'需要签署',opposingParty:' 客户甲 ',region:'重庆'}};
   const screen=()=>svc.screenConflict({customerId:other,intakeData:input.intakeData});
   const red=await screen();
   assert.equal(red.level,'RED'); assert.equal(red.count,1);assert.equal(red.sameRegion,1);

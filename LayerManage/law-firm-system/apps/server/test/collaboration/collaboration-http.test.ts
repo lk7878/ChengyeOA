@@ -109,6 +109,66 @@ async function ownerAdministrator() {
   return session;
 }
 
+test('worksheet attachment access follows field and row permissions from upload through restoration', async () => {
+  const root = `/api/v1/tables/${tableId}`;
+  const post = (route: string, bearer: string, body: object) => app.httpRequest()
+    .post(root + route).set('Authorization', 'Bearer ' + bearer)
+    .set('Idempotency-Key', randomUUID()).send(body).expect(200);
+  // An unrelated readable row must not grant access when the table has no FILE fields.
+  await post('/records', token, { values: { [fieldId]: '其他记录' }, schemaVersion: 1 });
+  const bytes = Buffer.from('%PDF-1.4\nattachment access test\n%%EOF');
+  const upload = await post('/files', editorToken, { name: '模拟附件.pdf', content: bytes.toString('base64') });
+  const id: string = upload.body.data.id;
+  const check = async (bearer: string, status: 200 | 403) => {
+    for (const query of ['?metadata=true', '?preview=1', '']) {
+      const result = await app.httpRequest().get(`${root}/files/${id}${query}`)
+        .set('Authorization', 'Bearer ' + bearer).expect(status);
+      if (status === 200) {
+        if (query === '?metadata=true') assert.equal(result.body.data.id, id);
+        else assert.deepEqual(result.body, bytes);
+      }
+    }
+  };
+  try {
+    await check(editorToken, 200);
+    await check(token, 403);
+    const field = await post('/fields', token, { name: '附件', type: 'FILE', version: 1 });
+    const fileField: string = field.body.data.id;
+    const row = await post('/records', editorToken, {
+      values: { [fieldId]: '虚拟附件记录', [fileField]: [id] }, schemaVersion: 2,
+    });
+    await check(token, 200);
+    const member = { workspaceId, principalId: editor };
+    await db.collabMember.updateMany({ where: member, data: { hiddenFields: [fileField] } });
+    await check(editorToken, 403);
+    await check(token, 200);
+    // A second, visible FILE column does not expose a file bound only to the hidden one.
+    await post('/fields', token, { name: '其他附件', type: 'FILE', version: 2 });
+    await check(editorToken, 403);
+    await db.collabMember.updateMany({ where: member, data: { hiddenFields: [] } });
+    await check(editorToken, 200);
+    const reader = await db.user.create({
+      data: { username: 'attachment-reader', password: 'unused', mustChangePassword: false },
+    });
+    const readerToken = (await createApiSession(db, reader.id)).token;
+    const grant = await db.collabMember.create({
+      data: { workspaceId, principalId: reader.id, role: 'READER', rowScope: 'SELF' },
+    });
+    await check(readerToken, 403);
+    await db.collabMember.update({ where: { id: grant.id }, data: { rowScope: 'ALL' } });
+    await check(readerToken, 200);
+    await db.collabMember.delete({ where: { id: grant.id } });
+    await check(readerToken, 403);
+    const where = { id: row.body.data.id };
+    await db.collabRecord.update({ where, data: { archived: true } });
+    await check(editorToken, 403);
+    await db.collabRecord.update({ where, data: { archived: false } });
+    await check(editorToken, 200);
+  } finally {
+    await unlink(path.join(process.cwd(), 'var/storage/collaboration', id));
+  }
+});
+
 test('recycle-bin purge HTTP command removes uploaded files and cannot be invoked by editors', async () => {
   const administrator = await ownerAdministrator();
   await db.driveNode.upsert({ where: { id: baseId }, update: {}, create: { id: baseId, baseId, workspaceId, kind: 'BASE', ownerId: owner } });

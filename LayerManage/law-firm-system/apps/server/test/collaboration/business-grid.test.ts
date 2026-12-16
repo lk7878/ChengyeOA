@@ -974,7 +974,7 @@ test('worksheet case creation enforces required extensions and saves canonical a
   const t=await table('CASES'), customerId=await seed('CUSTOMERS');
   const extra=await svc.saveField(t.id,undefined,{name:'内部案号备注',type:'TEXT',version:1},key());
   await db.collabField.update({where:{id:extra.id},data:{required:true}});
-  const input={customerId,caseType:'民事纠纷',lawyerId:employee,branchId:org,worksheetId:t.id};
+  const input={customerId,caseType:'民事纠纷',lawyerId:employee,branchId:org,worksheetId:t.id,intakeData:{contractSigning:'需要签署'}};
   await seedCaseNumbering(db, [org]);
   await assert.rejects(cases.createCase(input),code('COLLAB_REQUIRED_FIELD'));
   assert.equal(await db.case.count(),0);
@@ -1144,7 +1144,7 @@ test('role-only case editor can upload own registration without contract access 
  assert.equal(await db.collabMember.count({where:{principalId:account.id}}),0);
  const service=new CaseService(db,{actorUserId:account.id},scoped);
  await seedCaseNumbering(db, [org]);
- const created=await service.createCase({worksheetId:t.id,customerId:customer.id,lawyerId:emp.id,branchId:org,caseType:'合同纠纷',attachments:[{fileName:'原合同.txt',fileType:'text/plain',category:'合同附件',base64:Buffer.from('合成原合同').toString('base64')}]});
+ const created=await service.createCase({worksheetId:t.id,customerId:customer.id,lawyerId:emp.id,branchId:org,caseType:'合同纠纷',intakeData:{contractSigning:'需要签署'},attachments:[{fileName:'原合同.txt',fileType:'text/plain',category:'合同附件',base64:Buffer.from('合成原合同').toString('base64')}]});
  try{
   assert.equal(created.status,'PENDING');
   const outsider=await db.case.create({data:{caseNo:key(),title:'他人案件',customerId:customer.id,createdBy:user,lawyerId:employee,caseType:'合同纠纷'}});

@@ -62,9 +62,9 @@ test('invalid/duplicate codes, unconfigured or disabled organizations, and exhau
   const rule = { version: 1, prefix: 'CY', digits: 6, effectiveAt: now.toISOString(), branches: [{ organizationId: hq, code: 'CQHQ' }] };
   assert.throws(() => validateNumberRule({ ...rule, branches: [...rule.branches, { organizationId: gy, code: 'CQHQ' }] }), /不能重复/);
   assert.throws(() => validateNumberRule({ ...rule, digits: 3 }));
-  await assert.rejects(alloc('missing', key()), /归属组织不可用/);
+  await assert.rejects(alloc('missing', key()), /所属业务部门不可用/);
   await db.organization.update({ where: { id: dept }, data: { status: 'DISABLED' } });
-  await assert.rejects(alloc('disabled'), /归属组织不可用/);
+  await assert.rejects(alloc('disabled'), /所属业务部门不可用/);
   await db.caseNumberCounter.create({ data: { organizationId: hq, year: 2026, lastSerial: 999999 } });
   await assert.rejects(alloc('full', hq), /流水已用完/);
   assert.equal((await db.caseNumberCounter.findUniqueOrThrow({ where: { organizationId_year: { organizationId: hq, year: 2026 } } })).lastSerial, 999999);
@@ -74,7 +74,7 @@ test('successful case save is idempotent, retains UUID and reservation after del
   const employee = await db.employee.create({ data: { employeeNo: 'LAWYER', name: '合成律师', phone: '0', type: 'LAWYER', status: 'FORMAL', entryDate: now } });
   const customer = await db.customer.create({ data: { customerNo: 'SYNTHETIC', name: '合成客户', phone: '0', phoneHash: '0', createdBy: actor.userId } });
   const service = new CaseService(db, { actorUserId: actor.userId }, actor);
-  const input = { customerId: customer.id, lawyerId: employee.id, caseType: '民事', branchId: dept, idempotencyKey: key() };
+  const input = { customerId: customer.id, lawyerId: employee.id, caseType: '民事', branchId: dept, intakeData: { contractSigning: '需要签署' }, idempotencyKey: key() };
   const [a, b] = await Promise.all([service.createCase(input), service.createCase(input)]);
   assert.equal(a.id, b.id); assert.match(a.caseNo, /^CY-CQHQ-\d{4}-000001$/);
   assert.equal(await db.case.count(), 1); assert.equal(await db.caseNumberReservation.count(), 1);

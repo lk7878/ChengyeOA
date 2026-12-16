@@ -179,6 +179,7 @@ test('creation records the true actor, controlled transitions reject stale versi
   await seedCaseNumbering(db, [org]);
   const created = await user.cases.createCase({
     title: '员工录入',
+    intakeData: { contractSigning: '需要签署' },
     customerId,
     branchId: org,
     lawyerId: manager.employeeId!,
@@ -385,7 +386,7 @@ test('worksheet editor can edit assigned lead cases without widening global case
   await middleware()(ctx as never,async()=>undefined);
   assert.equal(ctx.state.authorization.permissionCodes.includes('case.create'),true);
   await seedCaseNumbering(db, [org]);
-  const created = await services(ctx.state.authorization).cases.createCase({worksheetId:table.id,
+  const created = await services(ctx.state.authorization).cases.createCase({worksheetId:table.id, intakeData: { contractSigning: '无需签署' },
     customerId,branchId:org,lawyerId:staff.employeeId!,caseType:'民事'});
   assert.equal(created.createdBy,staff.userId);
   const globalCtx = {...ctx,path:'/api/v1/cases/existing',state:{authorization:raw}};

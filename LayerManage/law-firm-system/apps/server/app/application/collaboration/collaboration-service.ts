@@ -2037,17 +2037,27 @@ export class CollaborationService {
       items
         .filter((f) => f.type === 'FILE')
         .map((f) => ({ values: { path: [f.id], array_contains: [fileId] } }));
-    const visible = await tx.collabRecord.findFirst({
-      where: { AND:[this.rowWhere(tableId, access, table.hrLinked),{OR: references(fields)}] },
-      select: { id: true },
-    });
+    // With no readable FILE fields an empty nested OR can match an unrelated row.
+    // Only a visible row that actually references this attachment may authorize access.
+    const readableReferences = references(fields);
+    const visible = readableReferences.length
+      ? await tx.collabRecord.findFirst({
+          where: { AND: [this.rowWhere(tableId, access, table.hrLinked), { OR: readableReferences }] },
+          select: { id: true },
+        })
+      : null;
     if (visible && table.lifecycleKind) {
       const rows = await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`SELECT r.id FROM (${await this.lifecycle().sourceSql(table,access,fields)}) r WHERE r.id=${visible.id}`);
       if (!rows.length) fail('COLLAB_FORBIDDEN',403);
     }
     if (!visible) {
-      const referenced = await tx.collabRecord.count({ where: { tableId, OR: references(table.fields) } });
-      if (referenced || file.ownerId !== this.actor.userId) fail('COLLAB_FORBIDDEN', 403);
+      // The uploader exception only covers unbound uploads. Include hidden fields and
+      // recycled rows when checking for a binding, even if this actor cannot read them.
+      if (file.ownerId !== this.actor.userId) fail('COLLAB_FORBIDDEN', 403);
+      const allReferences = references(table.fields);
+      if (allReferences.length && await tx.collabRecord.findFirst({
+        where: { tableId, OR: allReferences }, select: { id: true },
+      })) fail('COLLAB_FORBIDDEN', 403);
     }
     return file;
   }
