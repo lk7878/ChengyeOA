@@ -25,6 +25,7 @@ export interface Field extends Option {
     formula?: string;
     inventoryKey?: string;
     numberFormat?: 'CNY';
+    datePrecision?: import('./date-precision').Precision;
     dateOnly?: boolean;
     dateMinute?: boolean;
     defaultNow?: boolean;
@@ -49,6 +50,8 @@ export interface ViewConfig {
   sorts?: { fieldId: string; direction: 'asc' | 'desc' }[];
   groupBy?: string[];
   visibleFields?: string[];
+  colors?: Record<string, string>;
+  datePrecision?: Record<string, import('./date-precision').Precision>;
   widths?: Record<string, number>;
   frozen?: number;
   rowHeight?: number;

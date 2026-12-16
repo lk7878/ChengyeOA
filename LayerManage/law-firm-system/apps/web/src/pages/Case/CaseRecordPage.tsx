@@ -1,3 +1,4 @@
+import { beijingTime, dateText, editTime, precisionOf } from '@/features/workspaces/date-precision';
 import { attachmentSizeLimit, readAttachmentBase64 } from '@/features/workspaces/attachment-upload';
 import FilePreviewButton from '@/features/files/FilePreviewButton';
 import FieldInput from '@/features/workspaces/FieldInput';
@@ -369,7 +370,7 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
       const { data: current } = await caseApi.detail(record.id);
       const fields: CreateFormValues['intakeData'] = { ...current.intakeData };
       for (const [key, , kind] of INTAKE_FIELDS)
-        if (kind === 'datetime' && fields[key]) fields[key] = dayjs(String(fields[key]));
+        if (kind === 'datetime' && fields[key]) fields[key] = dayjs(beijingTime(fields[key]));
         else if (kind === 'multi' && fields[key] !== undefined) fields[key] = intakeSelections(fields[key]);
         else if (kind === 'boolean' && fields[key] !== undefined) fields[key] = fields[key] === 'true';
       const stored: Record<string, UploadFile[]> = {};
@@ -439,6 +440,7 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
     },contractSearch ? 250 : 0);
     return ()=>{live=false;window.clearTimeout(timer)};
   }, [createOpen,contractSearch,canReadContracts]);
+  const intakePrecision = (key:string) => precisionOf(worksheet?.fields.find(f => f.options.businessKey === 'intake.' + key), 'intake.' + key);
   const handleCreate = async (values: CreateFormValues) => {
     if (customUploads > 0 || (sourceTable && (!worksheet || worksheetError))) return;
     if (contractIntake.loading || contractIntake.error) { message.error(contractIntake.error || '正在读取合同资料，请稍候保存'); return; }
@@ -451,7 +453,7 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
         const value = values.intakeData?.[key];
         if (value !== undefined && value !== null && value !== '')
           intakeData[key] =
-            kind === 'datetime' && dayjs.isDayjs(value) ? value.toISOString() : kind === 'multi' ? JSON.stringify(value) : String(value).trim();
+            kind === 'datetime' && dayjs.isDayjs(value) ? editTime(value.format('YYYY-MM-DDTHH:mm:ss'), editingCase?.intakeData?.[key], intakePrecision(key))! : kind === 'multi' ? JSON.stringify(value) : String(value).trim();
       }
       if (!intakeSelections(intakeData.agencyProcedure).includes('自定义')) delete intakeData.customProcedure;
       if (linkedIntakeContractId) for (const key of ['contractNumber', 'signedDate', 'region', 'customerPhone'] as const) delete intakeData[key];
@@ -770,7 +772,7 @@ const CaseRecordEditor: React.FC<{ id?: string }> = ({ id }) => {
     if (!value) return '-';
     if (kind === 'multi') return intakeSelections(value).join('、');
     if (kind === 'boolean') return value === 'true' ? '是' : '否';
-    if (kind === 'datetime') return dayjs(value).format('YYYY/MM/DD HH:mm');
+    if (kind === 'datetime') return dateText(value,intakePrecision(key));
     if (key === 'handlingLawyer' && record.handlingLawyerName) return record.handlingLawyerName;
     if (kind === 'user') return employeeMap.get(value) ?? value;
     if (kind === 'department') return departments.find((item) => item.value === value)?.label ?? value;

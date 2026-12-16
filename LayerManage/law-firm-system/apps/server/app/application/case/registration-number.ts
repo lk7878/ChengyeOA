@@ -26,15 +26,18 @@ export async function allocateRegistrationNumber(tx: Prisma.TransactionClient, c
   const year = Number(new Intl.DateTimeFormat('en', { timeZone: 'Asia/Shanghai', year: 'numeric' }).format(now));
   const { rule, prefix } = numberPrefix(code, year);
   await lockContractNumbers(tx);
-  const [contracts, reservations] = await Promise.all([
-    tx.contract.findMany({ where: { contractNo: { startsWith: prefix } }, select: { contractNo: true } }),
-    tx.caseContractNumber.findMany({ where: { number: { startsWith: prefix } }, select: { number: true } }),
-  ]);
-  const used = new Set([...contracts.map(c => c.contractNo), ...reservations.map(r => r.number)]);
+  const numbers = await tx.$queryRaw<{number:string}[]>`
+    SELECT number FROM (
+    SELECT "contractNo" AS number FROM contract
+    UNION ALL SELECT number FROM case_contract_number
+    UNION ALL SELECT "intakeData"->>'contractNumber' FROM "case"
+      WHERE "contractId" IS NULL AND "deletedAt" IS NULL AND id <> ${caseId} AND "intakeData" ? 'contractNumber'
+    ) all_numbers WHERE starts_with(upper(regexp_replace(normalize(number, NFKC), '[[:space:]]+', '', 'g')), ${contractKey(prefix)})`;
+  const used = new Set(numbers.map(row => contractKey(row.number)));
   // Choose the first available serial, including historical holes. Reservation and approval share one transaction.
   for (let serial = 1; serial < 10 ** rule.digits; serial++) {
     const number = prefix + String(serial).padStart(rule.digits, '0');
-    if (used.has(number)) continue;
+    if (used.has(contractKey(number))) continue;
     await tx.caseContractNumber.create({ data: { number, caseId } });
     return number;
   }
@@ -48,4 +51,19 @@ export function validateRegistrationNumber(value: unknown): string {
   check(rule.word === match[1] && match[4] === match[2].slice(-2) && match[5].length === rule.digits && Number(match[5]) > 0,
     '合同类别、年份或流水号位数不一致');
   return value;
+}
+
+// Match on a comparison key only. Keep the original spelling and leading zeroes in storage.
+export function contractKey(value?: string) {
+  const key = (value ?? '').normalize('NFKC').replace(/\s+/gu, '').toUpperCase();
+  return ['—','咨询费'].includes(key) ? '' : key;
+}
+export async function numberConflicts(tx: Prisma.TransactionClient, value: string, exceptId: string) {
+  const match = (column: Prisma.Sql) => Prisma.sql`upper(regexp_replace(normalize(${column}, NFKC), '[[:space:]]+', '', 'g')) = ${contractKey(value)}`;
+  return tx.$queryRaw<{kind:string; id:string}[]>`
+    SELECT 'official' AS kind, '' AS id FROM contract WHERE ${match(Prisma.sql`"contractNo"`)}
+    UNION ALL SELECT 'reserved', "caseId" FROM case_contract_number WHERE ${match(Prisma.sql`number`)}
+    UNION ALL SELECT 'manual', id FROM "case" WHERE "contractId" IS NULL AND "deletedAt" IS NULL
+      AND id <> ${exceptId} AND ${match(Prisma.sql`"intakeData"->>'contractNumber'`)}
+    ORDER BY kind, id`;
 }

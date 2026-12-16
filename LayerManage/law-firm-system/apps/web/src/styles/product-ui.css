@@ -40,3 +40,17 @@ body { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Mi
  .workspace-toolbar .ant-btn { padding-inline:10px; }
 }
 @media(prefers-reduced-motion:reduce) { :where(.portal-page,.cloud-drive,.unified-area-page) * { scroll-behavior:auto!important; } }
+
+/* Native lists and the virtual worksheet draw separate scrollbars. */
+.ant-table-wrapper { --oa-track:#e4e9ef; --oa-thumb:#78889d; --oa-thumb-active:#445f80; }
+html[data-oa-color-mode="dark"] .ant-table-wrapper { --oa-track:#282f3a; --oa-thumb:#8696ac; --oa-thumb-active:#b4c9e6; }
+.ant-table-wrapper :is(.ant-table-body,.ant-table-content) { scrollbar-color:var(--oa-thumb) var(--oa-track); scrollbar-width:auto; }
+.ant-table-wrapper :is(.ant-table-body,.ant-table-content):hover { scrollbar-color:var(--oa-thumb-active) var(--oa-track); }
+.workspace-grid [class*="-virtual-scrollbar-horizontal"],.workspace-grid [class*="-virtual-scrollbar-vertical"] {
+  visibility:visible !important; background:var(--oa-track); border-radius:6px; z-index:6;
+}
+.workspace-grid [class*="-virtual-scrollbar-horizontal"] { height:11px !important; bottom:-11px !important; }
+.workspace-grid [class*="-virtual-scrollbar-vertical"] { width:11px !important; }
+.workspace-grid [class*="-virtual-scrollbar-thumb"] { background:var(--oa-thumb) !important; border-radius:6px; }
+.workspace-grid [class*="-virtual-scrollbar-thumb"]:hover,
+.workspace-grid [class*="-virtual-scrollbar-thumb-moving"] { background:var(--oa-thumb-active) !important; }

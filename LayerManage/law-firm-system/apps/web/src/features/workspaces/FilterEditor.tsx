@@ -109,6 +109,7 @@ export default function FilterEditor({
       {!['empty', 'notEmpty'].includes(value.operator || '') && (
         <Input
           aria-label="筛选值"
+          placeholder={['DATETIME','CREATED_AT','UPDATED_AT','DATE'].includes(fields.find(f=>f.id===value.fieldId)?.type ?? '')?'YYYY-MM-DD':undefined}
           style={{ width: 155 }}
           value={String(value.value ?? '')}
           onChange={(e) => onChange({ ...value, value: e.target.value })}

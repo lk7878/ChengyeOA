@@ -1,3 +1,4 @@
+import { dateText, precisionOf, supportsPrecision } from './date-precision';
 import { useState } from 'react';
 import { Alert, Button, Input, message } from 'antd';
 import Modal from '@/components/DraggableModal';
@@ -31,7 +32,12 @@ export default function BulkTransfer({detail,config,viewId,onImported,superAdmin
         const data=await post<{fields:{id:string;name:string}[];records:{values:Record<string,unknown>}[]}>('/tables/'+detail.table.id+'/export',{viewId,config});
         const cell=(value:unknown)=>{let text=typeof value==='object'&&value!==null?JSON.stringify(value):String(value??'');
           if(typeof value==='string'&&/^[=+@-]/.test(text))text="'"+text;return '"'+text.replaceAll('"','""')+'"';};
-        const csv='\uFEFF'+[data.fields.map(f=>cell(f.name)).join(','),...data.records.map(r=>data.fields.map(f=>cell(r.values[f.id])).join(','))].join('\r\n');
+        const exportValue = (id:string,value:unknown) => {
+          const field=detail.fields.find(f=>f.id===id);
+          if (!field || !supportsPrecision(field.type) || !value || value==='******' || field.options.hrPartialDate) return value;
+          return dateText(value, config.datePrecision?.[id] ?? precisionOf(field));
+        };
+        const csv='\uFEFF'+[data.fields.map(f=>cell(f.name)).join(','),...data.records.map(r=>data.fields.map(f=>cell(exportValue(f.id,r.values[f.id]))).join(','))].join('\r\n');
         const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');
         a.href=url;a.download=detail.table.name+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
       }catch(e){message.error(errorMessage(e));}finally{setBusy(false);}
@@ -50,7 +56,8 @@ export default function BulkTransfer({detail,config,viewId,onImported,superAdmin
             return Object.fromEntries(row.map((value,i)=>[fields[i].id,
               ['NUMBER','PERCENT'].includes(fields[i].type)&&value!==''?Number(value):
               fields[i].type==='BOOLEAN'?['true','1','是'].includes(value):
-              fields[i].type==='DATETIME'&&value&&!fields[i].options?.hrPartialDate?new Date(value).toISOString():
+              fields[i].type==='DATETIME'&&value&&!fields[i].options?.hrPartialDate?new Date(/^\d{4}[-/]\d{2}[-/]\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?$/.test(value)
+                ? value.replaceAll('/','-').replace(' ','T')+(value.length===10?'T00:00':'')+'+08:00' : value).toISOString():
               ['MULTI_SELECT','FILE','RELATION'].includes(fields[i].type)?JSON.parse(value||'[]'):value]));
           });
           await post('/tables/'+detail.table.id+'/import',{schemaVersion:detail.table.schemaVersion,records});

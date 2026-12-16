@@ -1,3 +1,6 @@
+import ColumnMenu from '@/features/workspaces/ColumnMenu';
+import { precisionOptions, supportsPrecision } from '@/features/workspaces/date-precision';
+import type { Filter } from '@/features/workspaces/types';
 import HrPersonnelActions from '@/features/workspaces/HrPersonnelActions';
 import Table from '@/components/ResizableTable';
 import { canOpen, findEntry } from '@/features/navigation/catalog';
@@ -28,7 +31,7 @@ import CloudDrivePage from '@/features/drive/CloudDrivePage';
 import { BusinessRecord } from '@/features/workspaces/BusinessRecord';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
-import { Alert, Avatar, Button, Checkbox, Dropdown, Empty, Form, Input, InputNumber, Pagination, Select, Space, Spin, Tabs, Tag, Tooltip, message } from 'antd';
+import { Alert, Avatar, Button, Checkbox, Dropdown, Grid, Popover, Empty, Form, Input, InputNumber, Pagination, Select, Space, Spin, Tabs, Tag, Tooltip, message } from 'antd';
 import type { FormInstance } from 'antd';
 import Drawer from '@/components/DraggableDrawer';
 import {
@@ -41,7 +44,7 @@ import {
   ShareAltOutlined,
   TableOutlined,
 } from '@ant-design/icons';
-import { get, post, patch, errorMessage, errorStatus, streamEvents } from '@/features/workspaces/api';
+import { get, post, patch, errorMessage, isCaseFieldError, errorStatus, streamEvents } from '@/features/workspaces/api';
 import type {
   Access,
   Base,
@@ -80,6 +83,8 @@ function DialogFormValues({form, values}: {form: FormInstance; values: Record<st
 const emptyDirectory: Directory = { organizations: [], employees: [], users: [], teams: [] };
 type Dialog = {
   kind: 'workspace' | 'base' | 'table' | 'rename' | 'field' | 'view' | 'share';
+  insert?: { anchor:string;side:'left'|'right';viewId:string;viewVersion:number };
+  copyFrom?: Field;
   field?: Field;
   table?: DataTable;
   view?: View;
@@ -163,6 +168,9 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
   const [connection, setConnection] = useState('连接中');
   const [online, setOnline] = useState<{ id: string; name: string }[]>([]);
   const [search, setSearch] = useState('');
+  const narrow = Grid.useBreakpoint().md === false;
+  const [focusField, setFocusField] = useState<string>();
+  const [quickFilter,setQuickFilter] = useState<Filter>();
   const [settings, setSettings] = useState<'fields' | 'view' | 'filter' | null>(null);
   const [dialog, setDialog] = useState<Dialog>();
   const [busy, setBusy] = useState(false);
@@ -526,24 +534,28 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
       setMobileNav(false);
     }
   };
-  const dialogValues = (next: Dialog) => ({
-      name: next.field?.name || next.table?.name || (next.view && !next.duplicate ? next.view.name : ''),
-      type: next.field?.type || next.view?.type || (next.kind === 'view' ? 'GRID' : 'TEXT'),
+  const dialogValues = (next: Dialog) => {
+    const template = next.copyFrom ?? next.field;
+    return {
+      name: next.copyFrom ? next.copyFrom.name + ' 副本' : next.field?.name || next.table?.name || (next.view && !next.duplicate ? next.view.name : ''),
+      type: template?.type || next.view?.type || (next.kind === 'view' ? 'GRID' : 'TEXT'),
       template: 'BLANK',
       shared: next.view && !next.duplicate ? next.view.shared : false,
       required: next.field?.required || false,
-      choices: next.field?.options.choices?.map((o) => o.name).join('\n') || '',
-      targetTableId: next.field?.options.targetTableId,
+      choices: template?.options.choices?.map((o) => o.name).join('\n') || '',
+      targetTableId: template?.options.targetTableId,
       assignmentOrganizationId: next.field?.options.assignmentOrganizationId || workspaces.find(w=>w.id===base?.workspaceId)?.organizationId,
-      helpText: next.field?.options.helpText,
+      helpText: template?.options.helpText,
+      datePrecision: template?.options.datePrecision,
       defaultValue: next.field?.defaultValue,
       position: next.field?.position,
       role: 'READER',
-    });
+    };
+  };
   const openDialog = (next: Dialog) => {
     mutationKey.current = crypto.randomUUID();
     form.resetFields();
-    if (next.kind === 'field') setSettings(null);
+    if (next.kind === 'field') { setSettings(null); setFocusField(undefined); }
     setDialog(next);
     if (next.kind === 'share' && tableId) {
       setInvite(undefined);
@@ -593,6 +605,7 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
       if (dialog?.kind === 'field' && detail) {
         const previous = dialog.field;
         const options: Field['options'] = {...(previous?.options.primary ? {primary:true} : {}), ...(values.helpText ? { helpText: values.helpText } : {})};
+        if (values.datePrecision && supportsPrecision(values.type)) options.datePrecision = values.datePrecision;
         if (assignmentField) { options.prospectAssignee = true; options.assignmentOrganizationId = values.assignmentOrganizationId; }
         if (!assignmentField && ['SINGLE_SELECT', 'MULTI_SELECT'].includes(values.type))
           options.choices = String(values.choices || '')
@@ -617,6 +630,7 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
             required: values.required,
             options,
             defaultValue: values.defaultValue ?? null,
+            placement: dialog.insert,
             position: values.position,
             version: detail.table.schemaVersion,
           },
@@ -751,7 +765,7 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
       refresh();
     } catch (e) {
       setSaveState(errorMessage(e));
-      if (errorStatus(e) === 409 && editing.row) {
+      if (!isCaseFieldError(e) && errorStatus(e) === 409 && editing.row) {
         try {
           const latest = await get<RecordDetail>('/tables/' + tableId + '/records/' + editing.row.id);
           setEditing((old) => (old ? { ...old, remote: latest.record, key: crypto.randomUUID() } : old));
@@ -837,7 +851,8 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
       },
     });
   };
-  const fields = detail?.fields || [];
+  const fields = (detail?.fields || []).map(f => supportsPrecision(f.type) && config.datePrecision?.[f.id]
+    ? {...f,options:{...f.options,datePrecision:config.datePrecision[f.id]}} : f);
   const visibleFields =
     config.visibleFields === undefined
       ? fields
@@ -1299,7 +1314,8 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
                   />
                   {configDirty && (
                     <>
-                      <Tag color="orange">视图未保存</Tag>
+                      <Tag color="orange">{view?.shared ? canManage ? '保存将更新共享视图' : '临时调整' : '个人视图未保存'}</Tag>
+                      {view?.shared && <Button onClick={() => openDialog({kind:'view',view,duplicate:true})}>另存个人视图</Button>}
                       <Button
                         loading={busy}
                         disabled={view?.shared && !canManage}
@@ -1420,23 +1436,23 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
                               ),
                           },
                           ...visibleFields.map((f, index) => ({
-                            title: (
-                              <button
-                                className="workspace-field-heading"
-                                aria-label={fieldLabel(f)}
-                                title={fieldHint(f)}
-                                onClick={() =>
-                                  canManage && setSettings('fields')
-                                }
-                              >
-                                {fieldLabel(f)}
-                                {f.required && f.writable ? ' *' : ''}
-                              </button>
-                            ),
+                            title: <ColumnMenu aria-label={fieldLabel(f)} field={f} fields={fields} visible={visibleFields}
+                              index={index} config={config} update={updateConfig} shared={!!view?.shared}
+                              manage={canManage} insert={!!view && !detail.table.inventoryKind}
+                              onFilter={()=>setQuickFilter({fieldId:f.id,operator:'eq',value:''})}
+                              onManage={()=>{setFocusField(f.id);setSettings('fields');}}
+                              onInsert={(side,copy)=>{
+                                if (!view) return;
+                                if (configDirty) { message.info('请先保存或撤销视图调整，再插入字段。'); return; }
+                                openDialog({kind:'field',insert:{anchor:f.id,side,viewId:view.id,viewVersion},
+                                  copyFrom:copy?detail.fields.find(field=>field.id===f.id):undefined});
+                              }} />,
+                            onHeaderCell: () => ({className: config.colors?.[f.id] ? 'oa-column-'+config.colors[f.id] : ''}),
                             key: f.id,
                             width: config.widths?.[f.id] || 180,
                             fixed: index < (config.frozen || 0) ? ('left' as const) : undefined,
-                            onCell: (row: GridRow) => (row.group ? { colSpan: 0 } : {}),
+                            onCell: (row: GridRow) => row.group ? { colSpan: 0 } :
+                              {className: config.colors?.[f.id] ? 'oa-column-'+config.colors[f.id] : ''},
                             render: (_: unknown, row: GridRow) =>
                               row.group ? null : (
                                 <GridCell
@@ -1472,25 +1488,28 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
                               ),
                           })),
                           {
-                            key: 'record-actions',
+                            key: narrow ? 'compact-actions-mobile' : 'compact-actions',
                             title: '操作',
-                            width: detail.table.lifecycleKind === 'AFTER_SALES' ? 570 : detail.table.source === 'CASES' ? 440 : detail.table.source === 'PAYMENTS' ? 400 : 350,
+                            width: narrow ? 138 : detail.table.source === 'CASES' ? 232 : 166,
                             fixed: 'right' as const,
                             onCell: (row) => (row.group ? { colSpan: 0 } : {}),
                             render: (_: unknown, row: GridRow) => {
                               if (row.group) return null;
                               const deleteBlocked = row.paymentDeleteBlocked;
                               const hasPaymentAction = row.cancelPaymentVersion !== undefined || row.archiveCancelledPaymentVersion !== undefined;
-                              return <Space>
+                              const status = row.values[fields.find(f=>f.options.businessKey==='status')?.id ?? ''];
+                              const registration = detail.table.source === 'CASES' && <CaseRegistration tableId={tableId} caseId={row.id} disabled={inlineDirty} onChanged={refresh} />;
+                              const business = isBusinessSource(detail.table.source) && detail.table.source !== 'FOLLOWS' && <Button size="small" disabled={inlineDirty} onClick={() => { if (isBusinessSource(detail.table.source)) navigate(businessSources[detail.table.source].path + '/' + row.id); }}>办理</Button>;
+                              const handling = detail.table.source === 'CASES' && !!status && status !== 'PENDING';
+                              const extra = <div className="worksheet-more-actions">
+                                {(narrow || handling) && registration}
+                                {(narrow || !handling) && business}
                                 {row.officeRequestId && canReadOffice && <Button size="small" disabled={inlineDirty} onClick={()=>navigate('/office-operations?request='+row.officeRequestId+'&kind='+(detail.table.inventoryKind==='ADMIN_EXPENSES'||detail.table.source==='COSTS'?'REIMBURSEMENT':'OFFICE_SUPPLIES'))}>查看原申请与办理</Button>}
-                                <Button size="small" disabled={inlineDirty} onClick={() => void openRecord(row)}>{row.writable !== false && fields.some(f => f.writable) ? (detail.table.hrLinked ? '补充资料' : '编辑') : '详情'}</Button>
-                                {detail.table.source === 'CASES' && <CaseRegistration tableId={tableId} caseId={row.id} disabled={inlineDirty} onChanged={refresh} />}
                                 <Button size="small" onClick={() => setCommentRow(row.id)}>评论</Button>
                                 <Button size="small" disabled={inlineDirty} onClick={() => navigate('/calendar?' + new URLSearchParams({table:tableId,record:row.id}))}>安排日程</Button>
                                 {detail.table.lifecycleKind === 'AFTER_SALES' && <AfterSalesStatusAction fields={fields} row={row} disabled={inlineDirty} onEdit={field => void openRecord(row, field)} />}
                                 {row.lifecycle && <Button size="small" onClick={()=>navigate('/cases/'+row.lifecycle!.caseId)}>关联案件</Button>}
                                 {canRequestRefund && detail.table.lifecycleKind === 'CASE_REFUNDS' && row.lifecycle?.contractId && <Button size="small" onClick={()=>navigate('/refunds?'+new URLSearchParams({contract:row.lifecycle!.contractId!,case:row.lifecycle!.caseId,caseNo:row.lifecycle!.caseNo,workspace:detail.access.workspaceId}))}>查看财务退款</Button>}
-                                {isBusinessSource(detail.table.source) && detail.table.source !== 'FOLLOWS' && <Button size="small" disabled={inlineDirty} onClick={() => { if (isBusinessSource(detail.table.source)) navigate(businessSources[detail.table.source].path + '/' + row.id); }}>办理</Button>}
                                 {!detail.canDeleteRecords && row.canDeleteOwnDraft && <Button size="small" danger disabled={inlineDirty} onClick={() => {
                                   Modal.confirm({
                                     title: '删除本人登记草稿？',
@@ -1521,6 +1540,13 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
                                     },
                                   });
                                 }}>删除</Button>}
+                              </div>;
+                              return <Space size={4}>
+                                <Button size="small" disabled={inlineDirty} onClick={() => void openRecord(row)}>{row.writable !== false && fields.some(f => f.writable) ? (detail.table.hrLinked ? '补充资料' : '编辑') : '详情'}</Button>
+                                {!narrow && (handling ? business : registration)}
+                                <Popover trigger="click" placement="bottomRight" content={extra} fresh>
+                                  <Button size="small" aria-label="更多操作">更多 ▾</Button>
+                                </Popover>
                               </Space>;
                             },
                           },
@@ -1622,14 +1648,27 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
           }}
         />
       )}
+      <Modal open={!!quickFilter} title="按此列筛选" onCancel={()=>setQuickFilter(undefined)}
+        okText="应用筛选" cancelText="取消" onOk={()=>{
+          if (!quickFilter) return;
+          if (!['empty','notEmpty'].includes(quickFilter.operator || '') && !String(quickFilter.value ?? '').trim()) {
+            message.warning('请填写筛选值'); return;
+          }
+          const old=config.filter;
+          updateConfig({filter:old?.join==='and' ? {...old,children:[...(old.children??[]),quickFilter]} :
+            {join:'and',children:old?[old,quickFilter]:[quickFilter]}});
+          setQuickFilter(undefined);
+        }}>
+        {quickFilter && <FilterEditor value={quickFilter} fields={fields.filter(f=>f.id===quickFilter.fieldId)} onChange={setQuickFilter}/>}
+      </Modal>
       <Drawer
         title={settings === 'fields' ? '字段配置' : settings === 'filter' ? '筛选条件' : '视图配置'}
         open={!!settings}
-        onClose={() => setSettings(null)}
+        onClose={() => {setSettings(null);setFocusField(undefined);}}
         size={520}
       >
         {settings === 'fields' ? (
-          <FieldManagement tableId={tableId!} version={detail?.table.schemaVersion ?? 0} canManage={canManage}
+          <FieldManagement focusId={focusField} tableId={tableId!} version={detail?.table.schemaVersion ?? 0} canManage={canManage}
             onCreate={() => openDialog({ kind: 'field' })} onEdit={field => openDialog({ kind: 'field', field })} onChanged={refresh} />
         ) : settings === 'filter' ? (
           <FilterEditor
@@ -1969,7 +2008,7 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
                 base: '创建多维表格应用',
                 table: '新建数据表',
                 rename: dialog.duplicate ? '复制表结构' : '重命名数据表',
-                field: dialog.field ? '配置字段' : '新增字段',
+                field: dialog.copyFrom ? '复制字段结构' : dialog.field ? '配置字段' : '新增字段',
                 view: dialog.duplicate ? '复制为个人视图' : '视图属性',
                 share: '邀请成员到当前工作表',
               }[dialog.kind]
@@ -2075,7 +2114,8 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
           )}
           {dialog?.kind === 'field' && (
             <>
-              <Form.Item name="type" label="字段类型" rules={[{ required: true }]}>
+              {dialog.insert && <Alert type="info" showIcon title={dialog.copyFrom?'仅复制类型、选项与说明，不复制数据、默认值和必填限制。':'新增字段将按所选位置插入当前视图。'} description="字段属于整张表，其他视图的列顺序保持不变。"/>}
+              <Form.Item name="type" label="字段类型"  rules={[{ required: true }]}>
                 <Select
                   disabled={!!assignmentField}
                   options={assignmentField ? [{value:form.getFieldValue("type"),label:"人员（组织员工）"}] : Object.entries(fieldNames)
@@ -2152,7 +2192,10 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
                   )
                 }
               </Form.Item>
-              <Form.Item name="helpText" label="填写说明">
+              <Form.Item noStyle shouldUpdate>{()=>supportsPrecision(form.getFieldValue('type')) ?
+                <Form.Item name="datePrecision" label="默认日期格式"><Select options={precisionOptions} placeholder="年月日 时分" /></Form.Item> : null}
+              </Form.Item>
+              <Form.Item name="helpText"  label="填写说明">
                 <Input.TextArea />
               </Form.Item>
             </>

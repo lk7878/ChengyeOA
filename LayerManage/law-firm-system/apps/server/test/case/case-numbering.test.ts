@@ -107,3 +107,25 @@ test('administrative case relations persist UUIDs, search legacy serials, and re
   assert.equal((await noCase.businessRelationOptions(table.id, field.id, { selectedIds: [row.id] })).options.length, 0);
   await assert.rejects(noCase.saveRecord(table.id, undefined, { schemaVersion: await version(), values: { [title.id]: '越权', [field.id]: [row.id] } }, key()), /COLLAB_RELATION_UNAVAILABLE/);
 });
+
+test('new case manual number confirmation is bound to its conflicts, audited and replayable', async()=>{
+  const {actor}=await admin();
+  const customer=await db.customer.create({data:{customerNo:key(),name:'测试客户',phone:'0',phoneHash:key(),createdBy:actor.userId}});
+  const service=new CaseService(db,{actorUserId:actor.userId},actor);
+  const employee=await db.employee.create({data:{employeeNo:key(),name:'虚拟律师',phone:'0',type:'LAWYER',status:'FORMAL',entryDate:now}});
+  const input={branchId:dept,lawyerId:employee.id,caseType:'民事',customerId:customer.id,intakeData:{contractSigning:'需要签署',contractNumber:'ＸＹ 001'}};
+  const first=await service.createCase(input);
+  const next={...input,idempotencyKey:key(),intakeData:{...input.intakeData,contractNumber:'xy001'}};
+  let token='';
+  await assert.rejects(service.createCase(next),err=>{
+    const field=(err as {errors:{caseField:{token:string;cases:{id:string}[]}}}).errors.caseField;
+    token=field.token;assert.equal(field.cases[0].id,first.id);return !!token;
+  });
+  assert.equal(await db.case.count(),1);
+  await assert.rejects(service.createCase({...next,duplicateReview:{token,reason:'  '}}),{code:'CASE_CONTRACT_NUMBER_DUPLICATE'});
+  const confirmed={...next,duplicateReview:{token,reason:'历史协议共用'}};
+  const second=await service.createCase(confirmed);
+  assert.equal((await service.createCase(confirmed)).id,second.id);
+  assert.equal(await db.case.count(),2);
+  assert.equal(await db.operationLog.count({where:{action:'CASE_NUMBER_DUPLICATE_REVIEW',targetId:second.id}}),1);
+});

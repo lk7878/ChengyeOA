@@ -129,3 +129,9 @@ it('keeps inventory Decimal(18,3) exact across paste and neighboring groups', ()
   expect(result.filter((r) => !r.group).map((r) => r.id)).toEqual(['a', 'b']);
   expect(result.filter((r) => r.group)).toHaveLength(2);
 });
+
+it('pasting a Beijing calendar day into a signing date preserves hidden time',()=>{
+  const signed={...field('signed','DATETIME'),options:{businessKey:'intake.signedDate'}};
+  expect(clipboardValue(signed,'2027/01/02',directory,'2026-12-31T18:21:31.753Z')).toBe('2027-01-01T18:21:31.753Z');
+  expect(()=>clipboardValue(signed,'2027/02/29',directory)).toThrow();
+});

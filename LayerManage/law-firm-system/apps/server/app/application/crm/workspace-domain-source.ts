@@ -659,7 +659,7 @@ export class WorkspaceDomainSource {
       const permitted = this.actor.permissionCodes.includes('contract.read')
         ? await this.scope('CONTRACTS', access)
         : Prisma.sql`FALSE`;
-      linked['intake.signedDate'] = Prisma.sql`CASE WHEN b."contractId" IS NULL OR EXISTS(SELECT 1 FROM case_seal_request csr WHERE csr."caseId"=b.id) THEN (b."intakeData"->>'signedDate')::timestamptz ELSE (SELECT u."signDate" FROM (SELECT b.id,b."signDate" FROM contract b WHERE ${permitted}) u WHERE u.id=b."contractId") END`;
+      linked['intake.signedDate'] = Prisma.sql`CASE WHEN b."contractId" IS NULL OR EXISTS(SELECT 1 FROM case_seal_request csr WHERE csr."caseId"=b.id) THEN ${intakeTime('signedDate')} ELSE (SELECT u."signDate" AT TIME ZONE 'UTC' FROM (SELECT b.id,b."signDate" FROM contract b WHERE ${permitted}) u WHERE u.id=b."contractId") END`;
       const customerScope = this.actor.permissionCodes.includes('customer.read') ? await this.scope('CUSTOMERS', access) : Prisma.sql`FALSE`;
       linked['intake.region'] = Prisma.sql`CASE WHEN b."contractId" IS NULL OR EXISTS(SELECT 1 FROM case_seal_request csr WHERE csr."caseId"=b.id) THEN b."intakeData"->>'region' ELSE (SELECT u.address FROM (SELECT b.id,b.address FROM customer b LEFT JOIN lead l ON l.id=b."sourceLeadId" WHERE ${customerScope}) u WHERE u.id=b."customerId") END`;
       linked.contractNo = Prisma.sql`(SELECT u."contractNo" FROM (SELECT b.id,b."contractNo" FROM contract b WHERE ${permitted}) u WHERE u.id=b."contractId")`;
@@ -686,14 +686,16 @@ export class WorkspaceDomainSource {
                   WHEN b."intakeData" ->> ${key.slice(7)} IS NULL THEN NULL
                   ELSE jsonb_build_array(b."intakeData" ->> ${key.slice(7)}) END`
               : f.type === 'BOOLEAN' ? Prisma.sql`(b."intakeData" ->> ${key.slice(7)})::boolean`
-                : f.type === 'DATETIME' ? Prisma.sql`(b."intakeData" ->> ${key.slice(7)})::timestamptz`
+                : f.type === 'DATETIME' ? intakeTime(key.slice(7))
                   : Prisma.sql`b."intakeData" ->> ${key.slice(7)}`
             : key
               ? Prisma.raw('b."' + key + '"')
               : null;
       const value = column
         ? ['DATETIME', 'CREATED_AT', 'UPDATED_AT'].includes(f.type)
-          ? Prisma.sql`to_jsonb(${column} AT TIME ZONE 'UTC')`
+          ? table.source === 'CASES' && typeof key === 'string' && key.startsWith('intake.')
+            ? Prisma.sql`to_jsonb(${column})`
+            : Prisma.sql`to_jsonb(${column} AT TIME ZONE 'UTC')`
           : f.type === 'CURRENCY' || (inventory && f.type === 'NUMBER')
             ? Prisma.sql`to_jsonb(${column}::text)`
             : Prisma.sql`to_jsonb(${column})`
@@ -919,4 +921,11 @@ export class WorkspaceDomainSource {
       };
     });
   }
+}
+
+// Intake holds either a calendar day or an offset-bearing instant. Never strip the offset in JSON.
+function intakeTime(key: string) {
+  const value = Prisma.sql`NULLIF(b."intakeData" ->> ${key}, '')`;
+  return Prisma.sql`CASE WHEN length(${value}) = 10 THEN ${value}::timestamp AT TIME ZONE 'Asia/Shanghai'
+    ELSE ${value}::timestamptz END`;
 }

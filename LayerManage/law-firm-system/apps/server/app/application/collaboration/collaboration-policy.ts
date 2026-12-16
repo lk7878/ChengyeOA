@@ -179,7 +179,7 @@ export function optionIds(options: ObjectValue): string[] {
   return options.choices.map((v) => text(object(v).id));
 }
 export function validateOptions(type: string, raw: unknown): ObjectValue {
-  const options = exact(raw ?? {}, ['choices', 'targetTableId', 'targetSource', 'primary', 'helpText', 'maskDisplay', 'prospectAssignee', 'assignmentOrganizationId']);
+  const options = exact(raw ?? {}, ['choices', 'targetTableId', 'targetSource', 'primary', 'datePrecision', 'helpText', 'maskDisplay', 'prospectAssignee', 'assignmentOrganizationId']);
   if (options.prospectAssignee !== undefined && (type !== 'USER' || options.prospectAssignee !== true)) fail('COLLAB_INVALID_OPTIONS');
   if (options.assignmentOrganizationId !== undefined) {
     if (!options.prospectAssignee) fail('COLLAB_INVALID_OPTIONS');
@@ -187,6 +187,7 @@ export function validateOptions(type: string, raw: unknown): ObjectValue {
   }
   if (options.maskDisplay !== undefined) { boolean(options.maskDisplay); options.maskDisplay = false; }
   if (options.primary !== undefined) boolean(options.primary);
+  if (options.datePrecision !== undefined) validatePrecision(type, options.datePrecision);
   if (options.helpText !== undefined) text(options.helpText, 2000);
   if (['SINGLE_SELECT', 'MULTI_SELECT'].includes(type)) {
     if (!Array.isArray(options.choices) || options.choices.length > 100) fail('COLLAB_INVALID_OPTIONS');
@@ -205,6 +206,10 @@ export function validateOptions(type: string, raw: unknown): ObjectValue {
   } else if (options.targetSource !== undefined) fail('COLLAB_INVALID_OPTIONS');
   return options;
 }
+export function validatePrecision(type: string, value: unknown) {
+  if (!['DATETIME','CREATED_AT','UPDATED_AT'].includes(type)) fail('COLLAB_INVALID_OPTIONS');
+  return choice(value, ['date','minute','second'] as const);
+}
 export interface Filter {
   join?: 'and' | 'or';
   children?: Filter[];
@@ -217,6 +222,8 @@ export interface ViewConfig {
   sorts?: Array<{ fieldId: string; direction: 'asc' | 'desc' }>;
   groupBy?: string[];
   visibleFields?: string[];
+  colors?: Record<string, string>;
+  datePrecision?: Record<string, string>;
   widths?: Record<string, number>;
   frozen?: number;
   rowHeight?: number;
@@ -302,6 +309,21 @@ export function filterSql(
     !Number.isFinite(Date.parse(String(value)))
   )
     fail('COLLAB_INVALID_FILTER');
+  if (['DATETIME','CREATED_AT','UPDATED_AT'].includes(field.type) && /^\d{4}-\d{2}-\d{2}$/.test(String(value))) {
+    const day = String(value);
+    if (new Date(day).toISOString().slice(0,10) !== day) fail('COLLAB_INVALID_FILTER');
+    const instant = field.type === 'DATETIME' ? expr : Prisma.sql`(${expr} AT TIME ZONE 'UTC')`;
+    const start = Prisma.sql`(${day}::date::timestamp AT TIME ZONE 'Asia/Shanghai')`;
+    const end = Prisma.sql`((${day}::date + 1)::timestamp AT TIME ZONE 'Asia/Shanghai')`;
+    switch (operator) {
+      case 'eq': return Prisma.sql`(${instant} >= ${start} AND ${instant} < ${end})`;
+      case 'ne': return Prisma.sql`(${instant} IS NULL OR ${instant} < ${start} OR ${instant} >= ${end})`;
+      case 'gt': return Prisma.sql`${instant} >= ${end}`;
+      case 'gte': return Prisma.sql`${instant} >= ${start}`;
+      case 'lt': return Prisma.sql`${instant} < ${start}`;
+      case 'lte': return Prisma.sql`${instant} < ${end}`;
+    }
+  }
   // String equality can use the existing JSONB GIN index, preserving scalar semantics.
   if (
     operator === 'eq' &&
@@ -338,7 +360,7 @@ export function validateView(raw: unknown, fields: CollabField[]): ViewConfig {
     'sorts',
     'groupBy',
     'visibleFields',
-    'widths',
+    'colors', 'datePrecision', 'widths',
     'frozen',
     'rowHeight',
     'dateFieldId',
@@ -361,6 +383,12 @@ export function validateView(raw: unknown, fields: CollabField[]): ViewConfig {
       choice(item.direction, ['asc', 'desc']);
     });
   }
+  for (const [id, color] of Object.entries(object(c.colors ?? {}))) {
+    fieldOf(fields, id);
+    choice(color, ['amber','green','blue','purple','red']);
+  }
+  for (const [id, precision] of Object.entries(object(c.datePrecision ?? {})))
+    validatePrecision(fieldOf(fields, id).type, precision);
   if (c.widths !== undefined)
     for (const [id, width] of Object.entries(object(c.widths))) {
       fieldOf(fields, id);

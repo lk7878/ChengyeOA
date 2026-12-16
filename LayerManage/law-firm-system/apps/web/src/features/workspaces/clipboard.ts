@@ -1,3 +1,4 @@
+import { editTime } from './date-precision';
 import { isInventoryDecimal } from './inventory-decimal';
 import type { Directory, Field, RecordRow } from './types';
 
@@ -47,7 +48,7 @@ export function parseClipboard(text: string): string[][] {
   return rows;
 }
 
-export function clipboardValue(field: Field, raw: string, directory: Directory): unknown {
+export function clipboardValue(field: Field, raw: string, directory: Directory, previous?: unknown): unknown {
   if (!field.writable) throw new Error('字段只读');
   if (['FILE', 'RELATION'].includes(field.type)) throw new Error('请使用附件或关联编辑器');
   if (raw === '') return null;
@@ -92,6 +93,14 @@ export function clipboardValue(field: Field, raw: string, directory: Directory):
         throw new Error('日期请使用 YYYY-MM-DD');
       return value;
     case 'DATETIME':
+      if ((field.options.businessKey === 'intake.signedDate' || field.options.datePrecision || field.options.dateOnly) &&
+          /^\d{4}[-/]\d{2}[-/]\d{2}([T ]\d\d:\d\d(:\d\d)?)?$/.test(value)) {
+        const wall = value.replaceAll('/', '-').replace(' ', 'T');
+        const date = new Date((wall.length === 10 ? wall+'T00:00' : wall)+'+08:00');
+        if (!Number.isFinite(date.getTime()) || new Date(date.getTime()+28800000).toISOString().slice(0,10)!==wall.slice(0,10))
+          throw new Error('日期时间无效');
+        return editTime(wall, previous, wall.length===10?'date':wall.length===16?'minute':'second');
+      }
       if (!/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/i.test(value) || !Number.isFinite(Date.parse(value)))
         throw new Error('日期时间必须包含时区');
       return new Date(value).toISOString();
@@ -131,7 +140,7 @@ export function preparePaste(source: string, snapshot: PasteSnapshot) {
       cells.map((cell, col) => {
         const field = snapshot.fields[col];
         try {
-          return [field.id, clipboardValue(field, cell, snapshot.directory)];
+          return [field.id, clipboardValue(field, cell, snapshot.directory, row?.values[field.id])];
         } catch (e) {
           throw new Error(`第 ${index + 1} 行 / ${field.name}：${(e as Error).message}`, { cause: e });
         }

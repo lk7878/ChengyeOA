@@ -1,3 +1,4 @@
+import { MasterDataError } from '../../domain/master-data/master-data-errors';
 import { linkedHrKind, syncHrPersonnel } from './hr-personnel-sync';
 import { caseNumberSearch } from '../case/case-numbering';
 import { buildCaseScopeWhere, caseIntakeOrganizationWhere } from '../case/case-scope';
@@ -1630,6 +1631,9 @@ export class CollaborationService {
       visibleFields: c.visibleFields?.filter((id) => ids.has(id)),
       groupBy: c.groupBy?.filter((id) => ids.has(id)),
       sorts: c.sorts?.filter((s) => ids.has(s.fieldId)),
+      colors: c.colors && Object.fromEntries(Object.entries(c.colors).filter(([id]) => ids.has(id))),
+      datePrecision: c.datePrecision && Object.fromEntries(Object.entries(c.datePrecision).filter(([id]) =>
+        fields.some(f => f.id === id && ['DATETIME','CREATED_AT','UPDATED_AT'].includes(f.type)))),
       widths: c.widths
         ? Object.fromEntries(Object.entries(c.widths).filter(([id]) => ids.has(id)))
         : undefined,
@@ -1774,6 +1778,7 @@ export class CollaborationService {
       'required',
       'options',
       'defaultValue',
+      'placement',
       'position',
       'archived',
       'version',
@@ -1784,6 +1789,17 @@ export class CollaborationService {
       await this.lock(tx, initial.access.workspaceId);
       const { table, fields } = await this.tableAccess(tableId, tx, 3);
       if (table.schemaVersion !== integer(input.version)) fail('COLLAB_SCHEMA_CONFLICT', 409);
+      const placement = input.placement === undefined ? undefined : exact(input.placement, ['anchor','side','viewId','viewVersion']);
+      if (placement) {
+        if (fieldId || input.position !== undefined || input.archived || !fields.some(f => f.id === placement.anchor))
+          fail('COLLAB_FIELD_UNAVAILABLE',403);
+        choice(placement.side, ['left','right']);
+        if (initial.access.viewIds && !initial.access.viewIds.includes(text(placement.viewId))) fail('COLLAB_FORBIDDEN',403);
+        const target = await tx.collabView.findFirst({ where: { id: text(placement.viewId), tableId,
+          OR: [{ shared: true }, { ownerId: this.actor.userId }] } });
+        if (!target) fail('COLLAB_FORBIDDEN',403);
+        if (target.version !== integer(placement.viewVersion)) fail('COLLAB_VIEW_CONFLICT',409);
+      }
       const previous = fieldId ? table.fields.find((f) => f.id === fieldId) : undefined;
       if (fieldId && !previous) fail('COLLAB_NOT_FOUND', 404);
       if (fieldId && !fields.some((f) => f.id === fieldId) && !(input.archived === false && previous?.archived && !initial.access.hidden.includes(fieldId))) fail('COLLAB_FORBIDDEN', 403);
@@ -1889,14 +1905,24 @@ export class CollaborationService {
         : await tx.collabField.create({ data: { ...data, tableId, defaultValue: validatedDefault } });
       if (!previous && !field.archived) {
         // Explicit column lists otherwise permanently hide every later field.
-        const defaults = await tx.collabView.findMany({ where: { tableId, isDefault: true } });
-        for (const view of defaults) {
+        // Placement changes the selected view only. The physical title field stays at position zero.
+        const views = await tx.collabView.findMany({ where: { tableId, OR: [
+          { isDefault: true }, ...(placement ? [{id:text(placement.viewId)}] : []),
+        ] } });
+        for (const view of views) {
           const config = object(view.config);
-          if (Array.isArray(config.visibleFields) && !config.visibleFields.includes(field.id))
-            await tx.collabView.update({ where: { id: view.id }, data: {
-              config: json({ ...config, visibleFields: [...config.visibleFields, field.id] }),
-              version: { increment: 1 },
-            } });
+          const selected = placement && view.id === placement.viewId;
+          if (!selected && !Array.isArray(config.visibleFields)) continue;
+          const order = Array.isArray(config.visibleFields) ? [...config.visibleFields]
+            : table.fields.filter(f => !fieldStopped(f)).map(f => f.id);
+          if (selected) {
+            const anchor = order.indexOf(placement.anchor);
+            if (anchor < 0) fail('COLLAB_VIEW_CONFLICT',409);
+            order.splice(anchor + (placement.side === 'right' ? 1 : 0), 0, field.id);
+          } else order.push(field.id);
+          await tx.collabView.update({ where: { id: view.id }, data: {
+            config: json({ ...config, visibleFields: order }), version: { increment: 1 },
+          } });
         }
       }
       await tx.collabTable.update({ where: { id: tableId }, data: { schemaVersion: { increment: 1 } } });
@@ -3369,7 +3395,7 @@ export class CollaborationService {
       );
     }
     if (initial.table.source === 'CASES' && recordId) {
-      const input = exact(raw, ['values', 'version', 'schemaVersion', 'archived']);
+      const input = exact(raw, ['duplicateReview', 'values', 'version', 'schemaVersion', 'archived']);
       const result = await this.write(
         key,
         ['case.record.save', tableId, recordId, input],
@@ -3424,7 +3450,7 @@ export class CollaborationService {
           }
           let version = core.version;
           if (Object.keys(update).length > 1) {
-            const saved = await service.updateCase(recordId, update as unknown as UpdateCaseInput, tx, access.organizationId, true);
+            const saved = await service.updateCase(recordId, { ...update, duplicateReview: input.duplicateReview } as unknown as UpdateCaseInput, tx, access.organizationId, true);
             version = saved.version;
           }
           let combined = version + (extension?.version ?? 0);
@@ -3565,6 +3591,7 @@ export class CollaborationService {
     );
   }
   private batchFailure(error: unknown, index: number): never {
+    if (error instanceof MasterDataError && error.errors?.caseField) error.errors.caseField.row = index + 1;
     if (error instanceof CollaborationError) {
       const details = error.errors as { fieldId?: string } | undefined;
       fail(error.code, error.status, {
@@ -3580,10 +3607,11 @@ export class CollaborationService {
     if (!Array.isArray(input.records) || !input.records.length || input.records.length > 100)
       fail('COLLAB_BATCH_LIMIT');
     const records = input.records.map((rawRow) => {
-      const row = exact(rawRow, ['id', 'version', 'values']);
+      const row = exact(rawRow, ['id', 'version', 'values', 'duplicateReview']);
       const values = object(row.values);
       if (!Object.keys(values).length) fail('COLLAB_BATCH_EMPTY');
       return {
+        duplicateReview: row.duplicateReview,
         id: row.id === undefined ? undefined : text(row.id),
         version: row.id === undefined ? undefined : integer(row.version),
         values,
@@ -3638,7 +3666,7 @@ export class CollaborationService {
             await this.saveRecord(
               tableId,
               row.id,
-              { values: row.values, version: row.version, schemaVersion },
+              { values: row.values, version: row.version, schemaVersion, ...(row.duplicateReview !== undefined ? { duplicateReview: row.duplicateReview } : {}) },
               key,
               tx,
             ),

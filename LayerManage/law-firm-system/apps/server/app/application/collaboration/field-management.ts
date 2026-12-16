@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { CollabField, Prisma } from '@prisma/client';
 import { CollaborationService } from './collaboration-service';
-import { exact, fail, integer, json, object, text } from './collaboration-policy';
+import { exact, fail, integer, json, object, text, validatePrecision } from './collaboration-policy';
 import { fieldDependencies, hasFieldAttachmentReferences } from './field-dependencies';
 import { fieldProtection, fieldStopped, presentedField, retiredCaseSerial } from './field-management-policy';
 
@@ -63,7 +63,7 @@ export class FieldManagement extends CollaborationService {
     return this.db.$transaction(tx => this.inspect(tx, tableId, fieldId, action), { isolationLevel: 'RepeatableRead' });
   }
   async changeField(tableId: string, fieldId: string, raw: unknown, key: unknown) {
-    const input = exact(raw, ['action', 'version', 'name', 'helpText', 'token', 'confirmName']);
+    const input = exact(raw, ['action', 'version', 'name', 'helpText', 'datePrecision', 'token', 'confirmName']);
     const action = text(input.action);
     if (!['stop', 'restore', 'presentation', 'delete'].includes(action)) fail('COLLAB_INVALID_VALUE');
     const initial = await this.management(tableId);
@@ -92,8 +92,13 @@ export class FieldManagement extends CollaborationService {
           WHERE "tableId"=${tableId} AND (before ? ${fieldId} OR after ? ${fieldId} OR before->'values' ? ${fieldId} OR after->'values' ? ${fieldId})`);
         for (const view of await tx.collabView.findMany({ where: { tableId } })) {
           const config = object(view.config);
-          const widths = { ...object(config.widths ?? {}) }; delete widths[fieldId];
-          await tx.collabView.update({ where: { id: view.id }, data: { config: json({ ...config, widths,
+          const clean = { ...config };
+          for (const key of ['widths','colors','datePrecision']) if (config[key]) {
+            const values = { ...object(config[key]) };
+            delete values[fieldId];
+            clean[key] = values;
+          }
+          await tx.collabView.update({ where: { id: view.id }, data: { config: json({ ...clean,
             ...(Array.isArray(config.visibleFields) ? { visibleFields: config.visibleFields.filter(id => id !== fieldId) } : {}) }), version: { increment: 1 } } });
         }
         await tx.collabField.delete({ where: { id: fieldId } });
@@ -101,7 +106,8 @@ export class FieldManagement extends CollaborationService {
         if (!protection.system) fail('COLLAB_INVALID_VALUE');
         const name = text(input.name, 100);
         const help = input.helpText ? text(input.helpText, 1000) : '';
-        await tx.collabField.update({ where: { id: fieldId }, data: { options: json({ ...object(field.options), displayName: name, displayHelp: help }) } });
+        await tx.collabField.update({ where: { id: fieldId }, data: { options: json({ ...object(field.options), displayName: name, displayHelp: help,
+          ...(input.datePrecision === undefined ? {} : { datePrecision: validatePrecision(field.type,input.datePrecision) }) }) } });
       } else {
         if (action === 'stop') {
           if (protection.core) fail('COLLAB_FIELD_PROTECTED', 409);

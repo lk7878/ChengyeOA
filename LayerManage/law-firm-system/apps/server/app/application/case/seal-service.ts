@@ -7,7 +7,7 @@ import { AuthorizationContextLoader } from '../authorization/authorization-conte
 import { effectiveUserRoleWhere } from '../authorization/effective-user-role';
 import { check } from '../../domain/workflow/schema';
 import { assertExactKeys } from '../../domain/master-data/master-data-validation';
-import { allocateRegistrationNumber, lockContractNumbers, validateRegistrationNumber } from './registration-number';
+import { allocateRegistrationNumber, numberConflicts, lockContractNumbers, validateRegistrationNumber } from './registration-number';
 import { prepareAttachments, persistAttachments, cleanAttachments } from './case-intake';
 import { notifyDeliveryChange } from '../collaboration/delivery-change';
 
@@ -223,9 +223,8 @@ export class CaseSealService {
       check(row.contract.status === 'PENDING_SIGN', '已签署合同不能通过重新登记审批修改合同编号', 409);
       check(number !== row.contract.contractNo, '编号未发生变化');
       await lockContractNumbers(tx);
-      const used = await tx.contract.findUnique({ where: { contractNo: number } });
-      const reserved = await tx.caseContractNumber.findUnique({ where: { number } });
-      check(!used && (!reserved || reserved.caseId === row.caseId), '该合同编号已使用或已保留，不能重复使用', 409);
+      const conflicts = await numberConflicts(tx, number, row.caseId);
+      check(conflicts.every(c => c.kind === 'reserved' && c.id === row.caseId), '该合同编号已使用或已保留，不能重复使用', 409);
       // Preserve both old and corrected numbers so a correction cannot silently recycle a number.
       for (const value of [row.contract.contractNo, number]) await tx.caseContractNumber.upsert({ where: { number: value }, create: { number: value, caseId: row.caseId }, update: {} });
       await tx.contract.update({ where: { id: row.contractId }, data: { contractNo: number, version: { increment: 1 }, updatedBy: this.actor.userId } });

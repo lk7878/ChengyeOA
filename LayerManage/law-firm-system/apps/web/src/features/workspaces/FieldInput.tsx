@@ -1,3 +1,4 @@
+import { beijingTime, editTime, precisionOf } from './date-precision';
 import { attachmentSizeLimit, readAttachmentBase64 } from './attachment-upload';
 import MedicalCustomerSelect from './MedicalCustomerSelect';
 import LifecycleSelect from './LifecycleSelect';
@@ -222,36 +223,13 @@ export default function FieldInput({
         autoSize={{ minRows: 2, maxRows: 6 }}
       />
     );
-  if (field.type === 'DATE' || field.type === 'DATETIME')
-    return (
-      <Input
-        aria-label={field.name}
-        disabled={disabled}
-        type={field.type === 'DATE' || field.options.dateOnly ? 'date' : 'datetime-local'}
-        value={
-          typeof value === 'string'
-            ? field.options.dateOnly || field.options.dateMinute ? displayValue(field, value, directory).replace(/\//g, '-').replace(' ', 'T') : field.type === 'DATE'
-              ? value.slice(0, 10)
-              : new Date(new Date(value).getTime() - new Date(value).getTimezoneOffset() * 60000)
-                  .toISOString()
-                  .slice(0, 16)
-            : ''
-        }
-        onChange={(e) =>
-          onChange(
-            field.options.dateOnly
-              ? (e.target.value ? new Date(e.target.value + 'T00:00:00+08:00').toISOString() : null)
-              : field.options.dateMinute
-              ? (e.target.value ? new Date(e.target.value + '+08:00').toISOString() : null)
-              : field.type === 'DATE'
-              ? e.target.value
-              : e.target.value
-                ? new Date(e.target.value).toISOString()
-                : null,
-          )
-        }
-      />
-    );
+  if (field.type === 'DATE' || field.type === 'DATETIME') {
+    const precision = precisionOf(field);
+    return <Input aria-label={field.name} disabled={disabled || !field.writable}
+      type={precision === 'date' ? 'date' : 'datetime-local'} step={precision === 'second' ? 1 : undefined}
+      value={value ? beijingTime(value).slice(0, {date:10,minute:16,second:19}[precision]) : ''}
+      onChange={e => onChange(field.type === 'DATE' ? e.target.value : editTime(e.target.value, value, precision))} />;
+  }
   return (
     <Input
       aria-label={field.name}

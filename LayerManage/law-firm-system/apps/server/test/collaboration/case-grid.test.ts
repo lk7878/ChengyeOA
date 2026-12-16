@@ -305,3 +305,71 @@ test('case attachment columns enforce separate file-read scope and formula field
   assert.equal(description.fields.find(f=>f.id===fields['intake.lawyerCommissionAmount'])?.writable,false);
   await assert.rejects(editor.saveRecord(table,record,{schemaVersion:description.table.schemaVersion,version:1,values:{[fields['intake.lawyerCommissionAmount']]:'100'}},key()),code('COLLAB_USE_BUSINESS_ACTION'));
 });
+
+async function sibling(intakeData: Record<string,string>) {
+  const original = await db.case.findUniqueOrThrow({where:{id:record}});
+  return db.case.create({data:{caseNo:key(),title:'虚拟案件',caseType:original.caseType,customerId:original.customerId,
+    branchId:org,createdBy:owner.actor.userId,intakeData}});
+}
+test('Beijing calendar filter covers midnight through the last millisecond, including pure calendar days', async () => {
+  const fieldId=fields['intake.signedDate'];
+  const dates=['2026-12-31T15:59:59.999Z','2026-12-31T16:00:00.000Z','2027-01-01','2027-01-01T15:59:59.999Z','2027-01-01T16:00:00Z'];
+  const rows=await Promise.all(dates.map(signedDate=>sibling({signedDate})));
+  const result=await editor.query(table,{config:{filter:{fieldId,operator:'eq',value:'2027-01-01'}}});
+  assert.deepEqual(result.records.map(r=>r.id).sort(),rows.slice(1,4).map(r=>r.id).sort());
+  for (const r of result.records) assert.equal(new Date(String(r.values[fieldId])).toISOString(),r.id===rows[3].id?dates[3]:dates[1]);
+});
+test('batch duplicate warning rolls back, requires an audited reason, and cannot override retained numbers', async()=>{
+  const other=await sibling({});
+  const schemaVersion=(await editor.describe(table)).table.schemaVersion;
+  const field=fields['intake.contractNumber'];
+  const records=[{id:record,version:1,values:{[field]:'ＭＳ 001'}},{id:other.id,version:1,values:{[field]:'ms001'}}];
+  let token='';
+  await assert.rejects(editor.saveRecords(table,{schemaVersion,records},key()),e=>{
+    const detail=(e as {errors:{caseField:{token:string;row:number;cases:{id:string}[]}}}).errors.caseField;
+    assert.equal(detail.row,2);assert.equal(detail.cases[0].id,record);token=detail.token;
+    return code('CASE_CONTRACT_NUMBER_DUPLICATE')(e);
+  });
+  assert.equal((await db.case.findUniqueOrThrow({where:{id:record}})).version,1);
+  await editor.saveRecords(table,{schemaVersion,records:[records[0],{...records[1],duplicateReview:{token,reason:'核对同一份历史协议'}}]},key());
+  assert.equal(await db.operationLog.count({where:{action:'CASE_NUMBER_DUPLICATE_REVIEW'}}),1);
+  await db.caseContractNumber.create({data:{caseId:record,number:'MS002'}});
+  await assert.rejects(editor.saveRecord(table,other.id,{schemaVersion,version:2,values:{[field]:'ｍｓ 002'},
+    duplicateReview:{token,reason:'旧凭证'}},key()),code('CASE_CONTRACT_NUMBER_RESERVED'));
+});
+test('concurrent manual numbers cannot both save silently, placeholders remain usable',async()=>{
+  const other=await sibling({});
+  const schemaVersion=(await editor.describe(table)).table.schemaVersion;
+  const save=(id:string,value:string)=>editor.saveRecord(table,id,{version:1,schemaVersion,values:{[fields['intake.contractNumber']]:value}},key());
+  const results=await Promise.allSettled([save(record,'ABC-0001'),save(other.id,'abc-0001')]);
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+  assert.ok(results.some(r=>r.status==='rejected'&&code('CASE_CONTRACT_NUMBER_DUPLICATE')(r.reason)));
+  for(const value of ['咨询费','咨询费','—','—','ABC-001','2027ABC-0001']) await save((await sibling({})).id,value);
+});
+
+test('a duplicate warning never returns data outside case.read scope, or allows an official number override',async()=>{
+  const {CaseService}=await import('../../app/application/case/case-service');
+  const actor={...editor.actor,grants:editor.actor.grants.map(g=>g.permissionCode==='case.read'?{...g,scopeIds:[]}:g)};
+  const service=new CaseService(db,{actorUserId:actor.userId},actor);
+  const other=await sibling({contractNumber:'TEST-0101'});
+  await assert.rejects(service.updateCase(record,{version:1,intakeData:{contractNumber:'test-0101'}}),err=>{
+    const field=(err as {errors:{caseField:{cases:unknown[]}}}).errors.caseField;
+    assert.deepEqual(field.cases,[]);assert.ok(!JSON.stringify(field).includes(other.id));return true;
+  });
+  const customerId=other.customerId;
+  await db.contract.create({data:{contractNo:'TEST-0102',contractType:'FIRST_SIGN',title:'正式',status:'EFFECTIVE',customerId,createdBy:owner.actor.userId}});
+  await assert.rejects(service.updateCase(record,{version:1,intakeData:{contractNumber:'Ｔｅｓｔ-0102'}}),code('CASE_CONTRACT_NUMBER_RESERVED'));
+});
+test('linked legacy contract timestamps keep their UTC instant in the grid and user view filters',async()=>{
+  const actor=context(owner.actor.userId,true);
+  actor.permissionCodes.push('contract.read');
+  actor.grants.push({sourceType:'ROLE',sourceId:'fixture',permissionCode:'contract.read',resource:'contract',scopeIds:['ALL'],validUntil:null});
+  const service=new CollaborationService(db,actor);
+  const customerId=(await db.case.findUniqueOrThrow({where:{id:record}})).customerId;
+  const signDate=new Date('2026-11-30T16:00:03.000Z');
+  const contract=await db.contract.create({data:{contractNo:key(),contractType:'FIRST_SIGN',title:'合同',status:'EFFECTIVE',customerId,createdBy:owner.actor.userId,signDate}});
+  await db.case.update({where:{id:record},data:{contractId:contract.id}});
+  const fieldId=fields['intake.signedDate'];
+  const result=await service.query(table,{config:{filter:{fieldId,operator:'eq',value:'2026-12-01'}}});
+  assert.equal(new Date(String(result.records[0].values[fieldId])).toISOString(),signDate.toISOString());
+});

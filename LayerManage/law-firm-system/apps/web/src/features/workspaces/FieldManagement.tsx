@@ -1,3 +1,5 @@
+import { precisionOf, precisionOptions, supportsPrecision } from './date-precision';
+import { Select } from 'antd';
 import { CaseNumbering } from './CaseNumbering';
 import { useEffect, useState } from 'react';
 import { Alert, Button, Form, Input, Space, Spin, Tabs, Tag, Typography } from 'antd';
@@ -11,8 +13,8 @@ type Listing = { fields: ManagedField[]; version: number; superAdmin: boolean };
 type Report = { field: Field; version: number; blockers: string[]; token: string;
   impact: { activeRecords: number; recycledRecords: number; extensionRecords: number; revisions: number; undoEntries: number } };
 
-export function FieldManagement({ tableId, version, canManage, onCreate, onEdit, onChanged }: {
-  tableId: string; version: number; canManage: boolean; onCreate: () => void; onEdit: (field: Field) => void; onChanged: () => void;
+export function FieldManagement({ focusId, tableId, version, canManage, onCreate, onEdit, onChanged }: {
+  focusId?: string; tableId: string; version: number; canManage: boolean; onCreate: () => void; onEdit: (field: Field) => void; onChanged: () => void;
 }) {
   const [data, setData] = useState<Listing>();
   const [tab, setTab] = useState('active');
@@ -57,7 +59,7 @@ export function FieldManagement({ tableId, version, canManage, onCreate, onEdit,
     catch (e) { setError(errorMessage(e)); } finally { setBusy(false); }
   };
   if (!canManage) return <Alert type="info" title="需要表格管理权限才能配置、停用或恢复字段。" />;
-  const fields = data?.fields.filter(f => f.stopped === (tab === 'stopped')) ?? [];
+  const fields = data?.fields.filter(f => f.stopped === (tab === 'stopped')).sort((a,b)=>Number(b.id===focusId)-Number(a.id===focusId)) ?? [];
   return <>
     {numbering && <CaseNumbering onClose={() => setNumbering(false)} />}
     {error && <Alert type="error" title={error} showIcon />}
@@ -68,14 +70,14 @@ export function FieldManagement({ tableId, version, canManage, onCreate, onEdit,
     ]} />
     <Spin spinning={loading}>
       {!loading && !fields.length && <Typography.Text type="secondary">暂无{tab === 'stopped' ? '已停用' : '使用中'}字段</Typography.Text>}
-      {fields.map(field => <div key={field.id} className="workspace-field-row" style={{ alignItems: 'flex-start', gap: 12 }}>
+      {fields.map(field => <div key={field.id} className="workspace-field-row" data-focused={focusId===field.id} style={{ alignItems: 'flex-start', gap: 12 }}>
         <div style={{ minWidth: 0, flex: 1 }}><strong>{field.name}</strong><div><Typography.Text type="secondary">{fieldNames[field.type] || field.type}</Typography.Text> {field.system && <Tag>系统业务字段</Tag>}</div>
           {field.reason && <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: '4px 0 0' }}>{field.reason}</Typography.Paragraph>}
         </div>
         <Space wrap>
           <Button disabled={busy || field.stopped || field.system && !data?.superAdmin} onClick={() => {
             if (!field.system) { onEdit(field); return; }
-            form.setFieldsValue({ name: field.name, helpText: field.options.helpText ?? '' }); setPresentation(field);
+            form.setFieldsValue({ name: field.name, datePrecision: supportsPrecision(field.type)?precisionOf(field):undefined, helpText: field.options.helpText ?? '' }); setPresentation(field);
           }}>{field.system ? '展示配置' : '配置'}</Button>
           {data?.superAdmin && field.options.businessSource === 'CASES' && field.options.businessKey === 'caseNo' && <Button onClick={() => setNumbering(true)} disabled={busy}>编号规则</Button>}
           <Button danger={!field.stopped} disabled={busy || !field.stopped && field.core || field.system && !data?.superAdmin}
@@ -102,7 +104,9 @@ export function FieldManagement({ tableId, version, canManage, onCreate, onEdit,
     <Modal open={!!presentation} title="系统业务字段展示配置" onCancel={() => { if (!busy) setPresentation(undefined); }} onOk={() => void savePresentation()} confirmLoading={busy} okText="保存" cancelText="取消">
       {error && <Alert type="error" title={error} />}
       <Form form={form} layout="vertical"><Form.Item name="name" label="显示名称" rules={[{ required: true, whitespace: true }]}><Input maxLength={100} /></Form.Item>
-        <Form.Item name="helpText" label="填写说明"><Input.TextArea maxLength={1000} rows={3} /></Form.Item></Form>
+        {presentation && supportsPrecision(presentation.type) && !presentation.options.hrPartialDate &&
+          <Form.Item name="datePrecision" label="默认日期格式"><Select options={precisionOptions} /></Form.Item>}
+        <Form.Item name="helpText"  label="填写说明"><Input.TextArea maxLength={1000} rows={3} /></Form.Item></Form>
     </Modal>
   </>;
 }

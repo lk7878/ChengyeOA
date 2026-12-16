@@ -813,14 +813,16 @@ export class ContractService {
             if (!upstream || upstream.customerId !== data.customerId) throw new MasterDataError('LIFECYCLE_NEGOTIATION_UNAVAILABLE', 404);
             if (upstream.status !== 'SIGNED') throw new MasterDataError('LIFECYCLE_NEGOTIATION_NOT_SIGNED', 409);
           }
+          const { lockContractNumbers, numberConflicts } = await import('../case/registration-number');
+          await lockContractNumbers(tx);
+          // Skip occupied serials inside the transaction so a manual entry cannot stall the sequence.
+          let contractNo = await nextContractNo(tx, numberInput);
+          while ((await numberConflicts(tx, contractNo, '')).length)
+            contractNo = await nextContractNo(tx, numberInput);
           const contract = await tx.contract.create({
             data: {
               ...data,
-              contractNo: await nextContractNo(tx, {
-                contractType: numberInput.contractType,
-                branchCode: numberInput.branchCode,
-                teamCode: numberInput.teamCode,
-              }),
+              contractNo,
             },
           });
           const payload: ContractCreatedV1 = {

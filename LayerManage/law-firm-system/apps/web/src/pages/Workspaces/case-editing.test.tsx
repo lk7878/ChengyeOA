@@ -11,6 +11,7 @@ vi.mock('@/features/workspaces/api', () => ({
   patch: vi.fn(),
   errorMessage: () => '失败',
   errorStatus: () => 500,
+  isCaseFieldError: () => false,
   streamEvents: vi.fn(() => new Promise(() => {})),
 }));
 afterEach(() => {
@@ -182,6 +183,7 @@ test.each(['CASES', 'CONTRACTS', 'FOLLOWS'])('%s detail keeps edited core-field 
     ),
   );
   const confirm = vi.spyOn(Modal, 'confirm').mockReturnValue({ destroy: vi.fn(), update: vi.fn() });
+  fireEvent.click(await screen.findByRole('button', { name: '更多操作' }));
   fireEvent.click(await screen.findByRole('button', { name: /^删\s*除$/ }));
   expect(confirm).toHaveBeenCalledOnce();
   const config = confirm.mock.calls[0][0];

@@ -1,3 +1,4 @@
+import { dateText, precisionOf, supportsPrecision } from './date-precision';
 import { FORMULA_KEYS } from '@/pages/Case/intake-contract';
 export const isCasePercent = (field: Field) =>
   field.options.businessSource === 'CASES' &&
@@ -56,15 +57,12 @@ export function displayValue(field: Field, value: unknown, directory: Directory)
   if(field.options.businessKey==='receiptDetails') return (Array.isArray(value)?value.length:0)+' 笔收款';
   if (value === null || value === undefined || value === '') return '';
 
-  if (field.options.dateOnly || ['领取日期', '日期'].includes(field.options.inventoryKey || '')) return formatBusinessDate(value).slice(0, 10).replace(/-/g, '/');
-  if (field.options.dateMinute) return formatBusinessDate(value).slice(0,16).replace(/-/g,'/');
+  if (supportsPrecision(field.type) || field.options.dateOnly || field.options.dateMinute)
+    return dateText(value, precisionOf(field));
   if (field.options.numberFormat === 'CNY') return formatMoney(value);
   if (field.type === 'CURRENCY') return formatMoney(value);
   if (isCasePercent(field)) return `${Number(value)}%`;
-  if (['DATETIME', 'CREATED_AT', 'UPDATED_AT'].includes(field.type) && (['CASES','FOLLOWS'].includes(field.options.businessSource || '') || field.options.lifecycleKey))
-    return formatBusinessDate(value).replace(/-/g, '/').slice(0, 16);
-  if (['DATE', 'DATETIME', 'CREATED_AT', 'UPDATED_AT'].includes(field.type))
-    return formatBusinessDate(value, field.type === 'DATE');
+  if (field.type === 'DATE') return formatBusinessDate(value, true);
   if (field.options.businessSource === 'INVOICES' && field.options.businessKey === 'status')
     return invoiceStatusLabels[String(value)] || String(value);
   if (field.options.businessSource === 'REFUNDS' && field.options.businessKey === 'status')

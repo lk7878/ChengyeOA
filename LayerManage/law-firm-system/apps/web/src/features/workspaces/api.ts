@@ -184,11 +184,16 @@ const messages: Record<string, string> = {
 };
 export function errorMessage(error: unknown): string {
   const e = error as { response?: { data?: { message?: string } }; message?: string };
+  const field=(error as {response?:{data?:{errors?:{caseField?:{row?:number;message:string}}}}}).response?.data?.errors?.caseField;
+  if (field) return (field.row ? '第 '+field.row+' 行 · ' : '') + field.message;
   const code = e.response?.data?.message || e.message || '';
   return (
     messages[code] ||
     (code.startsWith('COLLAB_') ? '操作未通过校验，请检查字段和权限。' : '请求未完成，请检查连接后重试。')
   );
+}
+export function isCaseFieldError(error: unknown) {
+  return !!(error as {response?:{data?:{errors?:{caseField?:unknown}}}}).response?.data?.errors?.caseField;
 }
 export function errorStatus(error: unknown): number | undefined {
   return (error as { response?: { status?: number } }).response?.status;

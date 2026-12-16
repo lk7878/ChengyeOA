@@ -5,7 +5,7 @@ import AttachmentItem from './AttachmentItem';
 import ContractAttachmentDetails from './ContractAttachmentDetails';
 import FieldInput from './FieldInput';
 import { displayValue, fieldHint } from './display-value';
-import { errorMessage, errorStatus, get, post } from './api';
+import { errorMessage, isCaseFieldError, errorStatus, get, post } from './api';
 import type { Directory, Field, RecordDetail, RecordRow } from './types';
 
 export default function GridCell({
@@ -84,7 +84,7 @@ export default function GridCell({
       onSaved();
     } catch (e) {
       message.error(errorMessage(e));
-      if (errorStatus(e) === 409) {
+      if (!isCaseFieldError(e) && errorStatus(e) === 409) {
         try {
           const latest = await get<RecordDetail>('/tables/' + tableId + '/records/' + row.id);
           onConflict(draft.value, latest.record);

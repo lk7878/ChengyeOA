@@ -1,3 +1,4 @@
+import { beijingTime } from '@/features/workspaces/date-precision';
 import { useEffect, useState } from 'react';
 import type { FormInstance } from 'antd';
 import dayjs from 'dayjs';
@@ -32,7 +33,7 @@ export function useContractIntake(
             intakeData: {
               ...form.getFieldValue('intakeData'),
               ...(syncIdentity ? { contractNumber: contract.contractNo } : {}),
-              signedDate: contract.signDate ? dayjs(contract.signDate) : null,
+              signedDate: contract.signDate ? dayjs(beijingTime(contract.signDate)) : null,
               region: customer.address ?? '',
               customerPhone: customer.phone ?? '',
             },

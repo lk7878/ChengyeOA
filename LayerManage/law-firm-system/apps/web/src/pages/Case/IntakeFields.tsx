@@ -1,3 +1,4 @@
+import { precisionOf } from '@/features/workspaces/date-precision';
 import type { ReactNode } from 'react';
 import CaseSourceSelect from './CaseSourceSelect';
 import type { Field } from '@/features/workspaces/types';
@@ -53,6 +54,7 @@ export default function IntakeFields({
                   return <Col key={key} xs={24} md={12}><Form.Item label={column.name}><Input disabled value="******" aria-label={column.name}/></Form.Item></Col>;
                 if (key === 'businessDepartment' && businessDepartment)
                   return <Col key={key} xs={24} md={12}>{businessDepartment}</Col>;
+                const precision = precisionOf(column,'intake.'+key);
                 const locked=column?.writable===false || (contractLinked && ['signedDate','contractNumber','region','customerPhone'].includes(key));
                 return (
                   <Col xs={24} md={kind === 'textarea' ? 24 : 12} key={key}>
@@ -77,8 +79,8 @@ export default function IntakeFields({
                       ) : kind === 'datetime' ? (
                         <DatePicker
                           disabled={locked}
-                          showTime
-                          format="YYYY/MM/DD HH:mm"
+                          showTime={precision === 'date' ? false : {format: precision === 'minute' ? 'HH:mm' : 'HH:mm:ss'}}
+                          format={{date:'YYYY/MM/DD',minute:'YYYY/MM/DD HH:mm',second:'YYYY/MM/DD HH:mm:ss'}[precision]}
                           aria-label={label}
                           style={{ width: '100%' }}
                         />

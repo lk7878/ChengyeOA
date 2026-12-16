@@ -91,6 +91,23 @@ request.interceptors.response.use(
     const config = error.config as (InternalAxiosRequestConfig & AppRequestConfig) | undefined;
     const response = error.response as { status: number; data?: { message?: string; errors?: HighRiskChallenge } } | undefined;
     const code = response?.data?.message;
+    if (code === 'CASE_CONTRACT_NUMBER_DUPLICATE' && config && !inPreviewFrame && response?.status === 409) {
+      const warning = (response.data?.errors as {caseField?: import('@/features/workspaces/duplicate-number').DuplicateWarning})?.caseField;
+      if (warning?.token) {
+        const body = typeof config.data === 'string' ? JSON.parse(config.data) : config.data;
+        const row = warning.row ? body?.records?.[warning.row - 1] : body;
+        if (row && row.duplicateReview?.token !== warning.token) {
+          const { confirmDuplicate } = await import('@/features/workspaces/duplicate-number');
+          const reason = await confirmDuplicate(warning);
+          if (reason) {
+            row.duplicateReview = {token: warning.token, reason};
+            config.data = body;
+            return request(config);
+          }
+        }
+        return Promise.reject(error);
+      }
+    }
     if (code === 'STEP_UP_REQUIRED' && response?.data?.errors?.purpose === 'ADMIN_HIGH_RISK'
       && config && !config._riskRetry && !inPreviewFrame) {
       const token = await verifyHighRiskRequest(response.data.errors);

@@ -15,6 +15,8 @@ import { CASE_FIELD_ORDER, FORMULA_KEYS, INTAKE_FIELDS, CaseIntake } from './int
 import { notifyDeliveryChange } from '../collaboration/delivery-change';
 import { sopTaskScope } from '../sop/execution-scope';
 import { buildOrganizationScopeWhere } from '../authorization/resource-scope-resolvers';
+import { createHash as hashNumber } from 'node:crypto';
+import { contractKey, lockContractNumbers, numberConflicts } from './registration-number';
 import { buildCaseScopeWhere, requireCaseAccess, withAuthorizedCaseFiles } from './case-scope';
 // SPEC-033 Task 2: case-service —— 案件生命周期（create/update/list/get/close）。
 // 形态镜像 finance/cost-service：3 参构造 (prisma, actor, authorizationContext)；
@@ -60,6 +62,33 @@ const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 100;
 
 export class CaseService {
+  private async reviewNumber(tx: Prisma.TransactionClient, id: string, value: string | undefined,
+    previous: string | undefined, review: unknown) {
+    const key = contractKey(value);
+    if (!key || key === contractKey(previous)) return;
+    await lockContractNumbers(tx);
+    const hits = await numberConflicts(tx, key, id);
+    if (!hits.length) return;
+    const path = 'intakeData.contractNumber';
+    if (hits.some(h => h.kind !== 'manual')) throw new MasterDataError('CASE_CONTRACT_NUMBER_RESERVED', 409,
+      { caseField: { path, message: '该编号已用于正式合同或已保留，请核对原合同，不能手填重号。' } });
+    const token = hashNumber('sha256').update(JSON.stringify([this.actor.actorUserId,key,hits])).digest('hex');
+    const confirmation = review as { token?: string; reason?: string } | undefined;
+    const reason = typeof confirmation?.reason === 'string' ? confirmation.reason.trim() : '';
+    if (confirmation?.token === token && reason && reason.length <= 300) {
+      await tx.operationLog.create({ data: { userId: this.actor.actorUserId, action: 'CASE_NUMBER_DUPLICATE_REVIEW',
+        targetType: 'CASE', targetId: id, newValues: JSON.stringify({ reason, token }) } });
+      return;
+    }
+    const cases = this.authorizationContext.permissionCodes.includes('case.read') ? await tx.case.findMany({
+      where: { AND: [{ id: { in: hits.map(h => h.id) } }, await buildCaseScopeWhere(this.prisma, this.authorizationContext, 'case.read', tx)] },
+      select: { id: true, caseNo: true }, take: 5,
+    }) : [];
+    throw new MasterDataError('CASE_CONTRACT_NUMBER_DUPLICATE', 409, { caseField: {
+      path, token, cases, message: cases.length ? '合同编号与其他案件重复，请核对。' : '合同编号重复，请联系管理员核对。',
+    } });
+  }
+
   private async validateIntakeUsers(intake: CaseIntake | undefined, previous: CaseIntake = {}) {
     const ids = [...new Set(INTAKE_FIELDS.filter(f => f[2] === 'user' && f[0] !== 'handlingLawyer').map(([key]) => intake?.[key] && intake[key] !== previous[key] ? intake[key] : undefined).filter((id): id is string => !!id))];
     if (ids.length && await this.prisma.employee.count({ where: { id: { in: ids } } }) !== ids.length) throw new MasterDataError('VALIDATION_FAILED', 400);
@@ -289,7 +318,7 @@ export class CaseService {
       'idempotencyKey','workspaceId','worksheetId','worksheetValues',
       'branchId',
       'intakeData',
-      'conflictReview',
+      'duplicateReview', 'conflictReview',
       'attachments',
       'title',
       'customerId',
@@ -403,6 +432,7 @@ export class CaseService {
           if (linkedCustomer.address) intakeData.region = linkedCustomer.address;
         }
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(713427891)`;
+        if (!contractId) await this.reviewNumber(tx, caseId, intakeData.contractNumber, undefined, input.duplicateReview);
         const risk = await screenParties(tx, undefined, customerId, intakeData, !!contractId);
         const caseNo = await allocateCaseNumber(tx, caseId, branchId);
         const created = await tx.case.create({
@@ -485,7 +515,7 @@ export class CaseService {
       'customerId',
       'fee',
       'intakeData',
-      'conflictReview',
+      'duplicateReview', 'conflictReview',
       'attachments',
       'removeAttachmentIds',
       'title',
@@ -615,6 +645,8 @@ export class CaseService {
           if (intakeData?.handlingLawyer && intakeData.handlingLawyer !== previousIntake.handlingLawyer)
             await checkHandlingLawyer(tx, intakeData.handlingLawyer, worksheetOrganizationId ?? currentCase.branchId);
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(713427891)`;
+          if (!currentCase.contractId && intakeData)
+            await this.reviewNumber(tx, id, intakeData.contractNumber, previousIntake.contractNumber, input.duplicateReview);
           const risk = await screenParties(tx, id, customerId ?? currentCase.customerId,
             (data.intakeData ?? currentCase.intakeData ?? {}) as CaseIntake, !!currentCase.contractId);
           await verifyConflictReview(tx, this.actor.actorUserId, id, risk, input.conflictReview);

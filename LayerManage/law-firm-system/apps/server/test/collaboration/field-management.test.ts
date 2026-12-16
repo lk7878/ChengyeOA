@@ -234,3 +234,37 @@ test('permanent file-field deletion checks only its own values and rechecks actu
   assert.deepEqual((await db.collabRecord.findUniqueOrThrow({ where: { id: saved.id } })).values[other.id], [file.id]);
   assert.deepEqual(await db.collabAttachment.findUniqueOrThrow({ where: { id: file.id } }), file);
 });
+
+test('place fields in the chosen view, keep the physical title and validate color/precision permissions', async()=>{
+  const shared=(await admin.describe(tableId)).views.find(v=>v.isDefault)!;
+  const insert=async(name:string,side:string,viewVersion:number)=>admin.saveField(tableId,undefined,{
+    name,type:'DATETIME',options:{datePrecision:'date'},version:await version(),placement:{anchor:titleId,side,viewId:shared.id,viewVersion}
+  },randomUUID());
+  const left=await insert('左列','left',shared.version);
+  await assert.rejects(insert('旧版','right',shared.version),/COLLAB_VIEW_CONFLICT/);
+  const right=await insert('右列','right',shared.version+1);
+  const current=(await admin.describe(tableId)).views.find(v=>v.id===shared.id)!;
+  assert.deepEqual(current.config.visibleFields?.slice(0,3),[left.id,titleId,right.id]);
+  assert.equal((await db.collabField.findUniqueOrThrow({where:{id:titleId}})).position,0);
+  const config={...current.config,colors:{[left.id]:'amber'},datePrecision:{[right.id]:'second'}};
+  await assert.rejects(reader.saveView(tableId,current.id,{version:current.version,config},randomUUID()),/COLLAB_FORBIDDEN/);
+  await assert.rejects(admin.saveView(tableId,current.id,{version:current.version,config:{colors:{[left.id]:'url(x)'}}},randomUUID()),/COLLAB_INVALID_OPTION/);
+  await admin.saveView(tableId,current.id,{version:current.version,config},randomUUID());
+  assert.deepEqual((await admin.describe(tableId)).views.find(v=>v.id===shared.id)?.config.colors,config.colors);
+});
+
+test('field format defaults are super-admin only and personal date precision is isolated',async()=>{
+  const date=await db.collabField.create({data:{tableId,name:'签约日期',type:'DATETIME',position:9,
+    options:{businessKey:'intake.signedDate',businessSource:'CASES'}}});
+  const body={action:'presentation',version:await version(),name:'合同签约日期',datePrecision:'second'};
+  await assert.rejects(manager.changeField(tableId,date.id,body,randomUUID()),/COLLAB_FORBIDDEN/);
+  await admin.changeField(tableId,date.id,body,randomUUID());
+  const personal=await reader.saveView(tableId,undefined,{name:'个人核对',type:'GRID',shared:false,
+    config:{colors:{[date.id]:'green'},datePrecision:{[date.id]:'date'}}},randomUUID());
+  const result=await reader.describe(tableId);
+  assert.equal(result.views.find(v=>v.id===personal.id)?.config.datePrecision?.[date.id],'date');
+  assert.equal((result.fields.find(f=>f.id===date.id)?.options as {datePrecision:string}).datePrecision,'second');
+  assert.ok(!(await admin.describe(tableId)).views.some(v=>v.id===personal.id));
+  await assert.rejects(admin.saveField(tableId,undefined,{version:await version(),name:'禁止插入',type:'TEXT',
+    placement:{viewId:personal.id,anchor:date.id,viewVersion:1,side:'left'}},randomUUID()),/COLLAB_FORBIDDEN/);
+});

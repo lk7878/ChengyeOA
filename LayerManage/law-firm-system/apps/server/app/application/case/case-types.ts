@@ -29,6 +29,7 @@ export const CASE_COMMUNICATION_TYPES = ['PHONE', 'MEETING', 'WECHAT', 'EMAIL', 
 export type CaseCommunicationType = (typeof CASE_COMMUNICATION_TYPES)[number];
 
 export interface CreateCaseInput {
+  duplicateReview?: unknown;
   idempotencyKey?: string;
   workspaceId?: string;
   worksheetId?:string;
@@ -49,6 +50,7 @@ export interface CreateCaseInput {
 }
 
 export interface UpdateCaseInput {
+  duplicateReview?: unknown;
   customerId?: string;
   fee?: string;
   intakeData?: CaseIntake;
