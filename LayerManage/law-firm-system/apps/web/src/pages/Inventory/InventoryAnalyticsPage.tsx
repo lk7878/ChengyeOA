@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Button, Card, Col, Input, Row, Select, Space, Statistic } from 'antd';
+import { Alert, Button, Card, Checkbox, Col, Input, Row, Select, Space, Statistic } from 'antd';
 import { Link, useLocation } from 'react-router';
 import Table from '@/components/ResizableTable';
 import {
@@ -118,6 +118,7 @@ export default function InventoryAnalyticsPage() {
     };
   }, [load, invalidate, queryVersion]);
 
+  const [showCode, setShowCode] = useState(false);
   const [busy, setBusy] = useState(false);
   const exportRows = async () => {
     setBusy(true);
@@ -131,17 +132,24 @@ export default function InventoryAnalyticsPage() {
     }
   };
   const customizedOnly = isDashboard && filters.kind === 'CUSTOMIZED';
+  const supportsCodes = fixedKind === 'OFFICE' || (isDashboard && !customizedOnly);
+  const textCell = (value?: string) => value || '—';
   const columns = [
     {
       title: '物品名称',
       dataIndex: 'itemName',
-      width: 200,
-      render: (name: string, row: InventoryRow) => row.itemId ? <Link to={row.baseId?'/inventory/control?base='+row.baseId:'/inventory/items/'+row.itemId}>{name}</Link> : name,
+      width: 144,
+      render: (name: string, row: InventoryRow) => {
+        const label = row.specification && row.specification !== '无' ? name + ' / ' + row.specification : name;
+        return row.itemId ? <Link title={row.code ? '物品编码：' + row.code : undefined}
+          to={row.baseId ? '/inventory/control?base=' + row.baseId : '/inventory/items/' + row.itemId}>{label}</Link> : label;
+      },
     },
-    ...(!isDashboard && filters.groupBy === 'employee' ? [{ title: '领用人', dataIndex: 'employeeName', width: 130 }] : []),
-    ...(!isDashboard && ['organization','employee'].includes(String(filters.groupBy || '')) ? [{ title: '领用组织', dataIndex: 'organizationPath', width: 300 }] : []),
-    { title: '领用数量', dataIndex: 'quantity', width: 120, render: quantityText },
-    { title: '单位', dataIndex: 'unit', width: 80 },
+    ...(supportsCodes && showCode ? [{ title: '物品编码', dataIndex: 'code', width: 210, ellipsis: true, render: textCell }] : []),
+    { title: '领用人', dataIndex: 'employeeName', width: 118, ellipsis: true, render: textCell },
+    { title: '领用组织', dataIndex: 'organizationPath', width: 180, ellipsis: true, render: textCell },
+    { title: '领用数量', dataIndex: 'quantity', width: 110, render: quantityText },
+    { title: '单位', dataIndex: 'unit', width: 76 },
     { title: '领用笔数', dataIndex: 'count', width: 110 },
   ];
   return (
@@ -151,7 +159,7 @@ export default function InventoryAnalyticsPage() {
       <Space wrap style={{ marginBottom: 16 }}>
         <Input
           aria-label="物品查询"
-          placeholder="物品名称、领用人或部门"
+          placeholder={supportsCodes ? '名称、编码、领用人或部门' : '物品名称、领用人或部门'}
           value={draftFilters.keyword || ''}
           onChange={(e) => setDraftFilters({ ...draftFilters, keyword: e.target.value })}
           style={{ width: 240 }}
@@ -217,6 +225,7 @@ export default function InventoryAnalyticsPage() {
           重置
         </Button>
         <Button onClick={() => void load()}>刷新</Button>
+        {supportsCodes && <Checkbox checked={showCode} onChange={e => setShowCode(e.target.checked)}>显示物品编码</Checkbox>}
         {!isDashboard && has('inventory.export') && (
           <Button loading={busy} onClick={() => void exportRows()}>
             导出当前筛选

@@ -5,8 +5,8 @@ import { CollaborationService } from '../collaboration/collaboration-service';
 import { worksheetStatistics } from './worksheet-statistics';
 
 type Group = {
-  id: string; baseId: string; itemId: string; itemName: string; kind: string; unit: string;
-  employeeName: string | null; departments: Set<string>; quantity: Prisma.Decimal; count: number;
+  id: string; baseId: string; itemId: string; itemName: string; code: string; specification: string; kind: string; unit: string;
+  people: Map<string, string>; departments: Set<string>; quantity: Prisma.Decimal; count: number;
 };
 
 export async function stockStatistics(db: PrismaClient, actor: AuthorizationContext, q: Record<string,string>,
@@ -78,17 +78,26 @@ export async function stockStatistics(db: PrismaClient, actor: AuthorizationCont
       : dimension === 'organization' ? m.organizationId || m.organizationPath : null;
     const id = JSON.stringify([item.id, group]);
     const row = groups.get(id) ?? {
-      id, baseId: item.baseId!, itemId: item.id, itemName: `${item.name} / ${item.specification || '无'}（${item.code}）`,
-      kind: item.kind, unit: item.unit, employeeName: dimension === 'employee' ? m.employeeName || '未登记领用人' : null,
+      id, baseId: item.baseId!, itemId: item.id, itemName: item.name, code: item.code, specification: item.specification || '',
+      kind: item.kind, unit: item.unit, people: new Map<string, string>(),
       departments: new Set<string>(), quantity: new Prisma.Decimal(0), count: 0,
     };
-    if (dimension === 'organization' || dimension === 'employee') row.departments.add(label);
+    // Keep the most recent name per employee. Different employees may have the same name.
+    const personId = m.employeeId || m.id;
+    if (!row.people.has(personId)) row.people.set(personId, m.employeeName || '未登记领用人');
+    row.departments.add(label);
     row.quantity = row.quantity.sub(m.quantity);
     row.count++;
     groups.set(id, row);
   }
   const list = [...groups.values()].sort((a,b) => b.count - a.count || a.id.localeCompare(b.id))
-    .map(({departments, ...row}) => ({...row, organizationPath: [...departments].join('、') || null, quantity: row.quantity.toString()}));
+    .map(({people, departments, ...row}) => {
+      const names = new Map<string, number>();
+      for (const name of people.values()) names.set(name, (names.get(name) || 0) + 1);
+      const employeeName = [...names].map(([name, n]) => n === 1 ? name :
+        name === '未登记领用人' ? name + '（' + n + '笔）' : name + '（' + n + '人同名）').join('、');
+      return { ...row, employeeName, organizationPath: [...departments].join('、'), quantity: row.quantity.toString() };
+    });
   const custom = dashboardOnly && q.kind !== 'OFFICE' && !q.itemId && !q.employeeId && !q.organizationId
     ? await worksheetStatistics(db, actor, { kind: 'CUSTOMIZED', groupBy: 'item', from: q.from, to: q.to,
         keyword, skip: 0, take: 10000, exporting })

@@ -112,6 +112,9 @@ test('worksheet statistics unpivot both registers, filter dates and text, update
   assert.equal(result.total, 2);
   assert.equal(result.list.find((r) => r.itemName === '档案袋')?.quantity, '13');
   assert.equal(result.list.find((r) => r.itemName === '档案袋')?.count, 2);
+  const bag = result.list.find(r => r.itemName === '档案袋')!;
+  assert.deepEqual(String(bag.employeeName).split('、').sort(), ['张三','李四'].sort());
+  assert.deepEqual(String(bag.organizationPath).split('、').sort(), ['律师部','行政后勤'].sort());
   assert.equal((await stats(owner, { kind: 'OFFICE' })).list[0].quantity, '5');
   assert.equal((await stats(owner, { keyword: '张三', groupBy: 'employee' })).list.length, 3);
   assert.equal(
@@ -159,6 +162,11 @@ test('statistics and dashboards respect own-row scope, hidden columns, revocatio
   const exporter = new InventoryService(db, { actorUserId: reader.userId }, exportRestricted);
   const exported = await exporter.export({view:'worksheet-statistics'});
   assert.ok(!exported.csv.includes('档案袋'));
+  await db.collabMember.updateMany({where:{principalId:readerRole},data:{hiddenFields:[t.f['领用人']]}});
+  const masked = (await stats(reader)).list;
+  assert.ok(masked.length > 0 && masked.every(r=>r.employeeName === null));
+  assert.equal((await stats(reader,{keyword:'本人'})).total,0);
+  await db.collabMember.updateMany({where:{principalId:readerRole},data:{hiddenFields:[]}});
 
   const d = await new AnalyticsService(db, owner).save({ name: '共享看板', shared: true, widgets: [w] });
   assert.equal((await analytics.list())[0].id, d.id);

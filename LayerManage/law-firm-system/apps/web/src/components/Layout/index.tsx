@@ -1,3 +1,4 @@
+import ContextSidebar from './ContextSidebar';
 import ChangePasswordDialog from '@/features/auth/components/ChangePasswordDialog';
 import HighRiskOperationDialog from '@/features/auth/components/HighRiskOperationDialog';
 import BusinessNavigation from '@/features/navigation/BusinessNavigation';
@@ -80,6 +81,7 @@ export default function MainLayout({ children }: { children: ReactNode }) {
   const area = areas.find((item) => item.id === current?.area) || areas[0];
   const available = visibleEntries(authorization, area.id).filter((item) => item.path !== area.path);
   const groups = [...new Set(available.map((item) => item.group))];
+  const directoryKey = `chengye:directory-width:${authorization?.userId ?? userInfo?.id ?? 'guest'}:${area.id}`;
   const context = current && current.area !== 'drive' && !current.global && !businessEditor;
   const closeNavigation = () => setDrawer(false);
   const globalNav = (
@@ -233,7 +235,7 @@ export default function MainLayout({ children }: { children: ReactNode }) {
               onClick={() => setExpanded((value) => !value)}
             />
           </aside>
-          {context && !contextHidden && <aside className="unified-context">{contextNav}</aside>}
+          {context && !contextHidden && <ContextSidebar key={directoryKey} storageKey={directoryKey}>{contextNav}</ContextSidebar>}
           <div className="unified-content">
             {context && (
               <div className="unified-context-toggle">

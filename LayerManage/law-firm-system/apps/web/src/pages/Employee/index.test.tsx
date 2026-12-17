@@ -49,7 +49,7 @@ test('filters the employee page and loads organization-driven positions when cre
   fireEvent.click(screen.getByRole('button', { name: /新增员工/ }));
   fireEvent.mouseDown(screen.getByLabelText('主组织'));
   fireEvent.change(screen.getByLabelText('主组织'), { target: { value: '北京分所' } });
-  fireEvent.click(await screen.findByText('重庆承业律师事务所/北京分所', { selector: '.ant-select-item-option-content' }));
+  fireEvent.click(await screen.findByText('北京分所', { selector: '.ant-select-item-option-content' }));
   await waitFor(() => expect(masterDataApi.positions.list).toHaveBeenCalledWith({ organizationId: 'branch', status: 'ENABLED' }));
   expect(screen.getByLabelText('主岗位')).toBeEnabled();
 });
@@ -217,4 +217,30 @@ test('HR create link opens employee creation without making an employee',async()
   render(<MemoryRouter initialEntries={['/org/employees?action=create']}><EmployeePage /></MemoryRouter>);
   expect(await screen.findByText('新增员工',{selector:'.ant-modal-title'})).toBeInTheDocument();
   expect(masterDataApi.employees.create).not.toHaveBeenCalled();
+});
+
+test('employee filter distinguishes offices, searches full paths, and submits the authorized department ID', async () => {
+  const office = (id: string, name: string, isHeadquarters: boolean): OrganizationNode => ({
+    ...organization, id, name, isHeadquarters, children: [
+      { ...organization, id: id+'-law', name: '律师部', parentId: id, type: 'DEPARTMENT' },
+      { ...organization, id: id+'-admin', name: '行政部', parentId: id, type: 'DEPARTMENT' },
+    ],
+  });
+  const root: OrganizationNode = { ...organization, id:'root', type:'FIRM', parentId:null, name:'示例律师事务所',
+    children:[office('hq','示例律师事务所（总所）',true),office('cd','示例（成都）律师事务所',false)] };
+  vi.mocked(masterDataApi.organizations.options).mockResolvedValue({code:200,message:'success',data:[root]});
+  const employee = {...detail, primaryAssignment:{...detail.primaryAssignment!, organizationId:'hq-law'}};
+  vi.mocked(masterDataApi.employees.list).mockResolvedValue({code:200,message:'success',data:{list:[employee],pagination:{page:1,pageSize:20,total:1,totalPages:1}}});
+  render(<MemoryRouter><EmployeePage /></MemoryRouter>);
+  expect(await screen.findByText('总所/律师部')).toHaveAttribute('title','示例律师事务所/示例律师事务所（总所）/律师部');
+  const select = screen.getByLabelText('组织筛选');
+  fireEvent.mouseDown(select);
+  const option = {selector:'.ant-select-item-option-content'};
+  expect(await screen.findByText('总所/行政部',option)).toBeInTheDocument();
+  expect(screen.getByText('成都分所/律师部',option)).toBeInTheDocument();
+  fireEvent.change(select,{target:{value:'示例（成都）律师事务所/律师部'}});
+  await waitFor(()=>expect(screen.queryByText('总所/行政部',option)).toBeNull());
+  fireEvent.click(screen.getByText('成都分所/律师部',option));
+  fireEvent.click(screen.getByRole('button',{name:/查\s*询/}));
+  await waitFor(()=>expect(masterDataApi.employees.list).toHaveBeenLastCalledWith(expect.objectContaining({organizationId:'cd-law'})));
 });

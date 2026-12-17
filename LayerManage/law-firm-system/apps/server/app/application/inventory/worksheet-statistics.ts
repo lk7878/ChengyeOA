@@ -78,10 +78,13 @@ export async function worksheetStatistics(
     }
   }
   if (!branches.length) return { total: 0, list: [] };
+  // Aggregate only values already admitted by field and row permissions above.
+  const people = Prisma.sql`string_agg(DISTINCT NULLIF(person,''), '、' ORDER BY NULLIF(person,''))`;
+  const departments = Prisma.sql`string_agg(DISTINCT NULLIF(department,''), '、' ORDER BY NULLIF(department,''))`;
   const person = options.groupBy === 'employee' ? Prisma.sql`person` : Prisma.sql`NULL::text`;
   const department = options.groupBy === 'organization' ? Prisma.sql`department` : Prisma.sql`NULL::text`;
   const query = Prisma.sql`WITH details AS (${Prisma.join(branches, ' UNION ALL ')}), grouped AS (
-    SELECT kind, "itemName", ${person} AS "employeeName", ${department} AS "organizationPath",
+    SELECT kind, "itemName", ${people} AS "employeeName", ${departments} AS "organizationPath",
       sum(quantity)::text AS quantity, count(*)::int AS count
     FROM details WHERE ${options.keyword ? Prisma.sql`strpos(lower(concat_ws(' ',"itemName",person,department)),lower(${options.keyword}))>0` : Prisma.sql`TRUE`}
     GROUP BY kind, "itemName", ${person}, ${department})

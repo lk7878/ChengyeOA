@@ -129,3 +129,19 @@ test('a table create grant does not open the global create route', () => {
   show('/cases/new');
   expect(screen.getByText('无权访问此页面')).toBeInTheDocument();
 });
+
+test('desktop directory width is adjustable, restored per area and resettable', () => {
+  const first=show('/apps');
+  const separator=()=>screen.getByRole('separator',{name:'调整区域目录宽度'});
+  const initial=Number(separator().getAttribute('aria-valuenow'));
+  fireEvent.keyDown(separator(),{key:'ArrowRight'});
+  expect(separator()).toHaveAttribute('aria-valuenow',String(initial+16));
+  first.unmount();
+  const other=show('/');
+  expect(separator()).toHaveAttribute('aria-valuenow',String(initial));
+  other.unmount();
+  show('/apps');
+  expect(separator()).toHaveAttribute('aria-valuenow',String(initial+16));
+  fireEvent.doubleClick(separator());
+  expect(separator()).toHaveAttribute('aria-valuenow',String(initial));
+});

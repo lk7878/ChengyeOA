@@ -1,3 +1,4 @@
+import { employeeOrganizationSearch } from '../organization-utils';
 import { Form, Input, Select } from 'antd';
 import type { FormInstance } from 'antd';
 import { employeeNoRules, normalizeCode, textRules } from '../form-rules';
@@ -30,7 +31,7 @@ export default function EmployeeForm({ form, editing = false, organizations, pos
     } }]}><Select mode="tags" tokenSeparators={[',']} placeholder="输入专业方向后回车" /></Form.Item>
     {!editing && <>
       <Form.Item name="entryDate" label="入职日期" rules={[{ required: true }]}><Input type="date" /></Form.Item>
-      <Form.Item name="primaryOrganizationId" label="主组织" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={organizations} onChange={onOrganizationChange} /></Form.Item>
+      <Form.Item name="primaryOrganizationId" label="主组织" rules={[{ required: true }]}><Select showSearch={employeeOrganizationSearch} options={organizations} onChange={onOrganizationChange} /></Form.Item>
       <Form.Item name="primaryPositionId" label="主岗位" rules={[{ required: true }]}><Select showSearch disabled={!primaryOrganizationId} options={positions} /></Form.Item>
     </>}
   </Form>;

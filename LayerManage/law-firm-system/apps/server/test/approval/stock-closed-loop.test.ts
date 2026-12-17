@@ -232,7 +232,7 @@ test('managed inventory splits adjustments, distinguishes namesakes and filters 
     lines:[{itemId:item.id,quantity:50,price:2}]},key());
   for (const [who,name,qty] of [[applicant,'律师部',1],[partner,'行政部',2]] as const) {
     const id = key();
-    await db.organization.create({data:{id,name,type:'DEPARTMENT',code:key(),parentId:org,path:'/'+org+'/'+id}});
+    await db.organization.create({data:{id,name,type:'DEPARTMENT',code:key(),parentId:org,level:1,path:'/'+org+'/'+id}});
     const position = await db.position.create({data:{organizationId:id,code:key(),categoryCode:'ADMIN',name:'员工'}});
     const employeeId = who.actor.employeeId!;
     await db.employee.update({where:{id:employeeId},data:{name:'虚拟同名员工'}});
@@ -264,6 +264,14 @@ test('managed inventory splits adjustments, distinguishes namesakes and filters 
   assert.deepEqual(legal.list.map(e=>[e.organizationPath,e.quantity]),[['测试总所 / 律师部','1']]);
   const officeOnly = (await stats({view:'dashboard',kind:'OFFICE'})).dashboard;
   assert.deepEqual([officeOnly.itemCount,officeOnly.inboundCount,officeOnly.outboundCount],[1,1,2]);
+  const summary = officeOnly.top[0];
+  assert.deepEqual([summary.itemName,summary.specification,summary.code,summary.quantity,summary.count],['固体胶','标准',item.code,'3',2]);
+  assert.equal(summary.employeeName,'虚拟同名员工（2人同名）');
+  assert.deepEqual(String(summary.organizationPath).split('、').sort(),['测试总所 / 律师部','测试总所 / 行政部'].sort());
+  const byCode = (await stats({kind:'OFFICE',keyword:item.code})).list;
+  assert.equal(byCode.length,1);
+  assert.equal(byCode[0].code,item.code);
+  assert.equal(legal.list[0].employeeName,'虚拟同名员工');
   const customized = (await stats({view:'dashboard',kind:'CUSTOMIZED'})).dashboard;
   assert.deepEqual(customized.top.map(x=>[x.itemName,x.quantity]),[['档案袋','2']]);
   assert.equal(customized.outboundCount,1);

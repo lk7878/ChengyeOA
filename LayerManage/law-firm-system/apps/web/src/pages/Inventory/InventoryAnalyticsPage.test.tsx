@@ -32,3 +32,19 @@ test.each([['customized-statistics','CUSTOMIZED'],['office-statistics','OFFICE']
   await waitFor(()=>expect(inventoryApi.list).toHaveBeenLastCalledWith(expect.not.objectContaining({keyword:'张三'})));
   expect(screen.getByLabelText('物品查询')).toHaveValue('');
 });
+
+test.each(['office-statistics','dashboard'])('%s shows recipients and keeps stock codes in an optional column',async section=>{
+  const item={id:'summary',itemName:'固体胶',itemId:'stock',baseId:'base',code:'WP-test-long-code',specification:'无',employeeName:'虚拟员工',organizationPath:'总所 / 行政部',unit:'个',quantity:'3',count:1};
+  vi.mocked(inventoryApi.list).mockResolvedValue({code:200,message:'success',data:{list:[item],total:1}});
+  vi.mocked(inventoryApi.dashboard).mockResolvedValue({code:200,message:'success',data:{itemCount:1,inboundCount:1,outboundCount:1,lowStockCount:0,top:[item]}});
+  render(<MemoryRouter initialEntries={['/inventory/'+section]}><InventoryAnalyticsPage/></MemoryRouter>);
+  const link=await screen.findByRole('link',{name:'固体胶'});
+  expect(link).toHaveAttribute('title','物品编码：'+item.code);
+  expect(screen.getByText(item.employeeName)).toBeVisible();
+  expect(screen.getByText(item.organizationPath)).toBeVisible();
+  expect(screen.queryByText(item.code)).toBeNull();
+  fireEvent.click(screen.getByRole('checkbox',{name:'显示物品编码'}));
+  expect(screen.getByText(item.code)).toBeVisible();
+  fireEvent.click(screen.getByRole('checkbox',{name:'显示物品编码'}));
+  expect(screen.queryByText(item.code)).toBeNull();
+});

@@ -1,0 +1,27 @@
+.context-width-grip {
+  position: relative;
+  flex: 0 0 9px;
+  margin-inline: -1px -8px;
+  z-index: 3;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.context-width-grip::after {
+  content: '';
+  position: absolute;
+  top: calc(50% - 20px);
+  left: 0;
+  width: 3px;
+  height: 40px;
+  border-radius: 3px;
+  background: #9baec5;
+}
+.context-width-grip:is(:hover, :active, :focus-visible)::after {
+  background: #1677ff;
+  top: 0;
+  height: 100%;
+}
+@media (max-width: 767px) {
+  .context-width-grip { display: none; }
+}

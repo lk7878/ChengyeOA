@@ -1,6 +1,6 @@
 import { Link, useSearchParams } from 'react-router';
 import { employeeTypeLabel } from '@/locales/employee-types';
-import { organizationNamePaths } from '@/features/master-data/organization-utils';
+import { employeeOrganizationLabels, employeeOrganizationSearch, organizationNamePaths } from '@/features/master-data/organization-utils';
 import Table from '@/components/ResizableTable';
 import { validateForm } from '@/features/master-data/form-rules';
 import { showRequestError } from '@/api/errors';
@@ -131,9 +131,10 @@ export default function EmployeePage() {
   },[incomingAction,incomingEmployee,canCreateEmployee,canReadEmployee,canUpdateEmployee,canLeaveEmployee,employeeForm,leaveForm,setActionParams]);
 
   const organizationNames = useMemo(() => organizationNamePaths(organizations), [organizations]);
+  const organizationLabels = useMemo(() => employeeOrganizationLabels(organizations), [organizations]);
   const organizationOptions = useMemo(
-    () => [...organizationNames].map(([value, label]) => ({ value, label })),
-    [organizationNames],
+    () => [...organizationLabels].map(([value, label]) => ({ value, label, title: organizationNames.get(value) })),
+    [organizationLabels, organizationNames],
   );
   const positionOptions = useMemo(
     () =>
@@ -520,8 +521,8 @@ export default function EmployeePage() {
         <Select
           aria-label="组织筛选"
           allowClear
-          showSearch
-          optionFilterProp="label"
+          showSearch={employeeOrganizationSearch}
+          popupMatchSelectWidth={320}
           placeholder="组织"
           value={organizationId}
           options={organizationOptions}
@@ -585,10 +586,10 @@ export default function EmployeePage() {
           {
             title: '主组织',
             dataIndex: 'primaryAssignment',
-            width: 300,
+            width: 200,
             render: (value: EmployeeListItem['primaryAssignment']) => {
-              const path = value ? organizationNames.get(value.organizationId) || value.organizationId : '-';
-              return <span title={path}>{path}</span>;
+              if (!value) return '-';
+              return <span title={organizationNames.get(value.organizationId)}>{organizationLabels.get(value.organizationId) || '—'}</span>;
             },
           },
           {
