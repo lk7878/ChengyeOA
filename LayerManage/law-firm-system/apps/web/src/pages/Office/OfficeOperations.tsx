@@ -14,6 +14,38 @@ type Kind = 'OFFICE_SUPPLIES' | 'REIMBURSEMENT';
 const names: Record<Kind,string> = { OFFICE_SUPPLIES:'办公用品申领', REIMBURSEMENT:'日常报销' };
 const states: Record<string,string> = {RETURNED:'退回待修改',PENDING:'审批中',APPROVED:'待办理',PARTIAL:'部分办理',COMPLETED:'已办完',REJECTED:'已驳回',WITHDRAWN:'已撤回'};
 interface Row {links:Array<{label:string;href:string}>;unpaidAmount:string;invoiceReceived:boolean;canRegisterInvoice:boolean;id:string;workflowId:string;kind:Kind;applicantName:string;organizationName:string;status:string;version:number;content:Values;fulfilled:Record<string,string>;requestedAmount:string;approvedAmount:string;paidAmount:string;approvedAt?:string;canExecute:boolean;events:Array<{id:string;kind:string;amount:string;occurredAt:string;payload:{received?:boolean;method?:string;account?:string;proofIds?:string[];quantities?:Record<string,string>;note?:string}}>}
+interface Receipt {
+  baseId: string;
+  number: string;
+  amount: string;
+  reason: string;
+  items: string[];
+  occurredAt: string;
+  supplier: string | null;
+}
+
+function receiptOptions(receipts: Receipt[]) {
+  const choices = receipts.map(receipt => {
+    const items = receipt.items;
+    const summary = items.length > 2 ? items.slice(0, 2).join('、') + '等' + items.length + '项' : items.join('、');
+    const label = (summary || receipt.reason) + ' · ' + Number(receipt.amount).toFixed(2) + ' 元';
+    return { value: receipt.number, label, title: [dayjs(receipt.occurredAt).format('YYYY-MM-DD'), receipt.supplier, ...items].filter(Boolean).join(' · ') };
+  });
+  const labels = new Set<string>(), duplicates = new Set<string>();
+  for (const { label } of choices) {
+    if (labels.has(label)) duplicates.add(label);
+    labels.add(label);
+  }
+  return choices.map((choice, i) => duplicates.has(choice.label)
+    ? { ...choice, label: choice.label + ' · ' + dayjs(receipts[i].occurredAt).format('MM-DD') + ' #' + (i + 1) }
+    : choice);
+}
+
+function receiptTotal(receipts: Receipt[]) {
+  // Sum integer cents. The server verifies the sum again against the stored documents.
+  return receipts.reduce((sum, r) => sum + Math.round(Number(r.amount) * 100), 0) / 100;
+}
+
 interface Policy {organizationId:string;reviewerId:string;suppliesBaseId?:string;expenseTableId?:string;version?:number;enabled?:boolean}
 interface PolicyOptions {policies:Policy[];organizations:Option[];users:Option[];tables:Array<{id:string;name:string;baseId:string;inventoryKind:string;base:{name:string}}>}
 const optionsFor = (rows:Option[]) => rows.map(r=>({value:r.id,label:r.name}));
@@ -22,7 +54,7 @@ export default function OfficeOperations() {
   const hasPermission=useAuthStore(s=>s.hasPermission);
   const [params]=useSearchParams();
   const selectedRequest=params.get('request')??'', selectedWorkflow=params.get('workflow')??'';
-  const [options,setOptions]=useState<{organizations:Option[];fields:Record<Kind,FormField[]>;admin:boolean;canApply:boolean;orgBases?:Record<string,string>;products?:Array<{code:string;name:string;specification:string;unit:string;baseId:string}>;receipts?:Array<{number:string;amount:string;reason:string;baseId:string}>}>();
+  const [options,setOptions]=useState<{organizations:Option[];fields:Record<Kind,FormField[]>;admin:boolean;canApply:boolean;orgBases?:Record<string,string>;products?:Array<{code:string;name:string;specification:string;unit:string;baseId:string}>;receipts?:Receipt[]}>();
   const [result,setResult]=useState<{rows:Row[];total:number;totals:Record<string,string>}>();
   const [kind,setKind]=useState<Kind>(params.get('kind')==='REIMBURSEMENT'||params.has('workflow')?'REIMBURSEMENT':'OFFICE_SUPPLIES'),[page,setPage]=useState(1),[period,setPeriod]=useState<string[]>([]),[revision,setRevision]=useState(0);
   const [error,setError]=useState(''),[busy,setBusy]=useState(false),[applying,setApplying]=useState(false),[organizationId,setOrganizationId]=useState<string>();
@@ -32,6 +64,26 @@ export default function OfficeOperations() {
   const stockBase=options?.orgBases?.[organizationId??''];
   const products=options?.products?.filter(p=>p.baseId===stockBase)??[];
   const receipts=options?.receipts?.filter(p=>p.baseId===stockBase)??[];
+  const selected = (values.receiptNos as string[] | undefined) ?? [];
+  const linked = kind === 'REIMBURSEMENT' && selected.length > 0;
+  const fields = (options?.fields[kind] ?? []).filter(f =>
+    !['approvedAmount', 'receiptNo', 'receiptLines'].includes(f.key) &&
+    !(kind === 'OFFICE_SUPPLIES' && products.length && f.key === 'lines'));
+  const changeReceipts = (numbers: string[]) => {
+    const chosen = receipts.filter(r => numbers.includes(r.number));
+    const reasonFor = (ids: string[]) => [...new Set(receipts.filter(r => ids.includes(r.number)).map(r => r.reason))].join('、').slice(0, 2000);
+    const next = { ...values };
+    if (!next.reason || next.reason === reasonFor(selected)) next.reason = reasonFor(numbers);
+    if (chosen.length) {
+      next.receiptNos = numbers;
+      next.amount = receiptTotal(chosen);
+      next.category ||= '办公费';
+    } else {
+      delete next.receiptNos;
+      delete next.amount;
+    }
+    setValues(next);
+  };
   const refresh=()=>setRevision(v=>v+1);
   useEffect(()=>{let live=true;get<typeof options>('/office/options').then(v=>{if(live)setOptions(v)}).catch(e=>{if(live)setError(errorText(e))});return()=>{live=false}},[revision]);
   useEffect(()=>{let live=true;get<typeof result>(`/office/requests?kind=${kind}&page=${page}${selectedRequest?'&request='+encodeURIComponent(selectedRequest):''}${selectedWorkflow?'&workflow='+encodeURIComponent(selectedWorkflow):''}${period.length===2?'&from='+period[0]+'&to='+period[1]:''}`).then(v=>{if(live){setResult(v);setError('')}}).catch(e=>{if(live)setError(errorText(e))});return()=>{live=false}},[kind,page,period,revision,selectedRequest,selectedWorkflow]);
@@ -58,9 +110,21 @@ export default function OfficeOperations() {
     ]}/>
     <Modal title={'发起'+names[kind]} open={applying} width={800} onCancel={()=>!busy&&setApplying(false)} onOk={apply} confirmLoading={busy} okText="提交行政审核" okButtonProps={{disabled:!organizationId}} destroyOnHidden>
       {error&&<Alert type="error" title={error}/>}<Form layout="vertical"><Form.Item label="申请人所属组织" required><Select value={organizationId} onChange={id=>{setOrganizationId(id);setValues({})}} options={optionsFor(options?.organizations??[])} placeholder="选择已配置审批规则的本人任职组织"/></Form.Item></Form>
-      {kind==='REIMBURSEMENT'&&<Form layout="vertical"><Form.Item label="关联采购入库单（耗材采购报销请选择）"><Select allowClear value={values.receiptNo as string} options={receipts.map(r=>({value:r.number,label:`${r.number} · ${r.amount}元 · ${r.reason}`}))} onChange={v=>{const receipt=receipts.find(r=>r.number===v);setValues({...values,receiptNo:v??'',...(receipt?{amount:receipt.amount,reason:receipt.reason,category:'办公费'}:{})})}}/></Form.Item></Form>}
+      {kind==='REIMBURSEMENT' && <Form layout="vertical">
+        <Form.Item label="关联采购入库单（可多选）" extra={linked
+          ? <span aria-live="polite">已选 {selected.length} 张，合计 {Number(values.amount).toFixed(2)} 元</span>
+          : '可合并不同人员录入、指定你为采购经办人的入库单。其他报销可留空。'}>
+          <Select mode="multiple" allowClear maxCount={200} maxTagCount="responsive"
+            aria-label="关联采购入库单" placeholder="按物品名称或规格查找" value={selected}
+            options={receiptOptions(receipts)} onChange={changeReceipts}
+            showSearch={{ filterOption: (q, option) => !!option &&
+              (option.label + ' ' + option.title).toLowerCase().includes(q.trim().toLowerCase()) }}
+            notFoundContent="暂无匹配的可报销入库单" />
+        </Form.Item>
+      </Form>}
       {kind==='OFFICE_SUPPLIES'&&products.length>0&&<><p>请选择已建档物品；规格与单位随物品编码确定。</p>{((values.lines??[]) as Values[]).map((l,i)=><Space key={i} wrap style={{display:'flex',marginBottom:12}}><Select aria-label={'申领物品'+(i+1)} showSearch={itemSearch} style={{width:280,maxWidth:'100%'}} value={l.itemCode as string} options={products.map(p=>itemOption(p,p.code))} onChange={v=>{const p=products.find(p=>p.code===v)!;setValues({...values,lines:(values.lines as Values[]).map((x,j)=>j===i?{itemCode:p.code,item:p.name,spec:p.specification,unit:p.unit,quantity:x.quantity}:x)})}}/><InputNumber aria-label="申领数量" min={0.001} precision={3} value={l.quantity as number} onChange={v=>setValues({...values,lines:(values.lines as Values[]).map((x,j)=>j===i?{...x,quantity:v}:x)})}/><Button onClick={()=>setValues({...values,lines:(values.lines as Values[]).filter((_,j)=>j!==i)})}>移除</Button></Space>)}<Button onClick={()=>setValues({...values,lines:[...((values.lines??[]) as Values[]),{}]})}>添加申领物品</Button></>}
-      <WorkflowForm fields={(options?.fields[kind]??[]).filter(f=>f.key!=='approvedAmount'&&f.key!=='receiptNo'&&!(kind==='OFFICE_SUPPLIES'&&products.length&&f.key==='lines'))} values={values} onChange={setValues} editable={(options?.fields[kind]??[]).filter(f=>f.key!=='approvedAmount'&&f.key!=='receiptNo'&&!(kind==='OFFICE_SUPPLIES'&&products.length&&f.key==='lines')).map(f=>f.key)} users={[]}/>
+      <WorkflowForm fields={fields} values={values} onChange={setValues}
+        editable={fields.filter(f => !linked || f.key !== 'amount').map(f => f.key)} users={[]} />
     </Modal>
     <Modal title={execution.action==='INVOICE'?'登记报销发票状态':executing?.kind==='REIMBURSEMENT'?'登记实际付款':'登记实际领用'} open={!!executing} onCancel={()=>!busy&&setExecuting(undefined)} onOk={execute} confirmLoading={busy} okText="确认登记" width={700} destroyOnHidden>
       {error&&<Alert type="error" title={error}/>}

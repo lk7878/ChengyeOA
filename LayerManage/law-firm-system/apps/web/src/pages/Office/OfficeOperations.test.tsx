@@ -43,3 +43,37 @@ test('applicant without target permissions has no invoice or linked-table action
  expect(screen.queryByRole('button',{name:'登记付款'})).not.toBeInTheDocument();
  expect(screen.queryByRole('button',{name:'财务成本记录'})).not.toBeInTheDocument();
 });
+
+test('multiple receipts show item summaries, recalculate on removal and submit one claim without long codes',async()=>{
+ const receipt={baseId:'base',reason:'虚拟采购',supplier:'模拟供应商',occurredAt:'2026-12-17T00:00:00Z'};
+ api.get.mockImplementation(async(url:string)=>url==='/office/options'?{
+  organizations:[{id:'org',name:'行政部'}],orgBases:{org:'base'},canApply:true,admin:false,fields:{REIMBURSEMENT:[]},
+  receipts:[
+   {...receipt,number:'RK-test-one',items:['打印纸 / A4'],amount:'100.10'},
+   {...receipt,number:'RK-test-two',items:['固体胶 / 20g'],amount:'20.20'},
+   {...receipt,number:'RK-other',baseId:'another',items:['不应出现'],amount:'99'},
+  ]
+ }:{rows:[],total:0,totals:{}});
+ api.post.mockResolvedValue({id:'result'});
+ open('/office-operations?kind=REIMBURSEMENT');
+ const start=screen.getByRole('button',{name:'发起日常报销'});
+ await waitFor(()=>expect(start).toBeEnabled());
+ fireEvent.click(start);
+ fireEvent.mouseDown(await screen.findByRole('combobox',{name:'关联采购入库单'}));
+ const choose=async(label:string)=>fireEvent.click(await screen.findByText(label,{selector:'.ant-select-item-option-content'}));
+ await choose('打印纸 / A4 · 100.10 元');
+ expect(screen.queryByText(/RK-test|不应出现/,{selector:'.ant-select-item-option-content'})).toBeNull();
+ expect(screen.queryByRole('option',{name:/RK-test|不应出现/})).toBeNull();
+ await choose('固体胶 / 20g · 20.20 元');
+ expect(await screen.findByText('已选 2 张，合计 120.30 元')).toBeInTheDocument();
+ await choose('固体胶 / 20g · 20.20 元');
+ expect(await screen.findByText('已选 1 张，合计 100.10 元')).toBeInTheDocument();
+ await choose('打印纸 / A4 · 100.10 元');
+ expect(screen.queryByText(/已选 1 张/)).toBeNull();
+ await choose('打印纸 / A4 · 100.10 元');
+ await choose('固体胶 / 20g · 20.20 元');
+ fireEvent.click(screen.getByRole('button',{name:'提交行政审核'}));
+ await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/office/requests',expect.objectContaining({
+  content:{receiptNos:['RK-test-one','RK-test-two'],amount:120.3,category:'办公费',reason:'虚拟采购'},
+ }),expect.any(String)));
+});

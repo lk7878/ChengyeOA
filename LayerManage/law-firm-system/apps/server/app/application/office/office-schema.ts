@@ -15,7 +15,11 @@ export function officeFields(kind: OfficeKind): FormField[] {
     { key: 'unit', label: '单位', type: 'text', required: true },
     { key: 'quantity', label: '申请数量', type: 'number', required: true },
   ] }] : [...common,
-    { key: 'receiptNo', label: '关联采购入库单号', type: 'text' },
+    { key: 'receiptLines', label: '关联采购入库单', type: 'detail', children: [
+      { key: 'summary', label: '物品及规格', type: 'text' },
+      { key: 'amount', label: '入库金额（元）', type: 'number' },
+      { key: 'number', label: '入库单号', type: 'text' },
+    ] },
     { key: 'date', label: '费用发生日期', type: 'date', required: true },
     { key: 'category', label: '费用类别', type: 'select', options: expenseCategories, required: true },
     { key: 'amount', label: '申请金额（元）', type: 'number', required: true },
@@ -33,7 +37,7 @@ export function officeSchema(kind: OfficeKind, reviewerId: string): WorkflowSche
   return {
     settings: { allowWithdraw: true, allowCorrection: false, audience: { mode: 'NONE' } }, fields,
     nodes: [
-      { id: 'start', name: '申请人修改', type: 'START', x: 0, y: 0, fields: { ...Object.fromEntries(fields.map(f => [f.key, 'EDIT' as const])), ...(kind === 'REIMBURSEMENT' ? { approvedAmount: 'READ' as const } : {}) } },
+      { id: 'start', name: '申请人修改', type: 'START', x: 0, y: 0, fields: { ...Object.fromEntries(fields.map(f => [f.key, 'EDIT' as const])), ...(kind === 'REIMBURSEMENT' ? { approvedAmount: 'READ' as const, receiptLines: 'READ' as const } : {}) } },
       { id: 'review', name: '行政主管审核', type: 'APPROVAL', x: 0, y: 100, fields: { ...read, ...(kind === 'REIMBURSEMENT' ? { approvedAmount: 'EDIT' as const } : {}) }, rule: { type: 'USER', ids: [reviewerId] }, mode: 'ALL', skipRepeated: false, actions: { forward: false, add: false, return: true }, timeoutHours: 72, timeoutAction: 'REMIND' },
       { id: 'followup', name: '后续会签（全部通过）', type: 'APPROVAL', x: 0, y: 200, fields: read, rule: { type: 'SELECT' }, mode: 'ALL', skipRepeated: false, actions: { forward: false, add: false, return: true }, timeoutHours: 72, timeoutAction: 'REMIND' },
       { id: 'end', name: '生成待办理台账', type: 'END', x: 0, y: 300 },

@@ -148,3 +148,74 @@ test('warehouse operator can receive for another purchaser; withdrawal releases 
  assert.equal((await db.stockDocument.findUniqueOrThrow({where:{id:receipt.id}})).workflowId,null);
  const again=await applicant.startOffice(input,key());assert.notEqual(again.id,i.id);assert.equal(await db.costEntry.count(),0);assert.equal(String((await db.inventoryItem.findUniqueOrThrow({where:{id:item.id}})).stock),'3');
 });
+
+test('two receivers, one purchaser: combine receipts, reserve, return, release and settle only once',async()=>{
+  const service=await enable(), now=new Date().toISOString();
+  const paper=await service.createItem(stockBase,{name:'打印纸',specification:'A4',unit:'包'});
+  const glue=await service.createItem(stockBase,{name:'固体胶',specification:'20g',unit:'支'});
+  const receive=(receiver:StockService,itemId:string,price:number,buyer=applicant)=>receiver.create(stockBase,{
+    kind:'RECEIPT',occurredAt:now,supplier:'模拟供应商',reason:'分批到货',claimantId:buyer.actor.userId,
+    lines:[{itemId,quantity:1,price}],
+  },key());
+  const a=await receive(service,paper.id,100.10);
+  const b=await receive(new StockService(db,reviewer.actor),glue.id,20.20);
+  const other=await receive(service,paper.id,20.20,outsider);
+  assert.notEqual(a.createdBy,b.createdBy);
+  const {receipts}=await office(applicant).options();
+  assert.equal(receipts.length,2);
+  assert.deepEqual(receipts.find(d=>d.number===a.number)?.items,['打印纸 / A4']);
+  assert.deepEqual(receipts.find(d=>d.number===b.number)?.items,['固体胶 / 20g']);
+  const voucher=await applicant.upload('模拟合并报销.pdf',Buffer.from('%PDF-1.4 test'));
+  const claim=(receiptNos=[a.number,b.number],amount=120.30)=>({kind:'REIMBURSEMENT' as const,organizationId:org,
+    content:{receiptNos,amount,reason:'办公用品采购',date:now.slice(0,10),category:'办公费',payee:'模拟采购',bank:'模拟银行',account:'test',vouchers:[voucher.id]}});
+  await assert.rejects(applicant.startOffice(claim([a.number,a.number],200.2),key()),/重复选择/);
+  await assert.rejects(applicant.startOffice(claim([a.number,other.number]),key()),/不可关联/);
+  await assert.rejects(applicant.startOffice(claim(undefined,120.29),key()),/金额合计/);
+  assert.equal(await db.officeRequest.count(),0);
+  const first=await applicant.startOffice(claim(),key());
+  assert.equal((await office(applicant).options()).receipts.length,0);
+  assert.equal(await db.stockDocument.count({where:{workflowId:first.id}}),2);
+  await act(applicant,first.id,'WITHDRAW',{remark:'撤回重提'});
+  assert.equal((await office(applicant).options()).receipts.length,2);
+  const second=await applicant.startOffice(claim(),key());
+  await act(reviewer,second.id,'REJECT',{remark:'驳回重提'});
+  assert.equal((await office(applicant).options()).receipts.length,2);
+  const k=key(), last=await applicant.startOffice(claim(),k);
+  assert.equal((await applicant.startOffice(claim(),k)).id,last.id);
+  await act(reviewer,last.id,'RETURN',{returnNode:'start',remark:'补充用途'});
+  assert.equal((await office(applicant).options()).receipts.length,0);
+  await assert.rejects(act(applicant,last.id,'RESUBMIT',{values:{receiptLines:[]}}),/只读/);
+  await assert.rejects(act(applicant,last.id,'RESUBMIT',{values:{amount:1}}),/金额合计/);
+  await act(applicant,last.id,'RESUBMIT',{values:{reason:'补充办公用途'}});
+  await act(reviewer,last.id,'APPROVE',{values:{approvedAmount:120.30}});
+  const r=await request(last.id);
+  assert.equal(r.status,'APPROVED');
+  assert.equal((r.content as {receiptLines:unknown[]}).receiptLines.length,2);
+  assert.equal(await db.costEntry.count(),1);
+  assert.equal(String((await db.costEntry.findFirstOrThrow()).amount),'120.3');
+  assert.equal(await db.collabRecord.count({where:{officeRequestId:r.id}}),1);
+  const proof=await admin.upload('付款.pdf',Buffer.from('%PDF-1.4 test paid'));
+  await office(admin).execute(r.id,{version:r.version,occurredAt:now,amount:120.30,method:'模拟付款',account:'test',proofIds:[proof.id]},key());
+  assert.equal((await request(last.id)).status,'COMPLETED');
+  await assert.rejects(applicant.startOffice(claim([a.number],100.10),key()),/重复报销/);
+  assert.equal(await db.stockDocument.count({where:{workflowId:last.id}}),2);
+  assert.equal(await db.inventoryMovement.count(),3);
+});
+
+test('competing requests with an overlapping receipt never bind a partial group',async()=>{
+  const stock=await enable(), now=new Date().toISOString();
+  const item=await stock.createItem(stockBase,{name:'纸',specification:'A4',unit:'包'});
+  const receive=()=>stock.create(stockBase,{kind:'RECEIPT',occurredAt:now,supplier:'虚拟供应商',reason:'采购',claimantId:applicant.actor.userId,lines:[{itemId:item.id,quantity:1,price:10}]},key());
+  const a=await receive(), b=await receive(), c=await receive();
+  const voucher=await applicant.upload('采购.pdf',Buffer.from('%PDF-1.4 test'));
+  const submit=(receiptNos:string[])=>applicant.startOffice({kind:'REIMBURSEMENT',organizationId:org,content:{
+    receiptNos,amount:20,reason:'耗材',date:now.slice(0,10),category:'办公费',payee:'申请人',bank:'测试银行',account:'test',vouchers:[voucher.id]}},key());
+  const both=await Promise.allSettled([submit([a.number,b.number]),submit([b.number,c.number])]);
+  assert.equal(both.filter(r=>r.status==='fulfilled').length,1);
+  assert.match(String(both.find(r=>r.status==='rejected')?.reason),/重复报销/);
+  const winner=await db.officeRequest.findFirstOrThrow();
+  assert.equal(await db.officeRequest.count(),1);
+  assert.equal(await db.stockDocument.count({where:{workflowId:winner.workflowId}}),2);
+  assert.equal((await db.stockDocument.findUniqueOrThrow({where:{id:b.id}})).workflowId,winner.workflowId);
+  assert.equal((await office(applicant).options()).receipts.length,1);
+});

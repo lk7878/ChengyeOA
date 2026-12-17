@@ -19,6 +19,13 @@ const text = (value: unknown, max = 200) => { check(typeof value === 'string' &&
 const date = (value: unknown) => { const d = new Date(text(value, 50)); check(Number.isFinite(d.getTime()) && d.getTime() <= Date.now() + 86400000, '日期无效或晚于当前日期'); return d; };
 const inPath = (p: string, root: string) => p === root || p.startsWith(root.endsWith('/') ? root : root + '/');
 
+function receiptItems(lines: Prisma.JsonValue) {
+  return Array.isArray(lines) ? lines.map(line => {
+    const { name, spec } = object(line);
+    return [name, spec].filter(Boolean).join(' / ');
+  }) : [];
+}
+
 export class OfficeService {
   constructor(readonly db: PrismaClient, readonly actor: AuthorizationContext) {}
   private auth(permission: 'approval.read' | 'approval.apply') { new AuthorizationService().requireAction(this.actor, permission); }
@@ -29,7 +36,12 @@ export class OfficeService {
     const orgs = await this.db.organization.findMany({ where: { id: { in: policies.map(p => p.organizationId) }, status: 'ENABLED' } });
     const allowedBases=policies.filter(p=>p.suppliesBaseId && organizations.some(o=>{const root=orgs.find(r=>r.id===p.organizationId);return root&&inPath(o.path,root.path)})).map(p=>p.suppliesBaseId!);
     const products=await this.db.inventoryItem.findMany({where:{baseId:{in:allowedBases},status:'ENABLED'},select:{id:true,baseId:true,code:true,name:true,specification:true,unit:true}});
-    const receipts=await this.db.stockDocument.findMany({where:{baseId:{in:allowedBases},claimantId:this.actor.userId,kind:'RECEIPT',workflowId:null},select:{id:true,baseId:true,number:true,amount:true,reason:true},orderBy:{createdAt:'desc'}});
+    const available = await this.db.stockDocument.findMany({
+      where: { baseId: { in: allowedBases }, claimantId: this.actor.userId, kind: 'RECEIPT', status: 'POSTED', workflowId: null },
+      select: { id: true, baseId: true, number: true, amount: true, reason: true, lines: true, occurredAt: true, supplier: true },
+      orderBy: { createdAt: 'desc' },
+    });
+    const receipts = available.map(({ lines, ...doc }) => ({ ...doc, items: receiptItems(lines) }));
     const orgBases=Object.fromEntries(organizations.map(o=>{const root=orgs.filter(r=>inPath(o.path,r.path)).sort((a,b)=>b.path.length-a.path.length)[0];return [o.id,policies.find(p=>p.organizationId===root?.id)?.suppliesBaseId]}));
     return { products,receipts,orgBases,stockPolicies:policies.filter(p=>allowedBases.includes(p.suppliesBaseId??'')).map(p=>({organizationId:p.organizationId,baseId:p.suppliesBaseId})), organizations: organizations.filter(o => policies.some(p => { const root = orgs.find(r => r.id === p.organizationId); return root && inPath(o.path, root.path); })), fields: Object.fromEntries(officeKinds.map(k => [k, officeFields(k)])), officeItems, admin: this.actor.isSystemSuperAdmin, canApply: this.actor.permissionCodes.includes('approval.apply') };
   }
@@ -90,20 +102,46 @@ export class OfficeService {
     check(kind !== 'OFFICE_SUPPLIES' || policy.suppliesBaseId, '该组织尚未关联办公用品台账');
     check(kind !== 'REIMBURSEMENT' || policy.expenseTableId, '该组织尚未关联费用台账');
     const values = { ...content }; delete values.approvedAmount;
-    await this.normalizeStock(tx, kind, policy, values);
+    const receiptNumbers = await this.normalizeStock(tx, kind, policy, values);
     validateValues(officeFields(kind), values); validateOfficeContent(kind, values);
     await this.checkCase(tx, values);
     if (kind === 'OFFICE_SUPPLIES') for (const line of values.lines as Values[]) check(!!line.itemCode || officeItems.includes(String(line.item)), '请选择办公用品台账已有的物品名称');
-    return { org, applicant, policy, values, schema: officeSchema(kind, policy.reviewerId) };
+    return { org, applicant, policy, values, receiptNumbers, schema: officeSchema(kind, policy.reviewerId) };
   }
   async normalizeStock(tx: Tx, kind: OfficeKind, policy: OfficePolicy, values: Values, workflowId?:string) {
-    if(kind==='REIMBURSEMENT' && values.receiptNo) {
-      const doc=await tx.stockDocument.findUnique({where:{number:String(values.receiptNo)}});
-      check(doc&&doc.kind==='RECEIPT'&&doc.baseId===policy.suppliesBaseId&&doc.claimantId===this.actor.userId,'采购入库单不可关联',403);
-      await lockStock(tx,doc.baseId);
-      const current=await tx.stockDocument.findUniqueOrThrow({where:{id:doc.id}});
-      check(!current.workflowId||current.workflowId===workflowId,'该入库单已关联报销，不能重复报销',409);
-      check(decimal(values.amount).equals(doc.amount),'报销申请金额须等于所关联采购入库单金额');
+    if (kind === 'REIMBURSEMENT') {
+      // Legacy in-flight requests carry a single receiptNo in their original workflow snapshot.
+      check(workflowId || !Object.hasOwn(values, 'receiptLines'), '入库明细由系统生成');
+      check(values.receiptNos === undefined || values.receiptNo === undefined, '不能同时提交两种入库单格式');
+      const numbers: unknown = workflowId && Array.isArray(values.receiptLines)
+        ? values.receiptLines.map(row => object(row).number)
+        : values.receiptNos === undefined ? (values.receiptNo ? [values.receiptNo] : []) : values.receiptNos;
+      check(Array.isArray(numbers) && numbers.length <= 200 && numbers.every(n => typeof n === 'string' && n.length > 0 && n.length <= 100),
+        '请提交有效的采购入库单，最多200张');
+      check(new Set(numbers).size === numbers.length, '同一张采购入库单不能重复选择');
+      if (!workflowId) { delete values.receiptNos; delete values.receiptNo; }
+      if (!numbers.length) return [];
+      check(policy.suppliesBaseId, '该组织尚未关联办公用品台账');
+      await lockStock(tx, policy.suppliesBaseId);
+      const docs = await tx.stockDocument.findMany({
+        where: { number: { in: numbers }, baseId: policy.suppliesBaseId, kind: 'RECEIPT',
+          status: 'POSTED', claimantId: this.actor.userId },
+        select: { number: true, workflowId: true, amount: true, lines: true },
+      });
+      check(docs.length === numbers.length, '采购入库单不可关联', 403);
+      check(docs.every(d => d.workflowId === (workflowId ?? null)), '入库单已关联其他报销或关联失效，不能重复报销', 409);
+      const total = docs.reduce((sum, d) => sum.add(d.amount), decimal(0));
+      check(decimal(values.amount).equals(total), '报销申请金额须等于所关联采购入库单金额合计');
+      if (!workflowId) {
+        const byNumber = new Map(docs.map(d => [d.number, d]));
+        values.receiptLines = numbers.map(number => {
+          const doc = byNumber.get(number)!;
+          const items = receiptItems(doc.lines);
+          const summary = items.length > 3 ? items.slice(0, 3).join('、') + '等' + items.length + '项' : items.join('、');
+          return { number, summary, amount: doc.amount.toNumber() };
+        });
+      }
+      return numbers as string[];
     }
     if(kind==='OFFICE_SUPPLIES' && policy.suppliesBaseId && (await tx.collabBase.findUnique({where:{id:policy.suppliesBaseId}}))?.inventoryManaged) {
       check(Array.isArray(values.lines),'请填写申领明细');
@@ -112,6 +150,7 @@ export class OfficeService {
         check(item,'申领物品尚未建档，或规格、单位不一致');Object.assign(l,{itemCode:item.code,item:item.name,spec:item.specification,unit:item.unit});
       }
     }
+    return [];
   }
   async checkCase(tx: Tx, values: Values) {
     if (!values.caseId) return;

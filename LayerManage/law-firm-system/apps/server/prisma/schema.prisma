@@ -3447,11 +3447,12 @@ model StockDocument {
   reviewerId String?
   reviewedBy String?
   reviewNote String?
-  workflowId String? @unique
+  workflowId String?
   version Int @default(1)
   occurredAt DateTime
   createdAt DateTime @default(now())
   reviewedAt DateTime?
+  @@index([workflowId])
   @@index([baseId,kind,status])
   @@map("stock_document")
 }

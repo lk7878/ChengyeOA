@@ -384,14 +384,23 @@ export class WorkflowService {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${requestKey},0))`;
       const old = await tx.workflowInstance.findUnique({ where: { requestKey } });
       if (old) { check(old.requestHash === requestHash, '同一请求编号不能提交不同内容', 409); return old.id; }
-      const { org, applicant, policy, values, schema } = await new OfficeService(this.db, this.actor).prepare(tx, input.kind, input.organizationId, input.content);
+      const { org, applicant, policy, values, receiptNumbers, schema } = await new OfficeService(this.db, this.actor).prepare(tx, input.kind, input.organizationId, input.content);
       validateSchema(schema);
-      const content = await this.merge(tx, schema, schema.nodes[0], {}, values);
+      // Seed read-only receipt details exclusively from the validated stock documents.
+      const { receiptLines, ...editable } = values;
+      const content = await this.merge(tx, schema, schema.nodes[0], receiptLines ? { receiptLines } : {}, editable);
       const title = officeNames[input.kind] + ' · ' + applicant.employee!.name;
       const d = await tx.workflowDefinition.create({ data: { name: title, managedType: input.kind, draft: json(schema), published: json(schema), version: 1, createdBy: this.actor.userId } });
       const i = await tx.workflowInstance.create({ data: { definitionId: d.id, definitionVersion: 1, businessType: input.kind, title, snapshot: json(schema), content: json(content), selections: {}, applicantId: this.actor.userId, currentNode: 'start', requestKey, requestHash } });
       await tx.officeRequest.create({ data: { workflowId: i.id, kind: input.kind, applicantId: this.actor.userId, employeeId: applicant.employee!.id, applicantName: applicant.employee!.name, organizationId: org.id, organizationName: org.name, organizationPath: org.path, policySnapshot: json(policy), content: json(content), requestedAmount: input.kind === 'REIMBURSEMENT' ? decimal(content.amount) : 0 } });
-      if(input.kind==='REIMBURSEMENT'&&content.receiptNo) await tx.stockDocument.update({where:{number:String(content.receiptNo)},data:{workflowId:i.id}});
+      if (receiptNumbers.length) {
+        const bound = await tx.stockDocument.updateMany({
+          where: { number: { in: receiptNumbers }, workflowId: null, claimantId: this.actor.userId,
+            baseId: policy.suppliesBaseId!, kind: 'RECEIPT', status: 'POSTED' },
+          data: { workflowId: i.id },
+        });
+        check(bound.count === receiptNumbers.length, '入库单已被关联，请刷新后重试', 409);
+      }
       await this.log(tx, i, 'APPLY'); await this.advance(tx, i, 'review'); return i.id;
     }, { timeout: 30000 });
     return this.detail(id);
