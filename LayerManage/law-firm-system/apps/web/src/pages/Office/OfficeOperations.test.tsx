@@ -77,3 +77,28 @@ test('multiple receipts show item summaries, recalculate on removal and submit o
   content:{receiptNos:['RK-test-one','RK-test-two'],amount:120.3,category:'办公费',reason:'虚拟采购'},
  }),expect.any(String)));
 });
+
+test('payment shows approved recipient separately and defaults to the outstanding balance for partial payments', async () => {
+  const request = { ...row, content: { ...row.content, payee: '虚拟收款人', bank: '模拟银行', account: '00123456789012345678' } };
+  api.get.mockImplementation(async (url: string) => url === '/office/options'
+    ? { organizations: [], fields: { OFFICE_SUPPLIES: [], REIMBURSEMENT: [] }, admin: false, canApply: false }
+    : { rows: [request], total: 1, totals: {} });
+  open();
+  fireEvent.click(await screen.findByRole('button', { name: '登记付款' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  for (const text of ['付款信息', '虚拟收款人', '模拟银行', '00123456789012345678', '50.00 元']) {
+    await waitFor(() => expect(dialog.getByText(text)).toBeVisible());
+  }
+  const amount = dialog.getByRole('spinbutton', { name: '本次付款金额（元）' });
+  expect(amount).toHaveDisplayValue('50.00');
+  const payer = dialog.getByRole('textbox', { name: '律所出款账户' });
+  expect(payer).toHaveValue('');
+  fireEvent.change(payer, { target: { value: '虚拟对公账户' } });
+  fireEvent.change(dialog.getByRole('textbox', { name: '付款方式' }), { target: { value: '转账' } });
+  fireEvent.change(amount, { target: { value: '20' } });
+  fireEvent.click(dialog.getByRole('button', { name: '上传合成发票' }));
+  fireEvent.click(dialog.getByRole('button', { name: '确认登记' }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith('/office/requests/request-1/execute',
+    expect.objectContaining({ account: '虚拟对公账户', amount: 20, method: '转账', version: 4 }), expect.any(String)));
+  expect(JSON.stringify(api.post.mock.calls[0][1])).not.toContain(request.content.account);
+});
