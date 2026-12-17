@@ -1,5 +1,6 @@
+import Table from '@/components/ResizableTable';
 import { useEffect, useState } from 'react';
-import { Alert, Button, Input, Space, Table } from 'antd';
+import { Alert, Button, Input, Space } from 'antd';
 import Modal from '@/components/DraggableModal';
 import { get, post, errorText } from '../approvals/visual/api';
 interface Count {id:string;number:string;version:number;reason:string;lines:Array<Record<string,string>>}

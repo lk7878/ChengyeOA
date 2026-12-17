@@ -6,3 +6,26 @@
 .column-resize-handle:hover::after, .column-resize-handle:focus-visible::after { background: #1677ff; width: 3px; }
 .column-resize-handle:focus-visible { outline: 2px solid #1677ff; outline-offset: -2px; }
 .table-resizing { user-select: none; cursor: col-resize; }
+.row-resize-handle {
+  position: absolute;
+  inset-inline: 2px;
+  bottom: 0;
+  height: 6px;
+  cursor: row-resize;
+  touch-action: none;
+  user-select: none;
+  z-index: 2;
+}
+.row-resize-handle::after {
+  content: '';
+  display: block;
+  width: 24px;
+  height: 2px;
+  margin: 3px auto 0;
+  border-radius: 2px;
+  background: transparent;
+}
+.ant-table-row:hover .row-resize-handle::after { background: #b8c3d2; }
+.row-resize-handle:is(:hover, :active, :focus-visible)::after { background: #1677ff; }
+/* Once a user sets a height, keep native cell content as the minimum, not the theme padding. */
+.resizable-table .ant-table-tbody > tr.row-height-adjusted > td.ant-table-cell { padding-block: 0; }

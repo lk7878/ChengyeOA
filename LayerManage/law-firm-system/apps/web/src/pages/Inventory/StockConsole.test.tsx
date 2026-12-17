@@ -66,3 +66,17 @@ test('a receiver without item management cannot open either creation entry',asyn
   await screen.findByLabelText('供应商');
   expect(screen.queryByRole('button',{name:/新建物品档案/})).toBeNull();
 });
+
+test.each(['采购入库', '提交盘点'])('%s supports code search but displays only name, specification and unit', async action => {
+  mount();
+  expect(await screen.findByRole('separator', { name: '物品编码列宽' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: action }));
+  const input = await screen.findByRole('combobox', { name: '物品1' });
+  fireEvent.mouseDown(input);
+  fireEvent.change(input, { target: { value: 'wp-1' } });
+  fireEvent.click(await screen.findByText('打印纸 / A4 / 包'));
+  expect(await screen.findByText('账面：70')).toBeInTheDocument();
+  const dialog = screen.getByRole('dialog');
+  expect(dialog).toHaveTextContent('打印纸 / A4 / 包');
+  expect(dialog).not.toHaveTextContent('WP-1');
+});

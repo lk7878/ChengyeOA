@@ -1,5 +1,6 @@
+import Table from '@/components/ResizableTable';
 import { useEffect, useState } from 'react';
-import { Alert, Button, Empty, Popconfirm, Result, Select, Space, Spin, Table, message } from 'antd';
+import { Alert, Button, Empty, Popconfirm, Result, Select, Space, Spin, message } from 'antd';
 import { contractApi } from '@/api/contract';
 import request from '@/api/request';
 import { authorizationAdminApi, authorizationErrorMessage } from '@/features/authorization/admin-api';

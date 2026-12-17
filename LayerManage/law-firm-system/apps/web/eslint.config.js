@@ -21,10 +21,13 @@ export default defineConfig([
   },
   {
     files: ['src/**/*.{ts,tsx}'],
-    ignores: ['src/**/*.test.{ts,tsx}', 'src/components/DraggableModal.tsx', 'src/components/DraggableDrawer.tsx'],
+    ignores: ['src/**/*.test.{ts,tsx}', 'src/components/DraggableModal.tsx', 'src/components/DraggableDrawer.tsx', 'src/components/ResizableTable.tsx'],
     rules: {
       'no-restricted-imports': ['error', {
-        paths: [{ name: 'antd', importNames: ['Modal', 'Drawer'], message: '统一使用 @/components/DraggableModal 或 DraggableDrawer，确保弹窗标题栏可拖动。' }],
+        paths: [
+          { name: 'antd', importNames: ['Modal', 'Drawer'], message: '统一使用 @/components/DraggableModal 或 DraggableDrawer，确保弹窗标题栏可拖动。' },
+          { name: 'antd', importNames: ['Table'], message: '业务表格请使用 @/components/ResizableTable，支持拖动列宽和行高。' },
+        ],
         patterns: [{ group: ['antd/es/modal*', 'antd/lib/modal*', 'antd/es/drawer*', 'antd/lib/drawer*'], message: '请使用统一的可拖动弹窗组件。' }],
       }],
     },

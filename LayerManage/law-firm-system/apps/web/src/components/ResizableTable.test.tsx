@@ -71,3 +71,20 @@ test('the application locale supplies Chinese default controls', () => {
   expect(screen.getByRole('button', { name: /取\s*消/ })).toBeInTheDocument();
   expect(screen.getByPlaceholderText('请选择日期')).toBeInTheDocument();
 });
+
+test('row resizing follows the record after reordering and does not trigger the row action', () => {
+  const action = vi.fn();
+  const props = { columns, rowKey: 'id', onRow: () => ({ onClick: action }) };
+  const view = render(<Table {...props} dataSource={data} />);
+  const grip = screen.getAllByRole('slider', { name: '调整本行高度' })[0];
+  fireEvent.pointerDown(grip, { pointerId: 3, button: 0, clientY: 80 });
+  fireEvent.pointerMove(grip, { pointerId: 3, clientY: 110 });
+  fireEvent.pointerUp(grip, { pointerId: 3 });
+  fireEvent.click(grip);
+  expect(action).not.toHaveBeenCalled();
+  view.rerender(<Table {...props} dataSource={[...data].reverse()} />);
+  expect(screen.getByText('律师').closest('tr')).toHaveStyle({ height: '70px' });
+  expect(screen.getByText('助理').closest('tr')?.style.height).toBe('');
+  fireEvent.doubleClick(screen.getAllByRole('slider', { name: '调整本行高度' })[1]);
+  expect(screen.getByText('律师').closest('tr')?.style.height).toBe('');
+});

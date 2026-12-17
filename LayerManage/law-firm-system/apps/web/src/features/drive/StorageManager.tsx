@@ -1,6 +1,7 @@
+import Table from '@/components/ResizableTable';
 import FilePreviewButton from '@/features/files/FilePreviewButton';
 import { useEffect, useState } from 'react';
-import { Alert, Button, Card, Input, Select, Space, Statistic, Table, Tabs, Tag, message } from 'antd';
+import { Alert, Button, Card, Input, Select, Space, Statistic, Tabs, Tag, message } from 'antd';
 import { useAuthStore } from '@/stores/authStore';
 import { errorMessage, get } from '../workspaces/api';
 import { downloadVersion, versionUrl } from './file-transfer';

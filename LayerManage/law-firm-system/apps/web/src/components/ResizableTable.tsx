@@ -1,6 +1,7 @@
 import { Table as AntTable, type TableProps } from 'antd';
 import type { ColumnsType, ColumnType } from 'antd/es/table';
 import { isValidElement, useRef, useState, type ReactNode, type PointerEvent, type KeyboardEvent } from 'react';
+import { useAuthStore } from '@/stores/authStore';
 import './resizable-table.css';
 
 const MIN = 72, MAX = 1200;
@@ -18,15 +19,60 @@ function schemaKey<T>(columns: ColumnsType<T>, prefix = ''): string {
   return columns.map((column, index) => 'children' in column ? schemaKey(column.children, `${prefix}${index}.`) : columnKey(column, `${prefix}${index}`)).join('|');
 }
 
+function firstVisibleColumn<T>(columns: ColumnsType<T>): ColumnType<T> | undefined {
+  for (const column of columns) {
+    if (column.hidden) continue;
+    const leaf = 'children' in column ? firstVisibleColumn(column.children) : column;
+    if (leaf) return leaf;
+  }
+}
+
 /** Shared business table: compatible with AntD columns, selection, fixed columns and pagination. */
 export default function ResizableTable<T extends object>(props: TableProps<T> & { columnWidthsKey?: string }) {
   const { columnWidthsKey, ...tableProps } = props;
-  const key = `chengye:table-widths:v1:${columnWidthsKey || `${window.location.pathname}:${schemaKey(props.columns || [])}`}`;
+  const account = useAuthStore(state => state.userInfo?.id);
+  const key = `chengye:table-widths:v1:${columnWidthsKey || `${account ?? 'anonymous'}:${window.location.pathname}:${schemaKey(props.columns || [])}`}`;
   return <TableWithWidths<T> key={key} {...tableProps} storageKey={key} />;
+}
+
+// Row keys may contain business data. Keep per-record adjustments in memory only.
+const rowHeight = (height: number) => Math.min(600, Math.max(28, Math.round(height)));
+function RowGrip({ height, change }: { height?: number; change: (height?: number) => void }) {
+  const drag = useRef<{ pointer: number; start: number; height: number } | null>(null);
+  const measure = (node: HTMLElement) => node.closest('.ant-table-row')?.getBoundingClientRect().height || height || 40;
+  return <span className="row-resize-handle" title="拖动或按上下键调整行高，双击或按 Home 恢复默认" role="slider"
+    aria-label="调整本行高度" aria-orientation="vertical" aria-valuemin={28} aria-valuemax={600}
+    aria-valuenow={height ?? 40} tabIndex={0}
+    onPointerDown={event => {
+      if (event.button !== 0) return;
+      event.preventDefault(); event.stopPropagation();
+      drag.current = { pointer: event.pointerId, start: event.clientY, height: measure(event.currentTarget) };
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    }}
+    onPointerMove={event => {
+      const start = drag.current;
+      if (!start || start.pointer !== event.pointerId) return;
+      event.preventDefault(); event.stopPropagation();
+      change(rowHeight(start.height + event.clientY - start.start));
+    }}
+    onPointerUp={() => { drag.current = null; }}
+    onLostPointerCapture={() => { drag.current = null; }}
+    onPointerCancel={() => { drag.current = null; }}
+    onClick={event => event.stopPropagation()}
+    onDoubleClick={event => { event.stopPropagation(); change(); }}
+    onKeyDown={event => {
+      if (!['ArrowUp', 'ArrowDown', 'Home'].includes(event.key)) return;
+      event.stopPropagation(); event.preventDefault();
+      change(event.key === 'Home' ? undefined : rowHeight(measure(event.currentTarget) + (event.key === 'ArrowDown' ? 8 : -8)));
+    }}
+  />;
 }
 
 function TableWithWidths<T extends object>({ storageKey, columns = [], scroll, className, ...props }: TableProps<T> & { storageKey: string; columnWidthsKey?: string }) {
   const [widths, setWidths] = useState<Widths>(() => readWidths(storageKey));
+  const [heights, setHeights] = useState(() => new Map<React.Key, number>());
+  const recordKey = (row: T, index?: number) => typeof props.rowKey === 'function'
+    ? props.rowKey(row, index) : (row[(props.rowKey ?? 'key') as keyof T] as React.Key | undefined) ?? index;
   const [dragging, setDragging] = useState(false);
   const drag = useRef<{ key: string; startX: number; width: number; min: number; widths: Widths } | null>(null);
   const current = useRef(widths);
@@ -56,6 +102,7 @@ function TableWithWidths<T extends object>({ storageKey, columns = [], scroll, c
     else set({ ...current.current, [key]: clamp(width + (event.key === 'ArrowRight' ? 1 : -1) * (event.shiftKey ? 1 : 10), min) }, true);
   };
 
+  const first = firstVisibleColumn(columns);
   const decorate = (items: ColumnsType<T>, prefix = ''): ColumnsType<T> => items.map((column, index) => {
     if ('children' in column) return { ...column, children: decorate(column.children, `${prefix}${index}.`) };
     if (column.hidden) return column;
@@ -74,7 +121,18 @@ function TableWithWidths<T extends object>({ storageKey, columns = [], scroll, c
       onKeyDown={event => keyboard(event, key, width, min)}
     /></span>;
     const originalTitle = column.title;
-    return { ...column, width, title: typeof originalTitle === 'function' ? state => title(originalTitle(state)) : title(originalTitle),
+    const withGrip = column === first;
+    const render: ColumnType<T>['render'] = (value, row, i) => {
+      const content = column.render ? column.render(value, row, i) : value;
+      const id = recordKey(row, i);
+      if (id == null || (content && typeof content === 'object' && 'props' in content && !isValidElement(content))) return content;
+      return <>{content}<RowGrip height={heights.get(id)} change={height => setHeights(previous => {
+        const next = new Map(previous);
+        if (height == null) next.delete(id); else next.set(id, height);
+        return next;
+      })} /></>;
+    };
+    return { ...column, width, ...(withGrip && { render }), title: typeof originalTitle === 'function' ? state => title(originalTitle(state)) : title(originalTitle),
       onHeaderCell: item => { const existing = column.onHeaderCell?.(item) || {}; return { ...existing, style: { ...existing.style, position: column.fixed ? 'sticky' : 'relative' } }; },
     };
   });
@@ -84,5 +142,14 @@ function TableWithWidths<T extends object>({ storageKey, columns = [], scroll, c
   const sumWidths = (items: ColumnsType<T>): number => items.reduce((sum, column) => sum + (column.hidden ? 0 : 'children' in column ? sumWidths(column.children) : Number(column.width) || 0), 0);
   const total = sumWidths(adjustedColumns) + (props.rowSelection ? 48 : 0) + (props.expandable ? 48 : 0);
   return <AntTable<T> {...props} className={`resizable-table${dragging ? ' table-resizing' : ''}${className ? ` ${className}` : ''}`}
+    onRow={(row, index) => {
+      const original = props.onRow?.(row, index);
+      const id = recordKey(row, index);
+      const height = id == null ? undefined : heights.get(id);
+      return height ? {
+        ...original, className: [original?.className, 'row-height-adjusted'].filter(Boolean).join(' '),
+        style: { ...original?.style, height },
+      } : original ?? {};
+    }}
     columns={adjustedColumns} tableLayout="fixed" scroll={{ ...scroll, x: total || scroll?.x }} />;
 }

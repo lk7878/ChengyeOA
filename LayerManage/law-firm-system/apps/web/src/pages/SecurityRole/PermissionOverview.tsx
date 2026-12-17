@@ -1,5 +1,6 @@
+import Table from '@/components/ResizableTable';
 import { useEffect, useState } from 'react';
-import { Alert, Button, Input, Space, Table, Tag, Select } from 'antd';
+import { Alert, Button, Input, Space, Tag, Select } from 'antd';
 import { errorMessage, post } from '@/features/workspaces/api';
 import { allTables, tableOptions, type TableOption } from './worksheet-permission-options';
 export type OverviewSubject = { id: string; target: 'MEMBER' | 'ROLE'; label: string };

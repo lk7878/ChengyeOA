@@ -1,5 +1,6 @@
+import Table from '@/components/ResizableTable';
 import { useEffect, useState } from 'react';
-import { Alert, Button, Form, Input, Select, Space, Table, Tag, message } from 'antd';
+import { Alert, Button, Form, Input, Select, Space, Tag, message } from 'antd';
 import Modal from '@/components/DraggableModal';
 import { performanceApi } from '@/api/organization';
 import { integrationApi, type HrPayrollBonus, type PayrollBatch } from '@/api/business-integration';

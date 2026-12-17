@@ -1,5 +1,6 @@
+import Table from '@/components/ResizableTable';
 import { useEffect, useState } from 'react';
-import { Alert, Button, Checkbox, Input, Select, Space, Spin, Table, Tag, message } from 'antd';
+import { Alert, Button, Checkbox, Input, Select, Space, Spin, Tag, message } from 'antd';
 import Drawer from '@/components/DraggableDrawer';
 import Modal from '@/components/DraggableModal';
 import request from '@/api/request';

@@ -1,6 +1,7 @@
+import Table from '@/components/ResizableTable';
 import { formatMoney } from '@/utils/business-format';
 import { useEffect, useState } from 'react';
-import { Alert, Button, Select, Space, Table } from 'antd';
+import { Alert, Button, Select, Space } from 'antd';
 import { Link } from 'react-router';
 import { negotiationApi, type NegotiationStatus, type NegotiationView } from '@/api/negotiation';
 import { errorMessage } from '@/features/workspaces/api';

@@ -1,6 +1,7 @@
+import Table from '@/components/ResizableTable';
 import { useMenuLabels } from '@/features/navigation/menu-labels';
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Checkbox, Collapse, Form, Menu, Select, Space, Table, Tag } from 'antd';
+import { Alert, Button, Checkbox, Collapse, Form, Menu, Select, Space, Tag } from 'antd';
 import Drawer from '@/components/DraggableDrawer';
 import FilterEditor from '@/features/workspaces/FilterEditor';
 import { errorMessage, get } from '@/features/workspaces/api';

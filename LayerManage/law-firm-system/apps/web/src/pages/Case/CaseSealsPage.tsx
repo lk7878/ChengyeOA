@@ -1,7 +1,8 @@
+import Table from '@/components/ResizableTable';
 import FilePreviewButton from '@/features/files/FilePreviewButton';
 import CaseContractAttachments from '@/features/workspaces/CaseContractAttachments';
 import { useEffect, useState } from 'react';
-import { Alert, Button, Form, Input, List, Space, Table, Tag, Typography, Upload, message } from 'antd';
+import { Alert, Button, Form, Input, List, Space, Tag, Typography, Upload, message } from 'antd';
 import type { UploadFile } from 'antd';
 import { useSearchParams } from 'react-router';
 import Modal from '@/components/DraggableModal';

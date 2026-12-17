@@ -1,5 +1,6 @@
+import Table from '@/components/ResizableTable';
 import { useState } from 'react';
-import { Button, Table, Alert } from 'antd';
+import { Button, Alert } from 'antd';
 import Modal from '@/components/DraggableModal';
 import { formatMoney, formatBusinessDate } from '@/utils/business-format';
 import AttachmentItem from './AttachmentItem';

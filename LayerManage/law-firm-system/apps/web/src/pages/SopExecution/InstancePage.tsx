@@ -1,8 +1,9 @@
+import Table from '@/components/ResizableTable';
 import Modal from '@/components/DraggableModal';
 import { useState } from 'react';
 import { SopContinuations } from './Continuations';
 import { Link, useParams } from 'react-router';
-import { Alert, Button, Input, Space, Spin, Table, Tag, message } from 'antd';
+import { Alert, Button, Input, Space, Spin, Tag, message } from 'antd';
 import { post } from '@/features/workspaces/api';
 import { useAuthStore } from '@/stores/authStore';
 import { showRequestError } from '@/api/errors';

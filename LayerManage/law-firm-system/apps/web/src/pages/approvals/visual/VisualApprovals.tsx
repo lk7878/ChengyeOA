@@ -1,9 +1,10 @@
+import Table from '@/components/ResizableTable';
 import { PayrollVoidInbox } from '../../Performance/PayrollCorrection';
 import RegistrationRecallAction from '@/features/workspaces/RegistrationRecallAction';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { integrationApi, type PayrollBatch } from '@/api/business-integration';
-import { Alert, Button, Input, Select, Space, Statistic, Table, Tabs, Tag, message } from 'antd';
+import { Alert, Button, Input, Select, Space, Statistic, Tabs, Tag, message } from 'antd';
 import DraggableModal from '@/components/DraggableModal';
 import { useAuthStore } from '@/stores/authStore';
 import WorkflowDesigner from './WorkflowDesigner';

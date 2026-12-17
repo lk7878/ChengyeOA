@@ -6,7 +6,7 @@ import FilePreviewButton from '@/features/files/FilePreviewButton';
 import {useAuthStore} from '@/stores/authStore';
 import {uploadFile,downloadVersion,downloadFolder,versionUrl} from './file-transfer';
 import { useCallback,useEffect,useRef,useState } from 'react';
-import { Alert,Button,Dropdown,Input,Space,Table,message,theme,Popover } from 'antd';
+import { Alert,Button,Dropdown,Input,Space,message,theme,Popover } from 'antd';
 import Drawer from '@/components/DraggableDrawer';
 import ResizableTable from '@/components/ResizableTable';
 import Modal from '@/components/DraggableModal';
@@ -174,7 +174,7 @@ export default function PersonalFiles({scope}:{scope:'mine'|'shared'}){
         <Button danger disabled={busy||!trashSelected.length} onClick={()=>setPurging({files:(trash??[]).filter(f=>trashSelected.includes(f.id)),all:false})}>彻底删除所选（{trashSelected.length}）</Button>
         <Button danger disabled={busy||!trash?.length} onClick={async()=>{setBusy(true);try{const {items}=await get<{items:TrashItem[]}>('/personal-files/trash');setTrash(items);setTrashSelected([]);if(items.length)setPurging({files:items,all:true});else message.info('回收站已为空');}catch(e){message.error(errorMessage(e));}finally{setBusy(false);}}}>清空回收站</Button>
       </Space>
-      <Table rowKey="id" dataSource={trash} rowSelection={{selectedRowKeys:trashSelected,onChange:keys=>setTrashSelected(keys.map(String)),getCheckboxProps:()=>({disabled:busy})}} columns={[{title:'文件名称',dataIndex:'name'},{title:'操作',render:(_,r)=><Space wrap><Button disabled={busy||r.purging} onClick={async()=>{setBusy(true);try{await post('/personal-files/'+r.id+'/restore',{version:r.version});setTrash(p=>p?.filter(i=>i.id!==r.id));setTrashSelected(p=>p.filter(id=>id!==r.id));refresh();message.success('文件已恢复');}catch(e){message.error(errorMessage(e));}finally{setBusy(false);}}}>恢复</Button><Button danger disabled={busy} onClick={()=>setPurging({files:[r],all:false})}>{r.purging?'重试彻底删除':'彻底删除'}</Button>{r.purging&&<span>清理未完成，无法恢复</span>}</Space>}]}/>
+      <ResizableTable rowKey="id" dataSource={trash} rowSelection={{selectedRowKeys:trashSelected,onChange:keys=>setTrashSelected(keys.map(String)),getCheckboxProps:()=>({disabled:busy})}} columns={[{title:'文件名称',dataIndex:'name'},{title:'操作',render:(_,r)=><Space wrap><Button disabled={busy||r.purging} onClick={async()=>{setBusy(true);try{await post('/personal-files/'+r.id+'/restore',{version:r.version});setTrash(p=>p?.filter(i=>i.id!==r.id));setTrashSelected(p=>p.filter(id=>id!==r.id));refresh();message.success('文件已恢复');}catch(e){message.error(errorMessage(e));}finally{setBusy(false);}}}>恢复</Button><Button danger disabled={busy} onClick={()=>setPurging({files:[r],all:false})}>{r.purging?'重试彻底删除':'彻底删除'}</Button>{r.purging&&<span>清理未完成，无法恢复</span>}</Space>}]}/>
     </Drawer>
     <Modal title={purging?.all?'确认清空回收站':'确认彻底删除'} open={!!purging} confirmLoading={busy} closable={!busy} maskClosable={!busy} keyboard={!busy} cancelButtonProps={{disabled:busy}} okButtonProps={{danger:true}} okText={purging?.all?'确认清空回收站':'彻底删除'} cancelText="取消" onCancel={()=>{if(!busy)setPurging(undefined);}} onOk={async()=>{
       if(!purging?.files.length||busy)return;setBusy(true);

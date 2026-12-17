@@ -1,7 +1,8 @@
+import Table from '@/components/ResizableTable';
 import { useMenuLabels } from '@/features/navigation/menu-labels';
 import { formatMoney, formatBusinessDate, refundStatusLabels } from '@/utils/business-format';
 import { useEffect, useState } from 'react';
-import { Alert, Button, Input, Space, Table } from 'antd';
+import { Alert, Button, Input, Space } from 'antd';
 import Modal from '@/components/DraggableModal';
 import { Link, useSearchParams } from 'react-router';
 import request from '@/api/request';

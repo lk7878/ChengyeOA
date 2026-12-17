@@ -1,0 +1,9 @@
+.stock-console { container-type: inline-size; }
+.stock-resize-hint { font-size: 12px; opacity: .75; }
+.stock-console .row-resize-handle::after { background: #aab8ca; }
+.stock-console .row-resize-handle:is(:hover, :active, :focus-visible)::after { background: #1677ff; }
+.stock-console .column-resize-handle { width: 14px; right: -5px; }
+.stock-console .column-resize-handle::after { right: 5px; }
+@container (max-width: 710px) {
+  .stock-resize-hint { display: none; }
+}

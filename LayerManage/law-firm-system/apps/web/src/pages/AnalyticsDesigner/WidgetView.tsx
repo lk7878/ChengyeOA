@@ -1,5 +1,6 @@
+import Table from '@/components/ResizableTable';
 import { useState } from 'react';
-import { Button, Empty, Table } from 'antd';
+import { Button, Empty } from 'antd';
 import { Link } from 'react-router';
 import AttachmentItem from '@/features/workspaces/AttachmentItem';
 import type { DataRow, QueryResult, Widget } from './types';

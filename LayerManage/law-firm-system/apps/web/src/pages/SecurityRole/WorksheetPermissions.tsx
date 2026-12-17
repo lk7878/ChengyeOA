@@ -1,7 +1,8 @@
+import Table from '@/components/ResizableTable';
 import { presetNames, tableOptions, previewEvent, type TableOption } from './worksheet-permission-options';
 import { useMenuLabels } from '@/features/navigation/menu-labels';
 import { useEffect, useState } from 'react';
-import { Alert, Button, Checkbox, Form, Menu, Radio, Select, Space, Table, message } from 'antd';
+import { Alert, Button, Checkbox, Form, Menu, Radio, Select, Space, message } from 'antd';
 import Drawer from '@/components/DraggableDrawer';
 import FilterEditor from '@/features/workspaces/FilterEditor';
 import { errorMessage, get, post } from '@/features/workspaces/api';

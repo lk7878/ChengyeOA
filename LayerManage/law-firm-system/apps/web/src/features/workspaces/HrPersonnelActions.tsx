@@ -1,5 +1,6 @@
+import Table from '@/components/ResizableTable';
 import { useEffect, useState } from 'react';
-import { Alert, Button, Form, Input, Radio, Select, Space, Table, Tabs, Tag, message } from 'antd';
+import { Alert, Button, Form, Input, Radio, Select, Space, Tabs, Tag, message } from 'antd';
 import { useNavigate } from 'react-router';
 import Modal from '@/components/DraggableModal';
 import { useAuthStore } from '@/stores/authStore';
