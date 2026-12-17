@@ -27,7 +27,7 @@ export async function stockRow(tx: Tx, baseId: string, kind: string, values: Val
   for(const f of t.fields) check(!f.required || ['AUTONUMBER','FORMULA'].includes(f.type) || mapped[f.id] !== undefined, `库存表必填字段未映射：${f.name}`);
   await assignInventoryNumber(tx,t.id,t.fields,mapped);
   const row = await tx.collabRecord.create({data:{tableId:t.id,values:json(mapped),createdBy:actorId,updatedBy:actorId,ownerId:actorId,...extra}});
-  await tx.collabRevision.create({data:{recordId:row.id,version:1,actorId,changes:json(mapped)}});
+  await tx.collabRevision.create({data:{recordId:row.id,version:1,actorId,changes:json(Object.fromEntries(Object.entries(mapped).map(([id,after]) => [id,{before:null as unknown,after}])))}});
   await tx.collabEvent.create({data:{baseId,kind:'record.created'}});
   return row.id;
 }
@@ -99,6 +99,22 @@ export class StockService {
       canManage: writable && canWrite(inbound, 'inventory.manage'),
       canReceive: writable && canWrite(inbound, 'inventory.inbound'),
     };
+  }
+  // A worksheet grant is local to this stock base. Generic inventory access or
+  // a global movement permission alone must never expose other employees' requests.
+  async canIssue(baseId: string, tx: Tx = this.db) {
+    if (!this.actor.permissionCodes.includes('inventory.read')) return false;
+    try {
+      const { outbound } = await this.ledgerAccess(baseId, tx);
+      return outbound.level >= 2 && outbound.add !== false && !outbound.readonly.length &&
+        !!outbound.rules?.some(rule => rule.rows === 'ALL' && !rule.viewIds && rule.add &&
+          ['EDITOR','MANAGER'].includes(rule.level) && Object.values(rule.fields).every(mode => mode === 'EDIT') &&
+          rule.business?.scopeIds.length === 0 && rule.business.permissions.includes('inventory.read') &&
+          rule.business.permissions.includes('inventory.outbound'));
+    } catch (error) {
+      if ([403,404].includes((error as {status:number}).status)) return false;
+      throw error;
+    }
   }
   async bases() {
     new AuthorizationService().requireAction(this.actor,'inventory.read');

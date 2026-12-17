@@ -1,4 +1,5 @@
-import { lockStock, postStock } from '../inventory/stock-service';
+import type { TableRule } from '../collaboration/worksheet-roles';
+import { lockStock, postStock, StockService } from '../inventory/stock-service';
 import { caseNumberSearch } from '../case/case-numbering';
 import { createHash, randomUUID } from 'node:crypto';
 import { OfficePolicy, Prisma, PrismaClient, WorkflowInstance } from '@prisma/client';
@@ -160,9 +161,35 @@ export class OfficeService {
     this.auth('approval.read');
     if (this.actor.isSystemSuperAdmin) return {};
     const clauses: Prisma.OfficeRequestWhereInput[] = write ? [] : [{ applicantId: this.actor.userId }];
-    const policies = await tx.officePolicy.findMany({ where: { enabled: true, reviewerId: this.actor.userId } });
+    const policies = await tx.officePolicy.findMany({ where: { enabled: true } });
     const roots = await tx.organization.findMany({ where: { id: { in: policies.map(p => p.organizationId) }, status: 'ENABLED' } });
-    for (const o of roots) clauses.push({ AND: [write ? { kind: 'OFFICE_SUPPLIES' } : {}, { OR: [{ organizationPath: o.path }, { organizationPath: { startsWith: o.path.endsWith('/') ? o.path : o.path + '/' } }] }] });
+    const ledgers = await tx.collabTable.findMany({
+      where: { baseId: { in: policies.flatMap(p => p.suppliesBaseId ? [p.suppliesBaseId] : []) },
+        base: { inventoryManaged: true }, inventoryKind: 'OFFICE_OUTBOUND', archived: false },
+      select: { baseId: true, rolePolicy: { select: { rules: true, invitations: true } } },
+    });
+    for (const policy of policies) {
+      const root = roots.find(o => o.id === policy.organizationId);
+      if (!root) continue;
+      const path = { OR: [{ organizationPath: root.path }, { organizationPath: { startsWith: root.path.endsWith('/') ? root.path : root.path + '/' } }] };
+      const ledger = ledgers.find(t => t.baseId === policy.suppliesBaseId);
+      const rules = (ledger?.rolePolicy?.rules ?? {}) as unknown as Record<string, TableRule>;
+      const grants = Object.keys(rules).filter(id => rules[id].level !== 'DENY' &&
+        rules[id].business?.permissions.includes('inventory.outbound'));
+      // Legacy ledgers without a designated issuer keep the existing reviewer workflow.
+      if (policy.reviewerId === this.actor.userId) {
+        if (!write) clauses.push(path);
+        else if (!grants.length) clauses.push({ AND: [path, { kind: 'OFFICE_SUPPLIES' },
+          { policySnapshot: { path: ['organizationId'], equals: policy.organizationId } }] });
+      }
+      if (!ledger || !grants.length) continue;
+      const invited = object(ledger.rolePolicy?.invitations)[this.actor.userId];
+      if (!grants.some(id => id === invited || this.actor.activeRoleIds?.includes(id))) continue;
+      if (!await new StockService(this.db, this.actor).canIssue(ledger.baseId, tx)) continue;
+      clauses.push({ AND: [path, { kind: 'OFFICE_SUPPLIES', status: { in: ['APPROVED','PARTIAL','COMPLETED'] } },
+        { policySnapshot: { path: ['organizationId'], equals: policy.organizationId } },
+        { policySnapshot: { path: ['suppliesBaseId'], equals: ledger.baseId } }] });
+    }
     // Finance registration grants also cover reimbursement payment registration,
     // with precisely the same current organization/SELF scope as existing finance pages.
     const permissions = write ? ['cost.update', 'payment.create'] as const : ['cost.read', 'payment.read'] as const;
@@ -177,9 +204,13 @@ export class OfficeService {
     return clauses.length ? { OR: clauses } : { id: { in: [] } };
   }
   async canRead(workflowId: string) { return !!await this.db.officeRequest.findFirst({ where: { AND: [{ workflowId }, await this.scope()] }, select: { id: true } }); }
-  async list(input: { page?: string; kind?: string; from?: string; to?: string; request?: string; workflow?: string } = {}) {
+  async list(input: { page?: string; kind?: string; issueStatus?: string; from?: string; to?: string; request?: string; workflow?: string } = {}) {
     for (const d of [input.from,input.to]) if (d) check(/^\d{4}-\d{2}-\d{2}$/.test(d) && Number.isFinite(new Date(d).getTime()), '查询日期无效');
     const range: Prisma.OfficeRequestWhereInput = { ...(isOffice(input.kind ?? '') ? { kind: input.kind } : {}), ...(input.from || input.to ? { createdAt: { ...(input.from ? { gte: new Date(input.from + 'T00:00:00+08:00') } : {}), ...(input.to ? { lte: new Date(input.to + 'T23:59:59+08:00') } : {}) } } : {}) };
+    if (input.issueStatus !== undefined) {
+      check(input.kind === 'OFFICE_SUPPLIES' && ['APPROVED','PARTIAL','COMPLETED'].includes(input.issueStatus), '发放状态无效');
+      range.status = input.issueStatus;
+    }
     const where: Prisma.OfficeRequestWhereInput = { AND: [await this.scope(), range, ...(input.request ? [{ id: input.request }] : []), ...(input.workflow ? [{ workflowId: input.workflow }] : [])] };
     const page = Number(input.page ?? 1);
     check(Number.isInteger(page) && page > 0 && page <= 100000, '页码无效');
@@ -266,7 +297,7 @@ export class OfficeService {
         await tx.officeRequest.update({ where: { id }, data: { status, paidAmount: { increment: amount }, version: { increment:1 } } });
       } else {
         const quantities = input.quantities ?? {}, lines = content.lines as Values[], fulfilled = object(r.fulfilled);
-        check(Object.keys(quantities).length > 0 && Object.keys(quantities).every(k => /^\d+$/.test(k) && Number(k) < lines.length), '请选择有效申领明细');
+        check(Object.keys(quantities).length > 0 && Object.keys(quantities).every(k => /^(0|[1-9]\d*)$/.test(k) && Number(k) < lines.length), '请选择有效申领明细');
         const issues = Object.entries(quantities).map(([k,v]) => ({ k, line: lines[Number(k)], quantity: decimal(v,3) })).filter(x => x.quantity.gt(0));
         check(issues.length > 0, '请填写本次实际领用数量');
         for (const issue of issues) check(issue.quantity.lte(decimal(issue.line.quantity,3).sub(decimal(fulfilled[issue.k] ?? 0,3))), '领用数量超过未发数量');
@@ -376,7 +407,7 @@ export async function finalizeOffice(tx: Tx, i: WorkflowInstance) {
       const service = new OfficeService(tx as PrismaClient, actor);
       const allowed = await tx.officeRequest.findFirst({where:{AND:[{id:r.id},await service.scope(tx,true)]},select:{id:true}});
       if (!allowed) continue;
-      await tx.notification.upsert({where:{deduplicationKey:`office-ready:${r.id}:${user.id}`},update:{},create:{userId:user.id,type:'TASK',title:kind === 'OFFICE_SUPPLIES'?'办公用品待领用':'报销待付款',content:`${r.applicantName}的${officeNames[kind]}已审批通过`,relatedId:r.id,relatedType:'OFFICE_REQUEST',routeUrl:'/office-operations',deduplicationKey:`office-ready:${r.id}:${user.id}`}});
+      await tx.notification.upsert({where:{deduplicationKey:`office-ready:${r.id}:${user.id}`},update:{},create:{userId:user.id,type:'TASK',title:kind === 'OFFICE_SUPPLIES'?'办公用品待发放':'报销待付款',content:`${r.applicantName}的${officeNames[kind]}已审批通过`,relatedId:r.id,relatedType:'OFFICE_REQUEST',routeUrl:`/office-operations?kind=${kind}&request=${r.id}`,deduplicationKey:`office-ready:${r.id}:${user.id}`}});
     }
   }
   return true;

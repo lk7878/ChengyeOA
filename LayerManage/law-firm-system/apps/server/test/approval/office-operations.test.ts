@@ -275,3 +275,66 @@ test('cost worksheet uses approval organization snapshot and upgrades only ambig
  const rows=await drive.query(table.id,{});assert.equal(rows.total,1);
  assert.equal(rows.records[0].id,r.costEntryId);assert.equal(rows.records[0].officeRequestId,r.id);assert.equal(rows.records[0].writable,false);
 });
+
+test('a designated stock issuer sees only approved supplies and issues them once without reviewer or finance rights', async () => {
+ const clerk = await person('desk');
+ const roleId = clerk.actor.activeRoleIds![0];
+ await db.collabBase.update({where:{id:stockBase},data:{inventoryManaged:true}});
+ const item = await db.inventoryItem.create({data:{baseId:stockBase,code:key(),name:'固体胶',unit:'个',specification:'常规',
+   category:'办公',kind:'CONSUMABLE',stock:50,createdBy:admin.actor.userId}});
+ const grant = (issue:boolean) => ({[roleId]:{level:'EDITOR',rows:'ALL',fields:{},add:true,remove:false,copy:false,automate:false,
+   analytics:true,share:false,import:false,business:{scopeIds:[],permissions:['inventory.read','menu.inventory','inventory.manage',...(issue?['inventory.outbound']:[])]}}});
+ for(const tableId of [inbound,outbound]) {
+   const rules = grant(tableId===outbound);
+   await db.collabTable.update({where:{id:tableId},data:{inventoryManaged:true}});
+   await db.worksheetRolePolicy.upsert({where:{tableId},create:{tableId,rules},update:{rules}});
+ }
+ const actor=await new AuthorizationContextLoader(db).load(clerk.actor.userId);
+ const desk=new OfficeService(db,actor);
+ const kind='OFFICE_SUPPLIES' as const;
+ const i=await applicant.startOffice({kind,organizationId:org,content:{reason:'测试办公',lines:[
+   {item:item.name,itemCode:item.code,spec:'常规',unit:item.unit,quantity:3}]}},key());
+ assert.equal((await desk.list({kind})).total,0);
+ await act(reviewer,i.id,'APPROVE');
+ const r=await request(i.id);
+ const current=async()=>Number((await db.inventoryItem.findUniqueOrThrow({where:{id:item.id}})).stock);
+ assert.equal(await current(),50);
+ // A different stock base in the frozen request must not be reachable through this role.
+ const original = r.policySnapshot as Record<string,string>;
+ await db.officeRequest.update({where:{id:r.id},data:{policySnapshot:{...original,suppliesBaseId:key()}}});
+ assert.equal((await desk.list({kind})).total,0);
+ await db.officeRequest.update({where:{id:r.id},data:{policySnapshot:original}});
+ const list=await desk.list({kind,issueStatus:'APPROVED'});
+ assert.equal(list.total,1);assert.equal(list.rows[0].canExecute,true);
+ assert.equal((await office(reviewer).list({kind})).rows[0].canExecute,false);
+ assert.equal((await office(outsider).list({kind})).total,0);
+ const note=await db.notification.findUniqueOrThrow({where:{deduplicationKey:`office-ready:${r.id}:${actor.userId}`}});
+ assert.equal(note.routeUrl,`/office-operations?kind=OFFICE_SUPPLIES&request=${r.id}`);
+ assert.equal(await db.notification.count({where:{relatedId:r.id,userId:reviewer.actor.userId}}),0);
+ await reimb();
+ assert.equal((await desk.list({kind:'REIMBURSEMENT'})).total,0);
+ await assert.rejects(desk.list({kind,issueStatus:'PENDING'}),/发放状态/);
+ const payload={version:r.version,occurredAt:new Date().toISOString(),quantities:{'0':1}};
+ await assert.rejects(office(reviewer).execute(r.id,payload,key()),/权限/);
+ await assert.rejects(desk.execute(r.id,{...payload,quantities:{'0':4}},key()),/超过/);
+ await assert.rejects(desk.execute(r.id,{...payload,quantities:{'00':3}},key()),/明细/);
+ await db.inventoryItem.update({where:{id:item.id},data:{stock:0}});
+ await assert.rejects(desk.execute(r.id,payload,key()),/库存不足/);
+ assert.equal(await db.officeExecution.count({where:{requestId:r.id}}),0);
+ await db.inventoryItem.update({where:{id:item.id},data:{stock:50}});
+ const token=key();
+ await desk.execute(r.id,payload,token);await desk.execute(r.id,payload,token);
+ assert.equal(await current(),49);
+ assert.equal((await desk.list({kind,issueStatus:'PARTIAL'})).total,1);
+ assert.equal((await desk.list({kind,issueStatus:'APPROVED'})).total,0);
+ const finish={...payload,version:r.version+1,quantities:{'0':2}};
+ const results=await Promise.allSettled([1,2].map(()=>desk.execute(r.id,finish,key())));
+ assert.equal(results.filter(x=>x.status==='fulfilled').length,1);
+ assert.equal(await current(),47);
+ assert.equal((await desk.list({kind,issueStatus:'COMPLETED'})).rows[0].canExecute,false);
+ assert.equal(await db.officeExecution.count({where:{requestId:r.id}}),2);
+ assert.equal(await db.inventoryMovement.count({where:{itemId:item.id}}),2);
+ assert.equal(await db.costEntry.count(),0);
+ await db.worksheetRolePolicy.update({where:{tableId:outbound},data:{rules:grant(false)}});
+ assert.equal((await desk.list({kind})).total,0);
+});

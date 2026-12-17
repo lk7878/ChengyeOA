@@ -102,3 +102,20 @@ test('payment shows approved recipient separately and defaults to the outstandin
     expect.objectContaining({ account: '虚拟对公账户', amount: 20, method: '转账', version: 4 }), expect.any(String)));
   expect(JSON.stringify(api.post.mock.calls[0][1])).not.toContain(request.content.account);
 });
+
+test('stock issuer filters supplies by fulfillment and opens the issue dialog without a payment action',async()=>{
+ const supply={...row,kind:'OFFICE_SUPPLIES',status:'APPROVED',canExecute:true,canRegisterInvoice:false,links:[],
+   content:{reason:'申领测试',lines:[{item:'固体胶',spec:'常规',quantity:3,unit:'个'}]}};
+ api.get.mockImplementation(async(url:string)=>url==='/office/options'
+   ?{organizations:[],fields:{OFFICE_SUPPLIES:[],REIMBURSEMENT:[]},admin:false,canApply:false}
+   :{rows:[supply],total:1,totals:{}});
+ open('/office-operations?kind=OFFICE_SUPPLIES&request=request-1');
+ await screen.findByText('申领测试');
+ expect(screen.queryByRole('button',{name:'登记付款'})).not.toBeInTheDocument();
+ fireEvent.mouseDown(screen.getByRole('combobox',{name:'发放状态'}));
+ fireEvent.click(await screen.findByText('部分发放'));
+ await waitFor(()=>expect(api.get).toHaveBeenCalledWith('/office/requests?kind=OFFICE_SUPPLIES&page=1&issueStatus=PARTIAL'));
+ fireEvent.click(screen.getByRole('button',{name:'登记领用'}));
+ expect(await screen.findByText('登记实际领用')).toBeInTheDocument();
+ expect(api.post).not.toHaveBeenCalled();
+});

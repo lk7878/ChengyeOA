@@ -12,7 +12,7 @@ import { useNavigate, useSearchParams } from 'react-router';
 
 type Kind = 'OFFICE_SUPPLIES' | 'REIMBURSEMENT';
 const names: Record<Kind,string> = { OFFICE_SUPPLIES:'办公用品申领', REIMBURSEMENT:'日常报销' };
-const states: Record<string,string> = {RETURNED:'退回待修改',PENDING:'审批中',APPROVED:'待办理',PARTIAL:'部分办理',COMPLETED:'已办完',REJECTED:'已驳回',WITHDRAWN:'已撤回'};
+const states: Record<string,string> = {RETURNED:'退回待修改',PENDING:'审批中',APPROVED:'待发放',PARTIAL:'部分发放',COMPLETED:'已发放',REJECTED:'已驳回',WITHDRAWN:'已撤回'};
 interface Row {links:Array<{label:string;href:string}>;unpaidAmount:string;invoiceReceived:boolean;canRegisterInvoice:boolean;id:string;workflowId:string;kind:Kind;applicantName:string;organizationName:string;status:string;version:number;content:Values;fulfilled:Record<string,string>;requestedAmount:string;approvedAmount:string;paidAmount:string;approvedAt?:string;canExecute:boolean;events:Array<{id:string;kind:string;amount:string;occurredAt:string;payload:{received?:boolean;method?:string;account?:string;proofIds?:string[];quantities?:Record<string,string>;note?:string}}>}
 function PaymentInfo({ request }: { request: Row }) {
   const { content, unpaidAmount } = request;
@@ -68,7 +68,8 @@ export default function OfficeOperations() {
   const selectedRequest=params.get('request')??'', selectedWorkflow=params.get('workflow')??'';
   const [options,setOptions]=useState<{organizations:Option[];fields:Record<Kind,FormField[]>;admin:boolean;canApply:boolean;orgBases?:Record<string,string>;products?:Array<{code:string;name:string;specification:string;unit:string;baseId:string}>;receipts?:Receipt[]}>();
   const [result,setResult]=useState<{rows:Row[];total:number;totals:Record<string,string>}>();
-  const [kind,setKind]=useState<Kind>(params.get('kind')==='REIMBURSEMENT'||params.has('workflow')?'REIMBURSEMENT':'OFFICE_SUPPLIES'),[page,setPage]=useState(1),[period,setPeriod]=useState<string[]>([]),[revision,setRevision]=useState(0);
+  const [issueStatus,setIssueStatus]=useState('');
+  const [kind,setKind]=useState<Kind>(params.get('kind')==='REIMBURSEMENT'||(params.has('workflow')&&!params.has('kind'))?'REIMBURSEMENT':'OFFICE_SUPPLIES'),[page,setPage]=useState(1),[period,setPeriod]=useState<string[]>([]),[revision,setRevision]=useState(0);
   const [error,setError]=useState(''),[busy,setBusy]=useState(false),[applying,setApplying]=useState(false),[organizationId,setOrganizationId]=useState<string>();
   const [values,setValues]=useState<Values>({}),[executing,setExecuting]=useState<Row>(),[execution,setExecution]=useState<Values>({});
   const [history,setHistory]=useState<Row>(),[policyOptions,setPolicyOptions]=useState<PolicyOptions>(),[policy,setPolicy]=useState<Partial<Policy>>({});
@@ -98,7 +99,7 @@ export default function OfficeOperations() {
   };
   const refresh=()=>setRevision(v=>v+1);
   useEffect(()=>{let live=true;get<typeof options>('/office/options').then(v=>{if(live)setOptions(v)}).catch(e=>{if(live)setError(errorText(e))});return()=>{live=false}},[revision]);
-  useEffect(()=>{let live=true;get<typeof result>(`/office/requests?kind=${kind}&page=${page}${selectedRequest?'&request='+encodeURIComponent(selectedRequest):''}${selectedWorkflow?'&workflow='+encodeURIComponent(selectedWorkflow):''}${period.length===2?'&from='+period[0]+'&to='+period[1]:''}`).then(v=>{if(live){setResult(v);setError('')}}).catch(e=>{if(live)setError(errorText(e))});return()=>{live=false}},[kind,page,period,revision,selectedRequest,selectedWorkflow]);
+  useEffect(()=>{let live=true;get<typeof result>(`/office/requests?kind=${kind}&page=${page}${kind==='OFFICE_SUPPLIES'&&issueStatus?'&issueStatus='+issueStatus:''}${selectedRequest?'&request='+encodeURIComponent(selectedRequest):''}${selectedWorkflow?'&workflow='+encodeURIComponent(selectedWorkflow):''}${period.length===2?'&from='+period[0]+'&to='+period[1]:''}`).then(v=>{if(live){setResult(v);setError('')}}).catch(e=>{if(live)setError(errorText(e))});return()=>{live=false}},[kind,page,period,revision,selectedRequest,selectedWorkflow,issueStatus]);
   const run=async(fn:()=>Promise<void>)=>{setBusy(true);setError('');try{await fn();setRequestKey(crypto.randomUUID());refresh()}catch(e){setError(errorText(e))}finally{setBusy(false)}};
   const openPolicies=()=>run(async()=>{const v=await get<PolicyOptions>('/office/policies');setPolicyOptions(v);setPolicy({})});
   const apply=()=>run(async()=>{const i=await post<{id:string}>('/office/requests',{kind,organizationId,content:values},requestKey);setApplying(false);navigate('/approvals?instance='+i.id)});
@@ -106,10 +107,12 @@ export default function OfficeOperations() {
   return <main className="unified-area-page">
     <Space wrap style={{justifyContent:'space-between',width:'100%'}}><h1>申领与报销</h1><Space wrap><Button onClick={()=>navigate('/approvals?role=TODO')}>待我审批</Button><Button onClick={refresh}>刷新</Button>{options?.admin&&<Button onClick={openPolicies}>组织规则与台账</Button>}<Button disabled={!options?.canApply} type="primary" onClick={()=>{setValues({});setOrganizationId(options?.organizations[0]?.id);setRequestKey(crypto.randomUUID());setApplying(true)}}>发起{names[kind]}</Button></Space></Space>
     {error&&<Alert type="error" showIcon title={error} style={{marginBottom:12}}/>}
-    <Alert type="info" showIcon title={kind==='REIMBURSEMENT'?'审批通过后生成行政费用记录和财务成本；实际付款另行登记。':'审批通过后，由行政登记实际领用并更新出库、领用台账。'} description={<Space wrap>{hasPermission('menu.inventory')&&hasPermission('inventory.read')&&<Button onClick={()=>navigate('/inventory/movements')}>行政事务与费用台账</Button>}{hasPermission('menu.cost')&&hasPermission('cost.read')&&<Button onClick={()=>navigate('/costs')}>财务成本台账</Button>}{(selectedRequest||selectedWorkflow)&&<Button onClick={()=>navigate('/office-operations?kind='+kind)}>查看全部申请</Button>}</Space>}/>
+    <Alert type="info" showIcon title={kind==='REIMBURSEMENT'?'审批通过后生成行政费用记录和财务成本；实际付款另行登记。':'审批通过后，发放人员点击“登记领用”并填写实发数量，系统自动扣减库存、更新领用台账。'} description={<Space wrap>{hasPermission('menu.inventory')&&hasPermission('inventory.read')&&<Button onClick={()=>navigate('/inventory/movements')}>行政事务与费用台账</Button>}{hasPermission('menu.cost')&&hasPermission('cost.read')&&<Button onClick={()=>navigate('/costs')}>财务成本台账</Button>}{(selectedRequest||selectedWorkflow)&&<Button onClick={()=>navigate('/office-operations?kind='+kind)}>查看全部申请</Button>}</Space>}/>
     {hasPermission('approval.process')&&<StockReviewInbox selectedId={params.get('stockCount')??undefined}/>}
-    <Tabs activeKey={kind} onChange={k=>{setKind(k as Kind);setPage(1)}} items={Object.entries(names).map(([key,label])=>({key,label}))}/>
-    <Space wrap style={{marginBottom:16}}><span>统计期间</span><DatePicker.RangePicker onChange={(_,s)=>{setPeriod(s[0]&&s[1]?s:[]);setPage(1)}}/></Space>
+    <Tabs activeKey={kind} onChange={k=>{setKind(k as Kind);setIssueStatus('');setPage(1);if(selectedRequest||selectedWorkflow)navigate('/office-operations?kind='+k)}} items={Object.entries(names).map(([key,label])=>({key,label}))}/>
+    <Space wrap style={{marginBottom:16}}>{kind==='OFFICE_SUPPLIES'&&<Select aria-label="发放状态" style={{width:140}} value={issueStatus}
+      onChange={value=>{setIssueStatus(value);setPage(1);if(selectedRequest||selectedWorkflow)navigate('/office-operations?kind=OFFICE_SUPPLIES')}}
+      options={[{value:'',label:'全部状态'},...['APPROVED','PARTIAL','COMPLETED'].map(value=>({value,label:states[value]}))]}/>}<span>统计期间</span><DatePicker.RangePicker onChange={(_,s)=>{setPeriod(s[0]&&s[1]?s:[]);setPage(1)}}/></Space>
     {kind==='REIMBURSEMENT'&&<div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(150px,1fr))',gap:16,marginBottom:20}}>{[['requested','申请金额'],['approved','期间核准成本'],['paid','期间实际已付'],['unpaid','当前待付款']].map(([k,title])=><Statistic key={k} title={title+'（元）'} value={result?.totals[k]??0} precision={2}/>)}</div>}
     {period.length===2&&<p>列表按申请日期筛选；核准成本按最终通过日期、实际付款按付款日期统计。</p>}
     <Table<Row> rowKey="id" dataSource={result?.rows??[]} scroll={{x:950}} pagination={{current:page,pageSize:20,total:result?.total??0,onChange:setPage}} columns={[
