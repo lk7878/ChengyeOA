@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { InventoryItem, Prisma, PrismaClient } from '@prisma/client';
 import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
 import { AuthorizationContextLoader } from '../authorization/authorization-context-loader';
-import { CollaborationService } from '../collaboration/collaboration-service';
+import { CollaborationService, type Access } from '../collaboration/collaboration-service';
 import { assignInventoryNumber } from '../collaboration/inventory-worksheets';
 import { decimal } from '../office/office-schema';
 import { check, Values } from '../../domain/workflow/schema';
@@ -49,16 +49,56 @@ export async function postStock(tx: Tx, item: InventoryItem, quantity: Prisma.De
 }
 export class StockService {
   constructor(readonly db: PrismaClient, readonly actor: AuthorizationContext) {}
-  async access(baseId: string, tx: Tx = this.db, write=false) {
-    const base = await tx.collabBase.findUnique({where:{id:baseId}}); check(base?.inventoryManaged, '该工作表尚未启用统一库存');
-    const c=new CollaborationService(this.db,this.actor);
-    const tables=await tx.collabTable.findMany({where:{baseId,archived:false,inventoryKind:{in:stockKinds}}});
-    for(const kind of ['OFFICE_INBOUND','OFFICE_OUTBOUND']) {
-      const t=tables.find(t=>t.inventoryKind===kind); check(t,'库存明细表缺失');
-      const a=await c.tableAccess(t.id,tx,1);
-      check(!a.access.selfOnly && !a.access.rowIds && !a.access.hidden.length && !a.access.masked?.length && !a.access.conditional?.length && (!write || a.access.level>=2 && a.access.add!==false && a.access.canCreate && !a.access.readonly.length), '需要完整库存台账访问权限，不能以局部记录计算库存',403);
+  private async ledgerAccess(baseId: string, tx: Tx) {
+    const base = await tx.collabBase.findUnique({where:{id:baseId}});
+    check(base?.inventoryManaged, '该工作表尚未启用统一库存');
+    const service = new CollaborationService(this.db, this.actor);
+    const tables = await tx.collabTable.findMany({
+      where: {baseId, archived:false, inventoryKind:{in:stockKinds}}, select:{id:true,inventoryKind:true},
+    });
+    const ledger = async (kind: string) => {
+      const matches = tables.filter(t => t.inventoryKind === kind);
+      check(matches.length === 1, '库存明细表缺失或重复');
+      const {access} = await service.tableAccess(matches[0].id, tx);
+      check(!access.selfOnly && !access.rowIds && !access.viewIds && !access.hidden.length &&
+        !access.masked?.length && !access.conditional?.length,
+        '需要完整库存台账访问权限，不能以局部记录计算库存', 403);
+      return access;
+    };
+    const inbound = await ledger('OFFICE_INBOUND');
+    const outbound = await ledger('OFFICE_OUTBOUND');
+    return {base, inbound, outbound, ledger, hasCountTable: tables.some(t => t.inventoryKind === 'OFFICE_STOCKTAKE')};
+  }
+
+  async access(baseId: string, tx: Tx = this.db) {
+    return (await this.ledgerAccess(baseId, tx)).base;
+  }
+
+  // An action and the unrestricted right to add must come from the same
+  // worksheet rule. Never promote a grant on one ledger to a global permission.
+  private async capabilities(baseId: string, tx: Tx) {
+    const {inbound, outbound, ledger, hasCountTable} = await this.ledgerAccess(baseId, tx);
+    const canWrite = (access: Access, code?: 'inventory.manage'|'inventory.inbound'|'inventory.stocktake') => {
+      if (access.level < 2 || access.add === false || access.readonly.length) return false;
+      const global = !code || this.actor.permissionCodes.includes(code);
+      if (!access.rules) return access.canCreate && global;
+      return access.rules.some(rule =>
+        rule.rows === 'ALL' && !rule.viewIds && rule.add && ['EDITOR','MANAGER'].includes(rule.level) &&
+        Object.values(rule.fields).every(mode => mode === 'EDIT') &&
+        (rule.business ? rule.business.scopeIds.length === 0 && rule.business.permissions.includes('inventory.read') &&
+          (global || (code !== undefined && rule.business.permissions.includes(code))) : access.canCreate && global));
+    };
+    const writable = canWrite(inbound) && canWrite(outbound);
+    let canCount = writable && hasCountTable && this.actor.permissionCodes.includes('inventory.stocktake');
+    if (writable && hasCountTable && !canCount) {
+      try { canCount = canWrite(await ledger('OFFICE_STOCKTAKE'), 'inventory.stocktake'); }
+      catch (error) { if ((error as {status?:number}).status !== 403) throw error; }
     }
-    return base;
+    return {
+      writable, canCount,
+      canManage: writable && canWrite(inbound, 'inventory.manage'),
+      canReceive: writable && canWrite(inbound, 'inventory.inbound'),
+    };
   }
   async bases() {
     new AuthorizationService().requireAction(this.actor,'inventory.read');
@@ -75,22 +115,23 @@ export class StockService {
     const result=[];for(const u of users){const actor=await new AuthorizationContextLoader(tx).load(u.id);if(actor.permissionCodes.includes('approval.apply')&&actor.permissionCodes.includes('approval.read'))result.push({id:u.id,name:u.employee?.name??u.username});}return result;
   }
   async list(baseId:string) {
-    new AuthorizationService().requireAction(this.actor,'inventory.read'); await this.access(baseId);
+    new AuthorizationService().requireAction(this.actor,'inventory.read');
+    const {writable, canManage, canReceive, canCount} = await this.capabilities(baseId, this.db);
     const [items,documents,movements]=await Promise.all([
       this.db.inventoryItem.findMany({where:{baseId},orderBy:{code:'asc'}}),
       this.db.stockDocument.findMany({where:{baseId},orderBy:{createdAt:'desc'},take:200}),
       this.db.inventoryMovement.findMany({where:{item:{baseId}},orderBy:{createdAt:'desc'},take:500}),
     ]);
     const permissions=this.actor.permissionCodes;
-    let writable=false;try{await this.access(baseId,this.db,true);writable=true;}catch(e){if((e as {status:number}).status!==403)throw e;}
-    const buyers=writable&&permissions.includes('inventory.inbound')?await this.buyers(baseId):[];
+    const buyers=canReceive?await this.buyers(baseId):[];
     return {buyers,defaultClaimantId:buyers.some(u=>u.id===this.actor.userId)?this.actor.userId:null,items,documents:documents.map(d=>({...d,canReview:writable&&d.status==='PENDING'&&d.createdBy!==this.actor.userId&&d.reviewerId===this.actor.userId&&permissions.includes('approval.process')})),movements,
-      canReceive:writable&&permissions.includes('inventory.inbound'),canCount:writable&&permissions.includes('inventory.stocktake'),canManage:writable&&permissions.includes('inventory.manage')};
+      canReceive, canCount, canManage};
   }
   async createItem(baseId:string,input:Values) {
-    new AuthorizationService().requireAction(this.actor,'inventory.manage');
+    new AuthorizationService().requireAction(this.actor,'inventory.read');
     return this.db.$transaction(async tx=>{
-      await lockStock(tx,baseId);await this.access(baseId,tx,true);
+      await lockStock(tx,baseId);
+      check((await this.capabilities(baseId,tx)).canManage, '没有管理物品资料的权限', 403);
       const name=text(input.name), specification=text(input.specification), unit=text(input.unit,30);
       const existing=await tx.inventoryItem.findFirst({where:{baseId,name,specification,unit}});check(!existing,'相同名称、规格、单位的物品已经存在',409);
       const item=await tx.inventoryItem.create({data:{baseId,code:'WP-'+randomUUID(),name,specification,unit,kind:'OFFICE',category:'办公耗材',createdBy:this.actor.userId}});
@@ -113,10 +154,12 @@ export class StockService {
   }
   async create(baseId:string,input:Values,key:string) {
     check(['RECEIPT','COUNT'].includes(String(input.kind)),'单据类型无效');
-    new AuthorizationService().requireAction(this.actor,input.kind==='RECEIPT'?'inventory.inbound':'inventory.stocktake');
+    new AuthorizationService().requireAction(this.actor,'inventory.read');
     const requestKey=this.actor.userId+':stock:'+text(key,150),requestHash=createHash('sha256').update(JSON.stringify({baseId,input})).digest('hex');
     return this.db.$transaction(async tx=>{
-      await lockStock(tx,baseId);await this.access(baseId,tx,true);
+      await lockStock(tx,baseId);
+      const permissions = await this.capabilities(baseId,tx);
+      check(input.kind === 'RECEIPT' ? permissions.canReceive : permissions.canCount, '没有办理该库存单据的权限', 403);
       const prior=await tx.stockDocument.findUnique({where:{requestKey}});if(prior){check(prior.requestHash===requestHash,'请求编号已用于其他内容',409);return prior;}
       check(Array.isArray(input.lines)&&input.lines.length>0&&input.lines.length<=100,'请填写1至100项明细');
       const when=date(input.occurredAt),reason=text(input.reason,1000),lines:Values[]=[];let amount=decimal(0);

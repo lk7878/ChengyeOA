@@ -1,3 +1,4 @@
+import { WorksheetPermissions } from '../../app/application/collaboration/worksheet-permissions';
 import mm from 'egg-mock';
 import { createApiSession } from '../helpers/auth-session';
 process.env.EGG_TYPESCRIPT='true';
@@ -96,4 +97,89 @@ test('HTTP stock receipt and count review keep stock, worksheets and dashboard c
  await app.httpRequest().get('/api/v1/stock/'+stockBase).set(oa).expect(403);
  await app.httpRequest().post('/api/v1/inventory/stocktakes').set(aa).send({itemId:item.id,actualStock:1,version:3,reason:'旁路',occurredAt:now,idempotencyKey:key()}).expect(409);
  assert.equal(await db.inventoryMovement.count(),2);
+});
+
+test('front desk stock actions use the matching worksheet grants, including revocation and independent review', async () => {
+  await enable();
+  const desk = await person('front-desk');
+  const userId = desk.actor.userId;
+  const roleId = (await db.userRole.findFirstOrThrow({where:{userId}})).roleId;
+  const countTable = (await db.collabTable.findFirstOrThrow({
+    where: {baseId:stockBase, inventoryKind:'OFFICE_STOCKTAKE'},
+  })).id;
+  const manager = new WorksheetPermissions(db,admin.actor);
+  const grant = async (tableId:string, codes:string[], overrides:Record<string,unknown>={}) => {
+    const policy = await db.worksheetRolePolicy.findUnique({where:{tableId}});
+    const rule = {
+      level:tableId===countTable?'EDITOR':'MANAGER',rows:'ALL',add:true,fields:{},
+      share:false,copy:false,import:false,remove:false,automate:false,analytics:true,
+      business:{permissions:['inventory.read','menu.inventory','inventory.manage',...codes],scopeIds:[]},
+      ...overrides,
+    };
+    await manager.change(tableId,{roleId,version:policy?.version??0,rule},false);
+  };
+  await grant(inbound,[]);
+  await grant(outbound,[]);
+  await grant(countTable,[]);
+  const auth = {Authorization:'Bearer '+(await createApiSession(db,userId)).token};
+  const reviewAuth = {Authorization:'Bearer '+(await createApiSession(db,reviewer.actor.userId)).token};
+  const base = '/api/v1/stock/'+stockBase;
+  const get = async () => (await app.httpRequest().get(base).set(auth).expect(200)).body.data;
+  const post = async (url:string, data:unknown, status=200, actor=auth) =>
+    (await app.httpRequest().post(url).set(actor).set('idempotency-key',key()).send(data).expect(status)).body.data;
+  const flags = async (manage:boolean,receive:boolean,count:boolean) => {
+    const d=await get();
+    assert.deepEqual([d.canManage,d.canReceive,d.canCount],[manage,receive,count]);
+  };
+  assert.ok((await app.httpRequest().get('/api/v1/stock/bases').set(auth).expect(200)).body.data.some(b=>b.id===stockBase));
+  await flags(true,false,false);
+  const product = {name:'虚拟打印纸',specification:'A4',unit:'包'};
+  const item = await post(base+'/items',product);
+  await post(base+'/items',product,409);
+  const now = new Date().toISOString();
+  const receipt = {kind:'RECEIPT',occurredAt:now,claimantId:userId,supplier:'虚拟供应商',reason:'模拟验收',
+    lines:[{itemId:item.id,quantity:100,price:20}]};
+  const count = {kind:'COUNT',occurredAt:now,reason:'模拟盘亏两包',lines:[{itemId:item.id,actual:98}]};
+  await post(base+'/documents',receipt,403);
+  await post(base+'/documents',count,403);
+  await grant(inbound,['inventory.inbound']);
+  await flags(true,true,false);
+  assert.equal((await get()).defaultClaimantId,userId);
+  const received = await post(base+'/documents',receipt);
+  assert.equal(Number(received.amount),2000);
+  assert.equal(received.createdBy,userId);
+  assert.equal(Number((await get()).items[0].stock),100);
+  await grant(countTable,['inventory.stocktake']);
+  await flags(true,true,true);
+  const pending = await post(base+'/documents',count);
+  assert.equal(pending.createdBy,userId);
+  assert.equal(pending.status,'PENDING');
+  assert.equal(Number((await get()).items[0].stock),100);
+  const review = '/api/v1/stock/documents/'+pending.id+'/review';
+  const approval = {version:pending.version,action:'APPROVE',note:'复核虚拟损耗'};
+  await post(review,approval,403);
+  await post(review,approval,200,reviewAuth);
+  assert.equal(Number((await get()).items[0].stock),98);
+  await grant(inbound,[]);
+  await flags(true,false,true);
+  await post(base+'/documents',receipt,403);
+  await grant(countTable,[]);
+  await flags(true,false,false);
+  await post(base+'/documents',count,403);
+  await grant(inbound,['inventory.inbound'],{add:false});
+  await flags(false,false,false);
+  await post(base+'/items',{...product,name:'不应创建'},403);
+  await grant(inbound,['inventory.inbound']);
+  const field = await db.collabField.findFirstOrThrow({where:{tableId:outbound, archived:false}});
+  await grant(outbound,[],{fields:{[field.id]:'HIDDEN'}});
+  await app.httpRequest().get(base).set(auth).expect(403);
+  await post(base+'/documents',receipt,403);
+  await grant(outbound,[],{rows:'SELF'});
+  await app.httpRequest().get(base).set(auth).expect(403);
+  await post(base+'/documents',receipt,403);
+  assert.equal(await db.inventoryItem.count(),1);
+  assert.equal(await db.inventoryMovement.count(),2);
+  assert.equal(await db.stockDocument.count(),2);
+  const refreshed = await new AuthorizationContextLoader(db).load(userId);
+  assert.ok(!refreshed.permissionCodes.some(code=>['inventory.manage','inventory.inbound','inventory.stocktake'].includes(code)));
 });

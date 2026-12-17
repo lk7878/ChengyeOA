@@ -465,7 +465,12 @@ export class CollaborationService {
     if (table.inventoryKind === 'ADMIN_SEAL' && !this.actor.isSystemSuperAdmin && !this.actor.permissionCodes.includes('inventory.seal.review'))
       access.readonly.push(...visible.filter(f => object(f.options).adminReview).map(f => f.id));
     const fields = table.source === 'CUSTOM' ? visible : new WorkspaceBusinessTable(this.db, this.actor).visibleFields(table.source, visible);
-    if (access.rules?.every(r => r.rows !== 'ALL' || !!r.business)) {
+    // Plain managed stock ledgers have no business-row source. An unrestricted
+    // grant must also cover future entries, including the first row of an empty ledger.
+    const fullStockLedger = table.inventoryManaged && table.source === 'CUSTOM' && !table.lifecycleKind &&
+      ['OFFICE_INBOUND', 'OFFICE_OUTBOUND', 'OFFICE_STOCKTAKE'].includes(table.inventoryKind ?? '') &&
+      access.rules?.some(r => r.rows === 'ALL' && r.business?.scopeIds.length === 0 && !r.viewIds);
+    if (!fullStockLedger && access.rules?.every(r => r.rows !== 'ALL' || !!r.business)) {
       const rawFields = table.fields.filter(f => !f.archived);
       access.rowIds = await this.matchingRows(table, access, rawFields, access.rules, tx);
     }
