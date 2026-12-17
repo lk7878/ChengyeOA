@@ -16,3 +16,53 @@ test('review displays snapshot and submits decision with version once',async()=>
 test('hides forbidden write actions and reports failed loading',async()=>{api.get.mockImplementation((url:string)=>url==='/stock/bases'?Promise.resolve([{id:'b',name:'耗材库存'}]):Promise.reject(new Error('无权访问库存')));mount();expect(await screen.findByText('无权访问库存')).toBeTruthy();expect(screen.queryByRole('button',{name:'采购入库'})).toBeNull();});
 
 test('default inventory entry stays in stock console after auto-selecting a base',async()=>{render(<MemoryRouter initialEntries={['/inventory/items']}><InventoryWorkspace/></MemoryRouter>);expect(await screen.findByText('WP-1')).toBeTruthy();expect(screen.getByRole('heading',{name:'耗材库存管理'})).toBeTruthy();expect(screen.queryByText('旧表格编辑器')).toBeNull();});
+
+const shortcut = '找不到物品？新建物品档案';
+const newItem = {id:'new',name:'中性笔',specification:'0.5mm',unit:'支',stock:'0',code:'WP-2'};
+const fillItem = async () => {
+  for (const [label,value] of [['物品名称','中性笔'],['规格','0.5mm'],['计量单位','支']]) {
+    fireEvent.change(await screen.findByRole('textbox',{name:label}),{target:{value}});
+  }
+};
+
+test('creating an item inside a receipt preserves entered values and does not post any stock until confirmed',async()=>{
+  mount();
+  fireEvent.click(await screen.findByRole('button',{name:'采购入库'}));
+  fireEvent.change(await screen.findByLabelText('供应商'),{target:{value:'虚拟供应商'}});
+  fireEvent.change(screen.getByLabelText('入库数量'),{target:{value:'20'}});
+  fireEvent.change(screen.getByLabelText('单价'),{target:{value:'3'}});
+  fireEvent.click(screen.getByRole('button',{name:shortcut}));
+  await fillItem();
+  api.post.mockRejectedValueOnce(new Error('物品已经存在')).mockResolvedValueOnce(newItem);
+  fireEvent.click(screen.getByRole('button',{name:'建档并选用'}));
+  expect(await screen.findByText('物品已经存在')).toBeTruthy();
+  expect(screen.getByDisplayValue('中性笔')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'建档并选用'}));
+  await screen.findByText('账面：0');
+  expect(api.post).toHaveBeenCalledTimes(2);
+  expect(api.post).toHaveBeenLastCalledWith('/stock/b/items',{name:'中性笔',specification:'0.5mm',unit:'支'},expect.any(String));
+  expect(screen.getByDisplayValue('虚拟供应商')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'确 认'}));
+  await waitFor(()=>expect(api.post).toHaveBeenLastCalledWith('/stock/b/documents',
+    expect.objectContaining({kind:'RECEIPT',supplier:'虚拟供应商',lines:[{itemId:'new',quantity:20,price:3}]}),expect.any(String)));
+  expect(api.post.mock.calls[2][2]).not.toEqual(api.post.mock.calls[1][2]);
+});
+
+test('standalone item creation only saves a zero-stock catalog entry',async()=>{
+  mount();
+  fireEvent.click(await screen.findByRole('button',{name:'新建物品档案'}));
+  await fillItem();
+  api.post.mockResolvedValueOnce(newItem);
+  fireEvent.click(screen.getByRole('button',{name:'保存档案'}));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post.mock.calls[0][0]).toBe('/stock/b/items');
+  expect(screen.queryByText('采购验收入库')).toBeNull();
+});
+
+test('a receiver without item management cannot open either creation entry',async()=>{
+  api.get.mockImplementation((url:string)=>Promise.resolve(url==='/stock/bases'?[{id:'b',name:'耗材库存'}]:{...data,canManage:false}));
+  mount();
+  fireEvent.click(await screen.findByRole('button',{name:'采购入库'}));
+  await screen.findByLabelText('供应商');
+  expect(screen.queryByRole('button',{name:/新建物品档案/})).toBeNull();
+});

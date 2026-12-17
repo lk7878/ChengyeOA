@@ -26,7 +26,7 @@ export function isBusinessSource(source: string): source is BusinessSource {
 
 export const domainCreates = {
   CHANNELS: { label: '登记渠道', path: '/channels/new', permission: 'channel.create' },
-  INVENTORY_ITEMS: { label: '新增物品', path: '/inventory/items/new', permission: 'inventory.manage' },
+  INVENTORY_ITEMS: { label: '新建物品档案', path: '/inventory/items/new', permission: 'inventory.manage' },
   INVENTORY_MOVEMENTS: {
     label: '登记出入库',
     path: '/inventory/movements/new',

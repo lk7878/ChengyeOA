@@ -30,7 +30,7 @@ test('Chinese inventory forms register stock, preserve failed input, take stock 
     return ok({list,total:list.length});
   });
   await page.goto('http://localhost:3000/e2e/inventory.html');
-  await page.getByRole('button',{name:'新增物品',exact:true}).click();
+  await page.getByRole('button',{name:'新建物品档案',exact:true}).click();
   await page.getByRole('textbox',{name:'物品名称',exact:true}).fill('中性笔');
   await page.getByRole('textbox',{name:'中文分类',exact:true}).fill('书写用品');
   await page.getByRole('textbox',{name:'计量单位',exact:true}).fill('支');

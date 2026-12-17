@@ -332,7 +332,7 @@ function InventoryRecord({ source, id, creating }: { source: Source; id: string;
       <h1>
         {creating
           ? source === 'items'
-            ? '新增物品'
+            ? '新建物品档案'
             : source === 'stocktakes'
               ? '新增盘点'
               : '登记出入库'
