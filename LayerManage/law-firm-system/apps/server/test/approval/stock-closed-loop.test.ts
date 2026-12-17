@@ -219,3 +219,57 @@ test('competing requests with an overlapping receipt never bind a partial group'
   assert.equal((await db.stockDocument.findUniqueOrThrow({where:{id:b.id}})).workflowId,winner.workflowId);
   assert.equal((await office(applicant).options()).receipts.length,1);
 });
+
+test('managed inventory splits adjustments, distinguishes namesakes and filters all dashboard figures', async () => {
+  const custom = await drive.createTable(stockBase, {name:'定制登记',template:'INVENTORY_REGISTER'}, key());
+  const detail = await drive.describe(custom.id);
+  const bag = detail.fields.find(f => f.name === '档案袋')!;
+  await drive.saveRecord(custom.id, undefined, {schemaVersion:detail.table.schemaVersion,values:{[bag.id]:2}}, key());
+  const service = await enable();
+  const now = new Date().toISOString();
+  const item = await service.createItem(stockBase,{name:'固体胶',specification:'标准',unit:'个'});
+  await service.create(stockBase,{kind:'RECEIPT',occurredAt:now,supplier:'虚拟供应商',reason:'入库',
+    lines:[{itemId:item.id,quantity:50,price:2}]},key());
+  for (const [who,name,qty] of [[applicant,'律师部',1],[partner,'行政部',2]] as const) {
+    const id = key();
+    await db.organization.create({data:{id,name,type:'DEPARTMENT',code:key(),parentId:org,path:'/'+org+'/'+id}});
+    const position = await db.position.create({data:{organizationId:id,code:key(),categoryCode:'ADMIN',name:'员工'}});
+    const employeeId = who.actor.employeeId!;
+    await db.employee.update({where:{id:employeeId},data:{name:'虚拟同名员工'}});
+    await db.employeeAssignment.updateMany({where:{employeeId},data:{organizationId:id,positionId:position.id}});
+    const w = await who.startOffice({kind:'OFFICE_SUPPLIES',organizationId:id,content:{reason:'办公',
+      lines:[{itemCode:item.code,item:item.name,spec:'标准',quantity:qty,unit:'个'}]}},key());
+    await act(reviewer,w.id,'APPROVE');
+    const r = await request(w.id);
+    await office(reviewer).execute(r.id,{version:r.version,occurredAt:now,quantities:{'0':qty}},key());
+  }
+  const audit = new StockService(db,reviewer.actor);
+  for (const [actual,action] of [[49,'APPROVE'],[46,'APPROVE'],[30,'REJECT']] as const) {
+    const doc = await service.create(stockBase,{kind:'COUNT',occurredAt:now,reason:'复核数量',lines:[{itemId:item.id,actual}]},key());
+    await audit.review(doc.id,{version:doc.version,action,note:'已复核'});
+  }
+  const balance = (await service.list(stockBase)).items.find(i=>i.id===item.id)!;
+  assert.deepEqual([balance.received,balance.issued,balance.surplus,balance.shortage,balance.stock].map(Number),[50,3,2,3,46]);
+  const table = await db.collabTable.findFirstOrThrow({where:{baseId:stockBase,inventoryKind:'OFFICE_STOCK'}});
+  const fields = (await drive.describe(table.id)).fields;
+  const record = (await drive.query(table.id,{})).records.find(r=>r.values[fields.find(f=>f.name==='物品编码')!.id]===item.code)!;
+  assert.deepEqual(['采购入库','实际领用','盘盈','盘亏','库存数量'].map(k=>record.values[fields.find(f=>f.name===k)!.id]),[50,3,2,3,46]);
+  await enableStockLedger(db,stockBase,admin.actor.userId);
+  assert.equal((await drive.describe(table.id)).table.schemaVersion,table.schemaVersion);
+  const stats = (options:Record<string,string>) => stockStatistics(db,admin.actor,options);
+  const employees = await stats({kind:'OFFICE',groupBy:'employee'});
+  assert.deepEqual(employees.list.map(e=>e.quantity).sort(),['1','2']);
+  assert.equal(new Set(employees.list.map(e=>e.organizationPath)).size,2);
+  const legal = await stats({kind:'OFFICE',groupBy:'organization',keyword:'律师部'});
+  assert.deepEqual(legal.list.map(e=>[e.organizationPath,e.quantity]),[['测试总所 / 律师部','1']]);
+  const officeOnly = (await stats({view:'dashboard',kind:'OFFICE'})).dashboard;
+  assert.deepEqual([officeOnly.itemCount,officeOnly.inboundCount,officeOnly.outboundCount],[1,1,2]);
+  const customized = (await stats({view:'dashboard',kind:'CUSTOMIZED'})).dashboard;
+  assert.deepEqual(customized.top.map(x=>[x.itemName,x.quantity]),[['档案袋','2']]);
+  assert.equal(customized.outboundCount,1);
+  assert.equal((await stats({view:'dashboard'})).dashboard.outboundCount,3);
+  for (const filter of [{keyword:'无匹配项'},{from:'2000-01-01',to:'2000-01-02'}]) {
+    const dash = (await stats({view:'dashboard',...filter})).dashboard;
+    assert.deepEqual([dash.itemCount,dash.lowStockCount,dash.inboundCount,dash.outboundCount,dash.top.length],[0,0,0,0,0]);
+  }
+});

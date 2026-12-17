@@ -130,6 +130,7 @@ export default function InventoryAnalyticsPage() {
       setBusy(false);
     }
   };
+  const customizedOnly = isDashboard && filters.kind === 'CUSTOMIZED';
   const columns = [
     {
       title: '物品名称',
@@ -137,8 +138,8 @@ export default function InventoryAnalyticsPage() {
       width: 200,
       render: (name: string, row: InventoryRow) => row.itemId ? <Link to={row.baseId?'/inventory/control?base='+row.baseId:'/inventory/items/'+row.itemId}>{name}</Link> : name,
     },
-    { title: '领用人', dataIndex: 'employeeName', width: 130 },
-    { title: '领用组织', dataIndex: 'organizationPath', width: 300 },
+    ...(!isDashboard && filters.groupBy === 'employee' ? [{ title: '领用人', dataIndex: 'employeeName', width: 130 }] : []),
+    ...(!isDashboard && ['organization','employee'].includes(String(filters.groupBy || '')) ? [{ title: '领用组织', dataIndex: 'organizationPath', width: 300 }] : []),
     { title: '领用数量', dataIndex: 'quantity', width: 120, render: quantityText },
     { title: '单位', dataIndex: 'unit', width: 80 },
     { title: '领用笔数', dataIndex: 'count', width: 110 },
@@ -146,7 +147,7 @@ export default function InventoryAnalyticsPage() {
   return (
     <div>
       <h2>{titles[section] || '综合行政管理'}</h2>
-      <p>{section==='office-statistics'||isDashboard ? '统一库存的办公耗材按实际领用出库流水统计，按物品编码区分规格与单位；盘点调整不计入领用。历史登记表保留查阅。' : isStats ? '实时汇总低值易耗品中对应领用登记表的可见记录；修改或删除登记后，统计自动更新。领用笔数按该物品数量大于零的登记行计数。' : '实际领用与出库共用同一单据，历史记录保留。'}</p>
+      <p>{isDashboard ? '办公用品按实际出库统计，定制物品按领用登记统计。盘点调整不计入领用。筛选日期时，仅统计期间内有流水的物品，低库存以当前结存为准。' : section==='office-statistics' ? '统一库存的办公耗材按实际领用出库流水统计，按物品编码区分规格与单位；盘点调整不计入领用。历史登记表保留查阅。' : isStats ? '实时汇总低值易耗品中对应领用登记表的可见记录；修改或删除登记后，统计自动更新。领用笔数按该物品数量大于零的登记行计数。' : '实际领用与出库共用同一单据，历史记录保留。'}</p>
       <Space wrap style={{ marginBottom: 16 }}>
         <Input
           aria-label="物品查询"
@@ -228,8 +229,8 @@ export default function InventoryAnalyticsPage() {
           <Row gutter={16} style={{ marginBottom: 20 }}>
             {[
               ['物品种类', dashboard?.itemCount],
-              ['低库存种类', dashboard?.lowStockCount],
-              ['期间入库笔数', dashboard?.inboundCount],
+              ['低库存种类', customizedOnly ? '—' : dashboard?.lowStockCount],
+              ['期间入库笔数', customizedOnly ? '—' : dashboard?.inboundCount],
               ['期间领用笔数', dashboard?.outboundCount],
             ].map(([label, value]) => (
               <Col key={String(label)} xs={12} md={6}>
@@ -239,7 +240,8 @@ export default function InventoryAnalyticsPage() {
               </Col>
             ))}
           </Row>
-          <h3>领用物品（前 10 项，各自计量单位）</h3>
+          {customizedOnly && <p>定制物品仅登记领用，未提供入库及库存数据。</p>}
+          <h3>领用物品（按领用笔数排序，前 10 项）</h3>
         </>
       )}
       <Table<InventoryRow>

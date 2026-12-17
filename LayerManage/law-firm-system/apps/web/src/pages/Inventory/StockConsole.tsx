@@ -8,7 +8,7 @@ import { useNavigate, useSearchParams } from 'react-router';
 import dayjs from 'dayjs';
 import Modal from '@/components/DraggableModal';
 import { get, post, errorText, type Values } from '../approvals/visual/api';
-interface Item {id:string;code:string;name:string;specification:string;unit:string;stock:string}
+interface Item {id:string;code:string;name:string;specification:string;unit:string;stock:string;received?:string;issued?:string;surplus?:string;shortage?:string}
 interface Doc {id:string;number:string;kind:string;status:string;version:number;amount:string;supplier:string;reason:string;reviewNote?:string;workflowId?:string;canReview:boolean;lines:Array<Record<string,string>>}
 interface Movement {id:string;documentNo:string;itemName:string;itemSpecification:string;unit:string;quantity:string;beforeStock:string;afterStock:string;action:string;employeeName:string;occurredAt:string;reason:string}
 interface Data {buyers?:Array<{id:string;name:string}>;defaultClaimantId?:string;items:Item[];documents:Doc[];movements:Movement[];canReceive:boolean;canCount:boolean;canManage:boolean}
@@ -90,7 +90,20 @@ export default function StockConsole(){
   <Space wrap style={{marginBottom:16}}>{data?.canManage&&<Button onClick={()=>setCreatingItem(true)}>新建物品档案</Button>}{data?.canReceive&&<Button type="primary" onClick={()=>open('RECEIPT')}>采购入库</Button>}{data?.canCount&&<Button onClick={()=>open('COUNT')}>提交盘点</Button>}</Space>
   <Tabs activeKey={tab} onChange={setTab}
     tabBarExtraContent={<span className="stock-resize-hint">拖动表头右边线调列宽，拖动首列下边线调行高，双击复原</span>} items={[{key:'items',label:'当前库存'},{key:'documents',label:'入库单与盘点审核'},{key:'movements',label:'库存流水'}]}/>
-  {tab==='items'&&<Table<Item> columnWidthsKey={`stock:${account}:${base}:items`} rowKey="id" dataSource={data?.items??[]} scroll={{x:800}} columns={[{title:'物品编码',dataIndex:'code',width:320,ellipsis:true,render:code=><span title={code}>{code}</span>},{title:'物品名称',dataIndex:'name',width:220},{title:'规格',dataIndex:'specification'},{title:'单位',dataIndex:'unit'},{title:'库存数量',dataIndex:'stock',render:v=><Tag color={Number(v)<0?'red':'blue'}>{v}</Tag>}]}/>}
+  {tab==='items'&&<>
+    <p>库存数量＝采购入库－实际领用＋盘盈－盘亏。仅计入审核通过的盘点差异。</p>
+    <Table<Item> columnWidthsKey={`stock:${account}:${base}:items`} rowKey="id" dataSource={data?.items??[]} scroll={{x:1040}} columns={[
+      {title:'物品名称',dataIndex:'name',width:150},
+      {title:'规格',dataIndex:'specification',width:105},
+      {title:'单位',dataIndex:'unit',width:75},
+      {title:'采购入库',dataIndex:'received',width:105,align:'right',render:v=>v??'—'},
+      {title:'实际领用',dataIndex:'issued',width:105,align:'right',render:v=>v??'—'},
+      {title:'盘盈',dataIndex:'surplus',width:80,align:'right',render:v=>v??'—'},
+      {title:'盘亏',dataIndex:'shortage',width:80,align:'right',render:v=>v??'—'},
+      {title:'库存数量',dataIndex:'stock',width:110,align:'right',render:v=><Tag color={Number(v)<0?'red':'blue'}>{v}</Tag>},
+      {title:'物品编码',dataIndex:'code',width:230,ellipsis:true,render:code=><span title={code}>{code}</span>},
+    ]}/>
+  </>}
   {tab==='documents'&&<><p>显示最近 200 张单据。同一笔采购分批入库时，请指定同一位采购经办人。经办人可在“申领与报销”中合并报销多张入库单，每张仅限一次。</p><Table<Doc> columnWidthsKey={`stock:${account}:${base}:documents`} rowKey="id" dataSource={data?.documents??[]} scroll={{x:1050}} columns={[{title:'单号',dataIndex:'number'},{title:'类型',render:(_,r)=>r.kind==='COUNT'?'盘点':'采购入库'},{title:'金额（元）',render:(_,r)=>r.kind==='RECEIPT'?r.amount:'—'},{title:'状态',render:(_,r)=>stateNames[r.status]??r.status},{title:'说明',dataIndex:'reason'},{title:'操作',render:(_,r)=><Space wrap><Button onClick={()=>{setSelected(r);setMode('DETAIL')}}>明细</Button>{r.workflowId&&<Button onClick={()=>navigate('/office-operations?workflow='+r.workflowId)}>报销办理</Button>}{r.canReview&&<Button onClick={()=>{setSelected(r);setValues({action:'APPROVE'});setMode('REVIEW');setKey(crypto.randomUUID())}}>审核盘点</Button>}</Space>}]}/></>}
   {tab==='movements'&&<><p>显示最近 500 条流水；盘点调整不计入员工领用数量。</p><Table<Movement> columnWidthsKey={`stock:${account}:${base}:movements`} rowKey="id" dataSource={data?.movements??[]} scroll={{x:1100}} columns={[{title:'日期',render:(_,r)=>dayjs(r.occurredAt).format('YYYY-MM-DD')},{title:'物品',dataIndex:'itemName'},{title:'规格',dataIndex:'itemSpecification'},{title:'单位',dataIndex:'unit'},{title:'类型',render:(_,r)=>({INBOUND:'入库',OUTBOUND:'领用出库',ADJUST:'盘点调整'}[r.action]??r.action)},{title:'变动数量',dataIndex:'quantity'},{title:'变动前',dataIndex:'beforeStock'},{title:'变动后',dataIndex:'afterStock'},{title:'领用人',dataIndex:'employeeName'},{title:'说明',dataIndex:'reason'}]}/></>}
   <Modal open={!!mode} width={900} title={{RECEIPT:'采购验收入库',COUNT:'提交实物盘点',REVIEW:'审核盘点差异',DETAIL:'单据明细'}[mode]} onCancel={()=>!busy&&!creatingItem&&setMode('')} onOk={submit} confirmLoading={busy} footer={mode==='DETAIL'?null:undefined} okText={mode==='COUNT'?'提交审核':'确认'} destroyOnHidden>

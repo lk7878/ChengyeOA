@@ -1,3 +1,4 @@
+import { stockTotalsSql, type StockTotals } from './stock-totals';
 import { createHash, randomUUID } from 'node:crypto';
 import { InventoryItem, Prisma, PrismaClient } from '@prisma/client';
 import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
@@ -133,14 +134,17 @@ export class StockService {
   async list(baseId:string) {
     new AuthorizationService().requireAction(this.actor,'inventory.read');
     const {writable, canManage, canReceive, canCount} = await this.capabilities(baseId, this.db);
-    const [items,documents,movements]=await Promise.all([
+    const [items,documents,movements,totals]=await Promise.all([
       this.db.inventoryItem.findMany({where:{baseId},orderBy:{code:'asc'}}),
       this.db.stockDocument.findMany({where:{baseId},orderBy:{createdAt:'desc'},take:200}),
       this.db.inventoryMovement.findMany({where:{item:{baseId}},orderBy:{createdAt:'desc'},take:500}),
+      this.db.$queryRaw<StockTotals[]>(stockTotalsSql(baseId)),
     ]);
     const permissions=this.actor.permissionCodes;
     const buyers=canReceive?await this.buyers(baseId):[];
-    return {buyers,defaultClaimantId:buyers.some(u=>u.id===this.actor.userId)?this.actor.userId:null,items,documents:documents.map(d=>({...d,canReview:writable&&d.status==='PENDING'&&d.createdBy!==this.actor.userId&&d.reviewerId===this.actor.userId&&permissions.includes('approval.process')})),movements,
+    const byItem = new Map(totals.map(({itemId,...values}) => [itemId,values]));
+    return {buyers,defaultClaimantId:buyers.some(u=>u.id===this.actor.userId)?this.actor.userId:null,
+      items:items.map(i=>({...i,...byItem.get(i.id)})),documents:documents.map(d=>({...d,canReview:writable&&d.status==='PENDING'&&d.createdBy!==this.actor.userId&&d.reviewerId===this.actor.userId&&permissions.includes('approval.process')})),movements,
       canReceive, canCount, canManage};
   }
   async createItem(baseId:string,input:Values) {

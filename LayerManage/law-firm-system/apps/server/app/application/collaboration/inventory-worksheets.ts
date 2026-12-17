@@ -1,3 +1,4 @@
+import { stockTotalsSql } from '../inventory/stock-totals';
 import { CollabField, CollabTable, Prisma } from '@prisma/client';
 import { hrFields, hrKinds, hrNames, isHrKind } from './hr-worksheets';
 import { caseArchiveFields, caseArchiveKinds, caseArchiveNames, isCaseArchiveKind } from './case-archive-worksheets';
@@ -201,8 +202,20 @@ async function officeStockSql(
     const sources = await tx.collabTable.findMany({where:{baseId:table.originBaseId ?? table.baseId,archived:false,inventoryKind:{in:['OFFICE_INBOUND','OFFICE_OUTBOUND']}}});
     if(sources.length!==2) fail('COLLAB_INVENTORY_MOVEMENTS_REQUIRED');
     for(const source of sources) { const a=await authorize(source.id); if(a.access.selfOnly||a.access.rowIds||a.access.hidden.length||a.access.masked?.length||a.access.conditional?.length)fail('COLLAB_FORBIDDEN',403); }
-    const values=fields.filter(f=>f.type==='FORMULA').flatMap(f=>[Prisma.sql`${f.id}::text`, object(f.options).inventoryKey==='库存数量'?Prisma.sql`i.stock`:object(f.options).inventoryKey==='领用数量'?Prisma.sql`(SELECT COALESCE(-sum(m.quantity),0) FROM inventory_movement m WHERE m."itemId"=i.id AND m.action='OUTBOUND')`:object(f.options).inventoryKey==='入库数量'?Prisma.sql`(SELECT COALESCE(sum(m.quantity),0) FROM inventory_movement m WHERE m."itemId"=i.id AND m.quantity>0)`:Prisma.sql`(SELECT COALESCE(-sum(m.quantity),0) FROM inventory_movement m WHERE m."itemId"=i.id AND m.quantity<0)`]);
-    return Prisma.sql`SELECT r.id,r."tableId",r."createdBy",r."updatedBy",r."ownerId",r.version,r.archived,r."createdAt",r."updatedAt",r."stockItemId",r."stockDocumentId",r.values || jsonb_build_object(${Prisma.join(values)}) AS values FROM collab_record r LEFT JOIN inventory_item i ON i.id=r."stockItemId" WHERE r."tableId"=${table.id}`;
+    const totals: Record<string,Prisma.Sql> = {
+      库存数量: Prisma.sql`i.stock`, 入库数量: Prisma.sql`s.received`, 出库数量: Prisma.sql`s.issued`,
+      领用数量: Prisma.sql`s.issued`, 盘盈: Prisma.sql`s.surplus`, 盘亏: Prisma.sql`s.shortage`,
+    };
+    const values = fields.filter(f => f.type === 'FORMULA').flatMap(f => {
+      const column = totals[String(object(f.options).inventoryKey)];
+      return column ? [Prisma.sql`${f.id}::text`, Prisma.sql`COALESCE(${column},0)`] : [];
+    });
+    const source = stockTotalsSql(table.originBaseId ?? table.baseId);
+    const computed = values.length ? Prisma.sql`jsonb_build_object(${Prisma.join(values)})` : Prisma.sql`'{}'::jsonb`;
+    return Prisma.sql`SELECT r.id,r."tableId",r."createdBy",r."updatedBy",r."createdAt",r."updatedAt",
+      r.version,r."ownerId",r.archived,r."stockItemId",r."stockDocumentId",r.values || ${computed} AS values
+      FROM collab_record r LEFT JOIN (${source}) s ON s."itemId"=r."stockItemId"
+      LEFT JOIN inventory_item i ON i.id=s."itemId" WHERE r."tableId"=${table.id}`;
   }
   const name = fields.find(f => object(f.options).inventoryKey === '产品名称');
   const computed = fields.filter(f => f.type === 'FORMULA');

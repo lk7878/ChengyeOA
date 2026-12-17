@@ -80,3 +80,15 @@ test.each(['采购入库', '提交盘点'])('%s supports code search but display
   expect(dialog).toHaveTextContent('打印纸 / A4 / 包');
   expect(dialog).not.toHaveTextContent('WP-1');
 });
+
+test('shows procurement, actual issues and the two count adjustments separately', async () => {
+  api.get.mockImplementation(async (url:string) => url === '/stock/bases'
+    ? [{id:'b',name:'耗材库存'}]
+    : {...data,items:[{...data.items[0],received:'100',issued:'29',surplus:'2',shortage:'3',stock:'70'}]});
+  mount();
+  const row = (await screen.findByText('WP-1')).closest('tr')!;
+  const cells = Array.from(row.querySelectorAll('td'), cell => cell.textContent);
+  expect(cells.slice(3,8)).toEqual(['100','29','2','3','70']);
+  for (const title of ['采购入库','实际领用','盘盈','盘亏','库存数量'])
+    expect(screen.getAllByText(title).length).toBeGreaterThan(0);
+});
