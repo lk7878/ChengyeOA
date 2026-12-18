@@ -414,11 +414,16 @@ test('financial linked case labels and case-number filters obey independent case
   assert.equal((await payment(ctx).listPayments({})).list[0].linkedCase, null);
   assert.equal((await payment(ctx).listPayments({ caseNo: hiddenCase.caseNo })).total, 0);
   assert.equal((await payment().listPayments({})).list[0].linkedCase?.id, hiddenCase.id);
+  // The receipt itself is authorized by payment.create, without granting case detail access.
+  const posted = await payment(ctx).createPayment({paidAt:'2026-10-21T03:00:00.000Z',
+    contractId:paymentRow.contractId,amount:'1.00',caseNo:hiddenCase.caseNo});
+  assert.equal((await db.payment.findUniqueOrThrow({where:{id:posted.id}})).caseId,hiddenCase.id);
+  assert.equal((await payment(ctx).listPayments({caseNo:hiddenCase.caseNo})).total,0);
   await assert.rejects(
     payment(ctx).createPayment({ paidAt: '2026-10-21T03:00:00.000Z',
       contractId: paymentRow.contractId,
       amount: '1.00',
-      caseNo: hiddenCase.caseNo,
+      caseNo: key(),
     }),
     httpStatus(400),
   );
@@ -479,7 +484,7 @@ test('cost organization fallback follows valid employment without replacing an e
   assert.equal((await cost(teamCtx).listCostEntries({})).total, 0);
 });
 
-test('financial reference labels require each target read scope and keep canonical IDs', async () => {
+test('financial rows expose contract numbers but not contract titles or raw IDs', async () => {
   const table = (await owner.createTable(base, { name: '收款关联', source: 'PAYMENTS' }, key())).id;
   const row = await seed('PAYMENTS');
   const paymentRow = await db.payment.findUniqueOrThrow({ where: { id: row.id } });
@@ -493,7 +498,7 @@ test('financial reference labels require each target read scope and keep canonic
     displayValues: Record<string, string>;
   };
   assert.equal(visible.values[field.id], contract.id);
-  assert.equal(visible.displayValues[field.id], contract.contractNo + ' · ' + contract.title);
+  assert.equal(visible.displayValues[field.id], contract.contractNo);
   const self = await db.dataScope.create({ data: { name: key(), scopeType: 'SELF' } });
   const restricted = new CollaborationService(db, {
     ...staff.actor,
@@ -504,7 +509,8 @@ test('financial reference labels require each target read scope and keep canonic
   const hidden = (await restricted.query(table, {})).records[0] as unknown as {
     displayValues: Record<string, string>;
   };
-  assert.equal(hidden.displayValues?.[field.id], undefined);
+  assert.equal(hidden.displayValues?.[field.id], contract.contractNo);
+  assert.ok(!JSON.stringify(hidden.displayValues).includes(contract.title));
 });
 
 async function reimburse(unit: {id: string; path: string}) {
@@ -523,7 +529,7 @@ async function reimburse(unit: {id: string; path: string}) {
 test('cost worksheet matches reimbursement scope by organization snapshot and excludes sibling and branch rows', async () => {
   const table = (await owner.createTable(base, { name: '成本台账', source: 'COSTS' }, key())).id;
   const makeOrg = async (parent: { id: string; path: string }, type: string, suffix: string = key()) =>
-    db.organization.create({ data: { code: key(), name: '测试组织', parentId: parent.id, type, path: parent.path + '/' + suffix } });
+    db.organization.create({ data: { id:suffix, code: key(), name: '测试组织', parentId: parent.id, level:parent.path.split('/').filter(Boolean).length, type, path: parent.path + '/' + suffix } });
   const root = await db.organization.findUniqueOrThrow({ where: { id: org } });
   const hq = await makeOrg(root, 'HQ_CENTER', 'head');
   const department = await makeOrg(hq, 'DEPARTMENT');
@@ -561,10 +567,10 @@ test('explicit HQ cost grant reads sibling reimbursements only inside the same o
   const office = await db.organization.create({ data: {
     id, code: key(), name: '总所', type: 'BRANCH', isHeadquarters: true, path,
   } });
-  await db.organization.update({ where: { id: org }, data: { parentId: office.id, path: path + '/' + org, type: 'DEPARTMENT' } });
+  await db.organization.update({ where: { id: org }, data: { parentId: office.id, level:1, path: path + '/' + org, type: 'DEPARTMENT' } });
   const createUnit = async (type: string) => {
     const id = key();
-    return db.organization.create({ data: { id, code: id, name: type, type, parentId: office.id, path: path + '/' + id } });
+    return db.organization.create({ data: { id, code: id, name: type, type, parentId: office.id, level:1, path: path + '/' + id } });
   };
   const other = await createUnit('DEPARTMENT');
   const branch = await createUnit('BRANCH');
