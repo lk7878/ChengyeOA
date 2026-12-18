@@ -82,11 +82,18 @@ test('all-sign, return/resubmit, immutable approved cost, partial payments and s
  await assert.rejects(office(applicant).execute(r.id,pay,key()));
  const k=key();const event=await office(admin).execute(r.id,pay,k);assert.equal((await office(admin).execute(r.id,pay,k)).id,event.id);
  assert.equal(String((await request(i.id)).paidAmount),'40');assert.equal(await db.officeExecution.count(),1);
+ const paymentNotice = () => db.notification.findUniqueOrThrow({
+   where: { deduplicationKey: `office-ready:${r.id}:${admin.actor.userId}` },
+ });
+ assert.equal((await paymentNotice()).isRead, false);
+ assert.equal((await paymentNotice()).title, '报销待付款');
  const next=await request(i.id);
  await assert.rejects(office(admin).execute(r.id,{...pay,version:next.version,amount:51},key()),/超过/);
  const results=await Promise.allSettled([1,2].map(()=>office(admin).execute(r.id,{...pay,version:next.version,amount:50},key())));
  assert.equal(results.filter(r=>r.status==='fulfilled').length,1);assert.equal((await request(i.id)).status,'COMPLETED');
  assert.equal(await db.costEntry.count(),1);assert.equal(await db.officeExecution.count(),2);
+ assert.equal((await paymentNotice()).isRead, true);
+ assert.equal((await paymentNotice()).title, '报销已付款');
  // A request from an earlier month is recognized at final approval, payments by actual date.
  await db.officeRequest.update({where:{id:r.id},data:{createdAt:new Date('2020-01-01')}});
  const today=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'});
@@ -111,12 +118,16 @@ test('supplies approval never consumes stock; partial issue is atomic, serialize
  await assert.rejects(office(outsider).execute(r.id,payload,key()));
  const issueKey=key();await office(reviewer).execute(r.id,payload,issueKey);await office(reviewer).execute(r.id,payload,issueKey);
  assert.equal(await db.collabRecord.count({where:{tableId:outbound}}),1);assert.equal(await db.collabRecord.count({where:{tableId:register}}),1);
+ const dispatchNotice=()=>db.notification.findUniqueOrThrow({where:{deduplicationKey:`office-ready:${r.id}:${reviewer.actor.userId}`}});
+ assert.equal((await dispatchNotice()).isRead,false);
  r=await request(i.id);assert.equal(r.status,'PARTIAL');
  await assert.rejects(office(reviewer).execute(r.id,{...payload,version:r.version,quantities:{'0':5}},key()),/库存不足/);
  assert.equal(await db.officeExecution.count(),1);assert.deepEqual((await request(i.id)).fulfilled,{'0':'3'});
  await stock(3);r=await request(i.id);
  const res=await Promise.allSettled([1,2].map(()=>office(reviewer).execute(r.id,{...payload,version:r.version,quantities:{'0':5}},key())));
  assert.equal(res.filter(r=>r.status==='fulfilled').length,1);assert.equal((await request(i.id)).status,'COMPLETED');
+ assert.equal((await dispatchNotice()).isRead,true);
+ assert.equal((await dispatchNotice()).title,'办公用品已发放');
  assert.equal(await db.collabRecord.count({where:{officeRequestId:r.id}}),4);assert.equal(await db.costEntry.count(),0);
  await assert.rejects(new DriveService(db,applicant.actor).query(outbound,{}));
  assert.equal((await office(reviewer).list()).total,1);assert.equal((await office(outsider).list()).total,0);
@@ -337,4 +348,43 @@ test('a designated stock issuer sees only approved supplies and issues them once
  assert.equal(await db.costEntry.count(),0);
  await db.worksheetRolePolicy.update({where:{tableId:outbound},data:{rules:grant(false)}});
  assert.equal((await desk.list({kind})).total,0);
+});
+
+test('review notices follow their exact task, including withdrawal, rework, and concurrent signers', async () => {
+  const messages = (id: string, actor: WorkflowService) => db.notification.findMany({
+    where: { relatedId: id, userId: actor.actor.userId, isRead: false },
+  });
+  const submitted = await reimb();
+  await act(applicant, submitted.id, 'WITHDRAW');
+  const [withdrawn] = await messages(submitted.id, applicant);
+  assert.equal(withdrawn.title, '您的日常报销已撤回');
+  const closed = await db.notification.findFirstOrThrow({
+    where: { relatedId: submitted.id, userId: reviewer.actor.userId },
+  });
+  assert.equal(closed.title, '该申请已撤回，无需审批');
+  assert(closed.isRead);
+
+  const i = await reimb();
+  await assert.rejects(act(reviewer, i.id, 'REJECT'), /请填写/);
+  assert.equal((await messages(i.id, reviewer)).length, 1);
+  await act(reviewer, i.id, 'RETURN', { returnNode: 'start', remark: '请补充凭证' });
+  const [returned] = await messages(i.id, applicant);
+  assert.equal(returned.title, '您的日常报销已退回，请修改后重新提交');
+  assert.match(returned.content, /请补充凭证/);
+  assert.equal((await messages(i.id, reviewer)).length, 0);
+  await act(applicant, i.id, 'RESUBMIT', { values: { reason: '已补充' } });
+  assert.equal((await messages(i.id, applicant)).length, 0);
+  assert.equal((await messages(i.id, reviewer)).length, 1);
+  await act(reviewer, i.id, 'APPROVE', {
+    values: { approvedAmount: 80 }, nextApproverIds: [director.actor.userId, partner.actor.userId],
+  });
+  await act(director, i.id, 'APPROVE');
+  assert.equal((await messages(i.id, director)).length, 0);
+  assert.equal((await messages(i.id, partner)).length, 1);
+  await act(partner, i.id, 'REJECT', { remark: '金额有误' });
+  const [rejected] = await messages(i.id, applicant);
+  assert.equal(rejected.title, '您的日常报销已驳回');
+  assert.match(rejected.content, /金额有误/);
+  assert.equal((await messages(i.id, partner)).length, 0);
+  assert.equal((await messages(i.id, outsider)).length, 0);
 });

@@ -349,6 +349,13 @@ export class OfficeService {
         payload = { ...payload, quantities: Object.fromEntries(issues.map(x=>[x.k,x.quantity.toString()])), ledgerIds };
         await tx.officeRequest.update({ where: { id }, data: { status, fulfilled:json(fulfilled),version:{increment:1} } });
       }
+      if (status === 'COMPLETED' && input.action !== 'INVOICE') {
+        await tx.notification.updateMany({
+          where: { type: 'TASK', relatedType: 'OFFICE_REQUEST', relatedId: id,
+            deduplicationKey: { startsWith: `office-ready:${id}:` } },
+          data: { isRead: true, title: r.kind === 'OFFICE_SUPPLIES' ? '办公用品已发放' : '报销已付款' },
+        });
+      }
       if (r.kind === 'REIMBURSEMENT' && r.ledgerRecordId) {
         const ledger = await tx.collabRecord.findUniqueOrThrow({ where: { id: r.ledgerRecordId }, include: { table: true } });
         await ensureExpenseSettlementFields(tx, ledger.tableId);

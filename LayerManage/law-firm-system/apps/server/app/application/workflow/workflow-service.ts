@@ -622,14 +622,54 @@ export class WorkflowService {
       },
     });
   }
-  private async notify(tx: Tx, i: WorkflowInstance, userId: string, tag: string, title: string) {
+  private resultTitle(i: WorkflowInstance, result: string) {
+    const name = officeNames[i.businessType as OfficeKind];
+    return name ? `您的${name}${result}` : `审批${result}`;
+  }
+
+  // Settle only the tasks leaving this visit. Later rounds, CCs and result notices stay independent.
+  private async settleNotices(
+    tx: Tx, i: WorkflowInstance, action: string, current: {id: string; assigneeId: string} | null, any: boolean,
+  ) {
+    if (action === 'ADD') return;
+    const closeVisit = ['WITHDRAW', 'REJECT', 'RETURN'].includes(action) || (action === 'APPROVE' && any);
+    const tasks = closeVisit
+      ? await tx.workflowTask.findMany({
+          where: { instanceId: i.id, visit: i.visit, status: 'PENDING' },
+          select: { id: true, assigneeId: true },
+        })
+      : current ? [current] : [];
+    if (!tasks.length) return;
+    const keys = tasks.map(t => `workflow:${i.id}:${t.id}:${t.assigneeId}`);
+    if (tasks.some(t => t.assigneeId === i.applicantId))
+      keys.push(`workflow:${i.id}:return:${i.visit}:${i.applicantId}`);
+    await tx.notification.updateMany({
+      where: {
+        relatedId: i.id, relatedType: 'WORKFLOW', type: 'APPROVAL',
+        OR: [
+          { deduplicationKey: { in: keys } },
+          ...tasks.map(t => ({ deduplicationKey: { startsWith: `workflow:timeout:${t.id}:` } })),
+        ],
+      },
+      data: {
+        isRead: true,
+        title: action === 'WITHDRAW' ? '该申请已撤回，无需审批'
+          : action === 'RESUBMIT' ? '已修改并重新提交'
+          : action === 'RETURN' ? '该申请已退回'
+          : action === 'REJECT' ? '该申请已驳回'
+          : action === 'FORWARD' ? '该审批已转办' : '审批待办已处理',
+      },
+    });
+  }
+
+  private async notify(tx: Tx, i: WorkflowInstance, userId: string, tag: string, title: string, remark?: string) {
     await tx.notification.upsert({
       where: { deduplicationKey: `workflow:${i.id}:${tag}:${userId}` },
       create: {
         userId,
         type: 'APPROVAL',
         title,
-        content: i.title,
+        content: remark?.trim() ? `${i.title}\n审批意见：${remark.trim()}` : i.title,
         relatedId: i.id,
         relatedType: 'WORKFLOW',
         routeUrl: `/approvals?instance=${i.id}`,
@@ -638,7 +678,7 @@ export class WorkflowService {
       update: {},
     });
   }
-  private async advance(tx: Tx, i: WorkflowInstance, id: string) {
+  private async advance(tx: Tx, i: WorkflowInstance, id: string, returnRemark?: string) {
     const s = snapshot(i);
     if (isOffice(i.businessType) && id === 'followup' && !((i.selections as Values).followup as string[] | undefined)?.length) id = 'end';
     let steps = 0;
@@ -703,14 +743,14 @@ export class WorkflowService {
         await this.log(tx, i, 'COMPLETED');
         await this.sync(tx, i);
         if (s.webhook) await tx.workflowDelivery.create({ data: { instanceId: i.id, hook: s.webhook } });
-        await this.notify(tx, i, i.applicantId, 'completed', '审批已通过');
+        await this.notify(tx, i, i.applicantId, 'completed', this.resultTitle(i, '已通过'));
         return;
       }
       if (n.type === 'START') {
         await tx.workflowTask.create({
           data: { instanceId: i.id, nodeId: n.id, visit: i.visit, assigneeId: i.applicantId },
         });
-        await this.notify(tx, i, i.applicantId, `return:${i.visit}`, '审批已退回，请修改后重新提交');
+        await this.notify(tx, i, i.applicantId, `return:${i.visit}`, this.resultTitle(i, '已退回，请修改后重新提交'), returnRemark);
         return;
       }
       if (n.type === 'BRANCH') {
@@ -731,7 +771,7 @@ export class WorkflowService {
             data: { status: 'REJECTED', finishedAt: new Date() },
           });
           if (s.webhook) await tx.workflowDelivery.create({ data: { instanceId: i.id, hook: s.webhook } });
-          await this.notify(tx, i, i.applicantId, 'rule-rejected', '审批按配置自动驳回');
+          await this.notify(tx, i, i.applicantId, 'rule-rejected', this.resultTitle(i, '已按配置自动驳回'));
           return;
         }
         id = this.next(s, id, i.content as Values);
@@ -761,6 +801,7 @@ export class WorkflowService {
               })
             ).map((t) => t.assigneeId)
           : [];
+      const skipVisit = n.mode === 'ANY' && ids.some(x => done.includes(x));
       let active = 0;
       for (const [position, assigneeId] of ids.entries()) {
         const skipped = done.includes(assigneeId);
@@ -780,10 +821,11 @@ export class WorkflowService {
             processedAt: skipped ? new Date() : null,
           },
         });
-        if (status === 'PENDING') await this.notify(tx, i, assigneeId, task.id, '有新的审批待办');
+        if (status === 'PENDING' && !skipVisit)
+          await this.notify(tx, i, assigneeId, task.id, '有新的审批待办', returnRemark);
       }
       await this.log(tx, i, 'ENTER');
-      if (!active || (n.mode === 'ANY' && ids.some((x) => done.includes(x)))) {
+      if (!active || skipVisit) {
         await tx.workflowTask.updateMany({
           where: { instanceId: i.id, visit: i.visit, status: { in: ['PENDING', 'WAITING'] } },
           data: { status: 'CANCELLED' },
@@ -988,6 +1030,7 @@ export class WorkflowService {
           if (actionKey) check(n.actions?.[actionKey] !== false, '当前节点未开放此操作', 403);
           if (input.action === 'WITHDRAW')
             check(s.settings?.allowWithdraw !== false, '该流程不允许撤回', 403);
+          await this.settleNotices(tx, i, input.action, task, n.mode === 'ANY');
           if (input.action === 'APPROVE' && n.actions?.remarkRequired)
             check(input.remark?.trim(), '请填写审批意见');
           if (
@@ -1127,7 +1170,7 @@ export class WorkflowService {
                   where: { instanceId: id, nodeId: target.id, action: 'ENTER' },
                 }));
               check(reached, '只能退回已到达的节点');
-              await this.advance(tx, i, target.id);
+              await this.advance(tx, i, target.id, input.remark);
             } else {
               await tx.workflowInstance.update({
                 where: { id },
@@ -1139,7 +1182,9 @@ export class WorkflowService {
               });
               if (s.webhook)
                 await tx.workflowDelivery.create({ data: { instanceId: i.id, hook: s.webhook } });
-              await this.notify(tx, i, i.applicantId, `end:${i.version}`, '审批已结束');
+              const rejected = input.action === 'REJECT';
+              await this.notify(tx, i, i.applicantId, `end:${i.version}`,
+                this.resultTitle(i, rejected ? '已驳回' : '已撤回'), rejected ? input.remark : undefined);
             }
           } else {
             check(
