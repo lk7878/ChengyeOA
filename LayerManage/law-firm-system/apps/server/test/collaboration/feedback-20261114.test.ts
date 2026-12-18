@@ -1,5 +1,7 @@
 import test from 'node:test';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { randomUUID as key } from 'node:crypto';
 import { Prisma, PrismaClient } from '@prisma/client';
@@ -16,7 +18,18 @@ let db:PrismaClient,svc:CollaborationService,owner:AuthorizationContext,staff:Au
 const context=(userId:string,root=false):AuthorizationContext=>({userId,employeeId:null,isSystemSuperAdmin:root,isSystemAdmin:false,evaluatedAt:new Date(),permissionCodes:PERMISSION_CATALOG.map(p=>p.code),fieldRules:[],grants:PERMISSION_CATALOG.map(p=>({sourceType:'ROLE',sourceId:'fixture',permissionCode:p.code,resource:p.resource,scopeIds:['ALL'],validUntil:null}))});
 const code=(c:string)=>(e:unknown)=>(e as {code:string}).code===c;
 const grant=(id:string,role='READER')=>({principalType:'USER',principalId:id,role,rowScope:'ALL',canCreate:role!=='READER',hiddenFields:[],readonlyFields:[]});
-test.before(()=>{db=createTestPrisma();});
+const previousStorage=process.env.PERSONAL_FILES_STORAGE_ROOT;
+let storage:string;
+test.before(async()=>{
+  db=createTestPrisma();
+  storage=await mkdtemp(join(tmpdir(),'oa-feedback-files-'));
+  process.env.PERSONAL_FILES_STORAGE_ROOT=storage;
+});
+test.after(async()=>{
+  if(previousStorage===undefined)delete process.env.PERSONAL_FILES_STORAGE_ROOT;
+  else process.env.PERSONAL_FILES_STORAGE_ROOT=previousStorage;
+  if(storage)await rm(storage,{recursive:true,force:true});
+});
 test.beforeEach(async()=>{
   await clearTestApplicationData(db);org=key();await db.organization.create({data:{id:org,code:org,name:'总所',type:'FIRM',path:'/'+org}});
   const users=await Promise.all(['root','staff','other'].map(username=>db.user.create({data:{username,password:'unused'}})));
@@ -126,17 +139,43 @@ test('department row scopes follow appointments and subdepartments dynamically w
   await assert.rejects(member.saveRecord(table.id,outsider.id,{schemaVersion:1,version:1,values:{[field.id]:'越权'}},key()),code('COLLAB_NOT_FOUND'));
 });
 
-test('personal file creation is intrinsic; sharing intersects every ancestor and a child grant cannot bypass denial',async()=>{
+test('a directly shared file is readable without revealing its private folder or siblings',async()=>{
+  const sender=new PersonalFiles(db,staff),reader=new PersonalFiles(db,other);
+  const folderName='私有案件目录',fileName='合同.txt',siblingName='未共享材料.txt';
+  const folder=await sender.create({kind:'FOLDER',name:folderName});
+  const create=(name:string)=>sender.create({kind:'FILE',name,parentId:folder.id,content:Buffer.from(name).toString('base64')});
+  const file=await create(fileName),sibling=await create(siblingName);
+  await assert.rejects(reader.download(file.id),code('COLLAB_FORBIDDEN'));
+  assert.deepEqual((await reader.list({scope:'shared'})).items,[]);
+
+  await sender.share(file.id,{version:1,policy:{restricted:true,grants:[grant(other.userId)]}});
+  assert.equal(Buffer.from((await reader.download(file.id)).content,'base64').toString(),fileName);
+  const listing=await reader.list({scope:'shared'});
+  assert.deepEqual(listing.items.map(item=>item.id),[file.id]);
+  assert.equal(listing.items[0].parentId,null);
+  assert.equal(listing.items[0].level,1);
+  const metadata=JSON.stringify(listing);
+  for(const hidden of [folder.id,folderName,sibling.id,siblingName])assert.ok(!metadata.includes(hidden));
+  await assert.rejects(reader.list({parentId:folder.id}),code('COLLAB_FORBIDDEN'));
+  await assert.rejects(reader.folderArchive(folder.id),code('COLLAB_FORBIDDEN'));
+  await assert.rejects(reader.download(sibling.id),code('COLLAB_FORBIDDEN'));
+  await assert.rejects(reader.replace(file.id,{version:2,name:fileName,content:'QQ=='}),code('COLLAB_FORBIDDEN'));
+
+  await sender.revokeShare(file.id,{version:2,principalType:'USER',principalId:other.userId});
+  await assert.rejects(reader.download(file.id),code('COLLAB_FORBIDDEN'));
+  assert.deepEqual((await reader.list({scope:'shared'})).items,[]);
+});
+
+test('shared folders appear once, respect file-level restrictions and block child grants on explicit denial',async()=>{
   const a=new PersonalFiles(db,staff),b=new PersonalFiles(db,other),root=new PersonalFiles(db,owner);
   const folder=await a.create({kind:'FOLDER',name:'私有文件夹'});
   const file=await a.create({kind:'FILE',name:'材料.txt',parentId:folder.id,content:Buffer.from('内部材料').toString('base64')});
   const access=await a.accessSettings(file.id);
   await a.share(file.id,{version:access.version,policy:{restricted:true,grants:[grant(other.userId)]}});
-  await assert.rejects(b.download(file.id),code('COLLAB_FORBIDDEN'));
-  assert.equal((await b.list({scope:'shared'})).items.length,0);
   await a.share(folder.id,{version:1,policy:{restricted:true,grants:[grant(other.userId,'EDITOR')]}});
   assert.equal(Buffer.from((await b.download(file.id)).content,'base64').toString(),'内部材料');
-  assert.ok((await b.list({scope:'shared'})).items.some(i=>i.id===file.id));
+  assert.deepEqual((await b.list({scope:'shared'})).items.map(i=>i.id),[folder.id]);
+  assert.deepEqual((await b.list({scope:'shared',parentId:folder.id})).items.map(i=>i.id),[file.id]);
   await assert.rejects(b.share(file.id,{version:2,policy:{restricted:true,grants:[]}}),code('COLLAB_FORBIDDEN'));
   const replacement={name:'材料修订.txt',version:2,content:Buffer.from('修订内容').toString('base64')};
   await assert.rejects(b.replace(file.id,replacement),code('COLLAB_FORBIDDEN'));
@@ -147,6 +186,8 @@ test('personal file creation is intrinsic; sharing intersects every ancestor and
   await assert.rejects(b.replace(file.id,{...replacement,version:3}),code('COLLAB_ACCESS_CONFLICT'));
   await a.share(folder.id,{version:2,policy:{restricted:true,grants:[grant(other.userId,'DENY')]}});
   await assert.rejects(b.download(file.id),code('COLLAB_FORBIDDEN'));
+  await assert.rejects(b.list({parentId:folder.id}),code('COLLAB_FORBIDDEN'));
+  assert.deepEqual((await b.list({scope:'shared'})).items,[]);
   await assert.rejects(root.download(file.id),code('COLLAB_FORBIDDEN'));
   await assert.rejects(a.create({kind:'FILE',name:'../escape.txt',content:'QQ=='}),code('COLLAB_INVALID_VALUE'));
 });
