@@ -1,3 +1,4 @@
+import SigningCustomerSelect from './SigningCustomerSelect';
 import { beijingTime, editTime, precisionOf } from './date-precision';
 import { attachmentSizeLimit, readAttachmentBase64 } from './attachment-upload';
 import MedicalCustomerSelect from './MedicalCustomerSelect';
@@ -70,6 +71,7 @@ export default function FieldInput({
       alive = false;
     };
   }, [field.id, field.type, field.options.targetTableId, field.options.targetSource, tableId, relationKeyword, selectedIds]);
+  if(field.options.signingCustomer)return <SigningCustomerSelect tableId={tableId} value={value} displayText={displayText} disabled={disabled||!field.writable} onChange={onChange}/>;
   if(field.options.medicalRelation)return <MedicalCustomerSelect tableId={tableId} value={value} disabled={disabled||!field.writable} onChange={onChange} onPreview={onPreview}/>;
   if (field.options.businessKey === 'receiptDetails') return <ReceiptDetails value={value} tableId={tableId}/>;
   if (field.options.hrPartialDate) return <Input aria-label={field.name} disabled={disabled || !field.writable} placeholder="YYYY-MM 或 YYYY-MM-DD" value={value==null?'':String(value).includes('T')?displayValue(field,value,directory).replace(/\//g,'-'):String(value)} onChange={e=>onChange(e.target.value||null)}/>;

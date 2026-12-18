@@ -3,6 +3,7 @@ import { RegistrationRecallService } from '../application/case/registration-reca
 import { FieldManagement } from '../application/collaboration/field-management';
 import { CaseRegistrationService } from '../application/case/registration-service';
 import { servePreview } from '../application/files/preview';
+import { signingOptions } from '../application/collaboration/prospect-customers';
 import { medicalOptions, medicalCustomer } from '../application/collaboration/medical-assessment';
 import { WorksheetPermissions } from '../application/collaboration/worksheet-permissions';
 import { PermissionOverview } from '../application/collaboration/permission-overview';
@@ -76,13 +77,16 @@ export default class CollaborationController extends Controller {
   async contractChoices() {
     this.respond(await this.collaborationService().contractChoices(this.ctx.query));
   }
+  async signingCustomers() {
+    this.respond(await signingOptions(this.ctx.prisma,this.ctx.state.authorization,this.ctx.params.tableId,String(this.ctx.query.keyword??'').slice(0,100)));
+  }
   async medicalCustomers(){
     this.respond(await medicalOptions(this.ctx.prisma,this.ctx.state.authorization,this.ctx.params.tableId,String(this.ctx.query.keyword??'').slice(0,100)));
   }
   async medicalCustomer(){
     const {table,fields}=await this.collaborationService().tableAccess(this.ctx.params.tableId);
     if(table.followSupportKind!=='MEDICAL_ASSESSMENT')fail('COLLAB_INVALID_SOURCE');
-    const source=await medicalCustomer(this.ctx.prisma,this.ctx.state.authorization,String(this.ctx.request.body.value));
+    const source=await medicalCustomer(this.ctx.prisma,this.ctx.state.authorization,String(this.ctx.request.body.value),table.baseId);
     this.respond(Object.fromEntries(fields.filter(f=>f.options&&typeof f.options==='object'&&!Array.isArray(f.options)&&f.options.medicalAutofill).map(f=>[f.id,source[(f.options as {medicalAutofill:string}).medicalAutofill]])));
   }
   async moveTargets(){this.respond(await this.collaborationService().tableMoveTargets(this.ctx.params.tableId));}

@@ -167,6 +167,7 @@ export default (app: Application) => {
 
 
   // 健康检查
+  router.get('/api/v1/tables/:tableId/signing-customers',controller.collaboration.signingCustomers);
   router.get('/api/v1/tables/:tableId/medical-customers',controller.collaboration.medicalCustomers);
   router.post('/api/v1/tables/:tableId/medical-customer',controller.collaboration.medicalCustomer);
   router.post('/api/v1/personal-files/uploads',controller.personalFile.begin);

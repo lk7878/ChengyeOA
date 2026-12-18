@@ -83,11 +83,15 @@ test('create, edit, retry, reassignment and clearing source synchronize basic va
   assert.equal((await svc.createBusinessRecord(source,input,creationKey)).id,customer.id);
   let target=await db.collabRecord.findFirstOrThrow({where:{tableId:route.targetTableId,archived:false}});
   for(const [id,core] of Object.entries(route.fields)) assert.equal(values(target.values)[id],values(await db.customer.findUniqueOrThrow({where:{id:customer.id}}))[core]);
+  const organizationId=(await db.organization.findFirstOrThrow({where:{name:'路由测试'}})).id;
+  const position=await db.position.create({data:{organizationId,code:key(),name:'网销',categoryCode:'SALES'}});
+  const employee=await db.employee.create({data:{name:'测试跟进人',employeeNo:key(),phone:'13800001235',type:'SALES',status:'FORMAL',entryDate:new Date('2025-01-01')}});
+  await db.employeeAssignment.create({data:{organizationId,employeeId:employee.id,positionId:position.id,assignmentType:'PRIMARY',startedAt:new Date('2025-01-01')}});
   const follow=(await svc.describe(route.targetTableId)).fields.find(f=>f.name==='跟进人')!;
-  await svc.saveRecord(route.targetTableId,target.id,{schemaVersion:2,version:target.version,values:{[follow.id]:'保留跟进'}},key());
+  await svc.saveRecord(route.targetTableId,target.id,{schemaVersion:2,version:target.version,values:{[follow.id]:employee.id}},key());
   await new CustomerService(db,{actorUserId:user},svc.actor).updateCustomer(customer.id,{name:'更正姓名',phone:'13900001234'});
   target=await db.collabRecord.findUniqueOrThrow({where:{id:target.id}});
-  assert.equal(values(target.values)[follow.id],'保留跟进');
+  assert.equal(values(target.values)[follow.id],employee.id);
   assert.equal(values(target.values)[Object.keys(route.fields).find(id=>route.fields[id]==='phone')!],'13900001234');
   await db.$transaction(tx=>syncCustomerSource(tx,customer.id,user));
   assert.equal(await db.collabRecord.count({where:{tableId:route.targetTableId}}),1);
@@ -102,7 +106,7 @@ test('create, edit, retry, reassignment and clearing source synchronize basic va
   assert.equal(await db.collabRecord.count({where:{archived:false}}),0);
   await changeSource(lawyers[0]);
   assert.equal(await db.collabRecord.count({where:{tableId:route.targetTableId}}),1);
-  assert.equal(values((await db.collabRecord.findUniqueOrThrow({where:{id:target.id}})).values)[follow.id],'保留跟进');
+  assert.equal(values((await db.collabRecord.findUniqueOrThrow({where:{id:target.id}})).values)[follow.id],employee.id);
 });
 
 test('a broken destination rolls back reassignment, and a non-member cannot distribute customers',async()=>{

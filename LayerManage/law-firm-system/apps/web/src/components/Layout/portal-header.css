@@ -26,7 +26,7 @@ html[data-oa-color-mode='dark'] .unified-portal-shell {
   font: bold clamp(18px, 1.55vw, 24px)/1.35 var(--office-serif);
   color: var(--office-ink);
 }
-.office-wordmark svg { color: var(--office-gold); }
+.office-wordmark img { flex: none; object-fit: contain; border-radius: 50%; background: white; }
 .office-wordmark small {
   display: block;
   margin-top: 3px;
@@ -88,13 +88,13 @@ html[data-oa-color-mode='dark'] .unified-portal-shell {
 @media (max-width: 700px) {
   .unified-portal-shell { --office-gutter: 14px; }
   .unified-portal-shell .unified-header .unified-global-nav,
-  .unified-portal-shell .unified-theme-toggle,
-  .office-wordmark svg { display: none; }
+  .unified-portal-shell .unified-theme-toggle { display: none; }
+  .office-wordmark img { width: 36px; height: 36px; }
   .unified-portal-shell .unified-header { padding-inline: 8px; gap: 0; }
   .unified-portal-shell .unified-header-left { gap: 4px; }
   .unified-portal-shell .unified-header-actions { gap: 0; margin-left: auto; }
   .unified-portal-shell .unified-header-actions > .ant-btn { font-size: 13px; padding-inline: 3px; }
-  .office-wordmark { font-size: clamp(14px, 4vw, 18px); }
+  .office-wordmark { gap: 4px; font-size: clamp(14px, 4vw, 18px); }
 }
 
 @media (min-width: 1151px) {
@@ -108,4 +108,5 @@ html[data-oa-color-mode='dark'] .unified-portal-shell {
   .unified-portal-shell .unified-notification,
   .unified-portal-shell .unified-mobile-toggle { min-width: 28px; width: auto; padding-inline: 2px; }
   .office-wordmark { font-size: 13px; }
+  .office-wordmark img { width: 30px; height: 30px; }
 }

@@ -8,6 +8,8 @@ import { fieldDependencies } from './field-dependencies';
 import { assertRegistrationEditable } from '../case/registration-policy';
 import { assignmentCandidates, assignmentOrganizations, assignmentPredicate, isProspectAssignee, isProspectTable, prospectField, resolveAssignment, validateAssignmentConfig, type ProspectAssignment } from './prospect-assignment';
 import { syncCustomerSource } from './customer-source-routing';
+import { poolReason, publishProspect } from './prospect-pool';
+import { prospectCustomer, signingName, signingTable } from './prospect-customers';
 import { prepareMedicalValues } from './medical-assessment';
 import { FIELD_CATALOG } from '../../domain/authorization/field-security-policy';
 import { FieldProjectionService } from '../authorization/field-projection-service';
@@ -444,6 +446,10 @@ export class CollaborationService {
       ...definition,
       fields: _fields,
     };
+    if (signingTable(table,row._moduleSource)) {
+      const field=table.fields.find(signingName);
+      if (field) field.options=json({...object(field.options),signingCustomer:true}) as Prisma.JsonValue;
+    }
     if (withFields && table.hrLinked) await syncHrPersonnel(tx,table,access.organizationId);
     if (table.hrLinked) { access.canCreate=false; access.add=false; access.remove=false; access.readonly=[...new Set([...access.readonly,...table.fields.filter(f=>object(f.options).hrMasterKey).map(f=>f.id)])]; }
     if (isInventorySummary(table.inventoryKind)) {
@@ -497,9 +503,28 @@ export class CollaborationService {
         }
       }
     }
-    return { table, access, fields: fields.map(f => access.masked?.includes(f.id) || access.conditional?.includes(f.id)
+    return { table, access, moduleSource:row._moduleSource, fields: fields.map(f => access.masked?.includes(f.id) || access.conditional?.includes(f.id)
       ? { ...f, defaultValue:null, options:{...object(f.options), worksheetMasked:!!access.masked?.includes(f.id),
         conditionalField:!!access.conditional?.includes(f.id)} as Prisma.JsonObject } : f) };
+  }
+  async prospectNames(tableId:string, name:CollabField, fields:CollabField[], access:Access, keyword:string, id?:string) {
+    let visible = Prisma.sql`TRUE`;
+    if (access.viewIds) {
+      const views = await this.db.collabView.findMany({where:{tableId,id:{in:access.viewIds},
+        OR:[{shared:true},{ownerId:this.actor.userId}]},select:{config:true}});
+      if (!views.length) return [];
+      const clauses = views.map(v=>filterSql(validateView(v.config,fields).filter,fields,this.actor.userId,this.actor.employeeId));
+      visible=Prisma.sql`(${Prisma.join(clauses,' OR ')})`;
+    }
+    return this.db.$queryRaw<{id:string;name:string}[]>(Prisma.sql`
+      SELECT r.id, r.values->>${name.id} AS name FROM collab_record r
+      WHERE r."tableId"=${tableId} AND NOT r.archived AND ${visible}
+      AND ${access.selfOnly ? Prisma.sql`r."createdBy"=${this.actor.userId}` : Prisma.sql`TRUE`}
+      AND ${access.rowIds ? Prisma.sql`r.id=ANY(${access.rowIds}::text[])` : Prisma.sql`TRUE`}
+      AND ${id ? Prisma.sql`r.id=${id}` : Prisma.sql`TRUE`}
+      AND length(trim(r.values->>${name.id}))>0
+      AND strpos(lower(r.values->>${name.id}),lower(${keyword}))>0
+      ORDER BY (r.values->>${name.id}=${keyword}) DESC, r."updatedAt" DESC, r.id LIMIT 50`);
   }
   /** Resolve settlement candidates through the same worksheet row and view restrictions as the grid. */
   async settlementCaseIds(tableId: string, candidates: string[], tx: Tx) {
@@ -914,6 +939,10 @@ export class CollaborationService {
       )
     )
       return false;
+    return this.canPublishLead(access,tx);
+  }
+  private async canPublishLead(access: Access, tx: Tx) {
+    if (!this.actor.permissionCodes.includes('lead.create') || !this.actor.permissionCodes.includes('lead.read')) return false;
     const authorization = new AuthorizationService(new DataScopeService(this.db));
     const reads = await authorization.resolveScopeTargets(this.actor, 'lead', 'lead.read');
     if (
@@ -1528,7 +1557,7 @@ export class CollaborationService {
     });
   }
   async describe(tableId: string) {
-    const { table, access, fields } = await this.tableAccess(tableId);
+    const { table, access, fields, moduleSource } = await this.tableAccess(tableId);
     const caseSources = table.source === 'CASES' ? await this.db.caseSource.findMany({ where: { enabled: true }, orderBy: { name: 'asc' } }) : [];
     const caseDepartmentOptions = table.source === 'CASES' && fields.some(f => object(f.options).businessKey === 'intake.businessDepartment')
       ? await this.db.organization.findMany({
@@ -1566,6 +1595,8 @@ export class CollaborationService {
       fields: fields.filter(f => !fieldStopped(f)).map(presentedField).map((f) => ({
         ...f,
         ...(table.source === 'CASES' && object(f.options).businessKey === 'intake.caseSource' ? { type: 'SINGLE_SELECT', options: { ...object(f.options), choices: caseSources.map(s => ({ id: s.name, name: s.name })) } } : {}),
+        ...(table.source==='CUSTOM' && moduleSource==='FOLLOWS' && f.name==='客户状态' && f.type==='SINGLE_SELECT'
+          ? {options:{...object(f.options),helpText:'选择“放弃”或“纯咨询”并保存后，客户将转入公海，原表保留记录。'}} : {}),
         ...(isProspectAssignee(f) && access.prospectAssignment ? {options:{...object(f.options),assignmentOrganizationId:access.prospectAssignment.organizationId,choices:access.prospectAssignment.candidates}} : {}),
         ...(table.source === 'FOLLOWS' && object(f.options).businessKey === 'type'
           ? { type: 'SINGLE_SELECT', options: { ...object(f.options), choices: followTypeChoices } } : {}),
@@ -2143,6 +2174,16 @@ export class CollaborationService {
   }
   private async projectReferences(records: CollabRecord[], fields: CollabField[], access:Access) {
     const projected = records.map((record) => this.project(record, fields));
+    const signing = fields.find(f=>object(f.options).signingCustomer);
+    if (signing && records.length) {
+      const links = await this.db.collabRelation.findMany({where:{
+        fieldId:signing.id,sourceRecordId:{in:records.map(r=>r.id)},target:{archived:false,table:{archived:false}},
+      },select:{sourceRecordId:true}});
+      const linked = new Set(links.map(l=>l.sourceRecordId));
+      for (const row of projected) if (linked.has(row.id) && row.values[signing.id]) {
+        Object.assign(row,{displayValues:{[signing.id]:String(row.values[signing.id])+' · 已关联'}});
+      }
+    }
     for (const field of fields.filter((f) => f.type === 'RELATION' && !object(f.options).worksheetMasked)) {
       const business = Boolean(object(field.options).targetSource);
       const targetId = business ? field.tableId : text(object(field.options).targetTableId);
@@ -2806,7 +2847,7 @@ export class CollaborationService {
       key,
       ['record.command', tableId, recordId, raw],
       async (tx) => {
-        const { table, access, fields } = await this.tableAccess(tableId, tx, 2);
+        const { table, access, fields, moduleSource } = await this.tableAccess(tableId, tx, 2);
         const input = object(raw);
         let before: ObjectValue = {};
         const medicalLink=table.followSupportKind==='MEDICAL_ASSESSMENT'&&fields.find(f=>object(f.options).medicalRelation);
@@ -2823,6 +2864,11 @@ export class CollaborationService {
           before = Object.fromEntries(
             changedFields.map((id) => [id, object(rows[0].values)[id] ?? null]),
           );
+        }
+        const signingField = signingTable(table,moduleSource) && fields.find(signingName);
+        if (recordId && signingField && changedFields.includes(signingField.id)) {
+          const oldLink=await tx.collabRelation.findFirst({where:{fieldId:signingField.id,sourceRecordId:recordId},select:{target:{select:{id:true,tableId:true}}}});
+          if (oldLink) before[signingField.id]={prospectRef:oldLink.target.tableId+':'+oldLink.target.id};
         }
         if (!recordId && access.add === false) fail('COLLAB_FORBIDDEN',403);
         if (recordId) await this.checkRowWrite(table,access,tx,recordId,changedFields,input.archived === true ? 'remove' : 'edit');
@@ -2978,7 +3024,7 @@ export class CollaborationService {
       if (operation && initial.table.hrLinked && operation.kind!=='UPDATE') fail('COLLAB_USE_BUSINESS_ACTION',409);
       if (operation && initial.table.inventoryKind==='HR_RECRUITMENT' && await tx.hrRecruitmentConversion.count({where:{recordId:operation.recordId}})) fail('HR_RECRUITMENT_ALREADY_CONVERTED',409);
       if (!operation || operation.undone !== (direction === 'redo')) fail('COLLAB_RECORD_CONFLICT', 409);
-      const { table, access } = await this.tableAccess(tableId, tx, 2);
+      const { table, access, moduleSource } = await this.tableAccess(tableId, tx, 2);
       const deleting =
         operation.kind === 'CREATE'
           ? direction === 'undo'
@@ -3106,7 +3152,7 @@ export class CollaborationService {
           ...(deleting?{archived:true}:{values:hrValues(table.fields,direction==='undo'?operation.before:object(operation.after).values,false)}),
           version:operation.expectedVersion,schemaVersion:operation.schemaVersion,
         };
-        const result=table.followSupportKind==='MEDICAL_ASSESSMENT'&&!deleting
+        const result=(table.followSupportKind==='MEDICAL_ASSESSMENT' || signingTable(table,moduleSource))&&!deleting
           ? await this.saveRecordInTransaction(tableId,operation.recordId,restoreInput,key,tx,true)
           : await this.mutateRecord(tableId,operation.recordId,restoreInput,key,tx);
         version = result.version;
@@ -3513,7 +3559,7 @@ export class CollaborationService {
       ['record.save', tableId, recordId, input],
       async (tx) => {
         await this.lock(tx, initial.access.workspaceId, true);
-        const { table, access, fields } = await this.tableAccess(tableId, tx, 2);
+        const { table, access, fields, moduleSource } = await this.tableAccess(tableId, tx, 2);
         if (table.source !== 'CUSTOM') fail('COLLAB_USE_BUSINESS_ACTION', 409);
         if (['OFFICE_INBOUND','OFFICE_OUTBOUND','OFFICE_REGISTER'].includes(table.inventoryKind || '')) await tx.$queryRaw`SELECT id FROM collab_base WHERE id=${table.baseId} FOR UPDATE`;
         if (['OFFICE_STOCK', 'ADMIN_MEETINGS', ...caseArchiveKinds].includes(table.inventoryKind || '')) await tx.$queryRaw`SELECT id FROM collab_table WHERE id=${tableId} FOR UPDATE`;
@@ -3533,7 +3579,19 @@ export class CollaborationService {
         if (previous && access.prospectAssignment) await this.checkRowWrite(table,access,tx,previous.id,Object.keys(object(input.values ?? {})),input.archived === true ? 'remove' : 'edit');
         if (previous && previous.version !== integer(input.version))
           fail('COLLAB_RECORD_CONFLICT', 409, { recordId, version: previous.version });
-        const prepared = table.followSupportKind==='MEDICAL_ASSESSMENT' ? await prepareMedicalValues(tx as PrismaClient,this.actor,table.fields,input.values??{},previous?.values,restoreMedicalSnapshot) : input.values??{};
+        const prepared = table.followSupportKind==='MEDICAL_ASSESSMENT'
+          ? await prepareMedicalValues(tx as PrismaClient,this.actor,table.baseId,table.fields,input.values??{},previous?.values,restoreMedicalSnapshot)
+          : { ...object(input.values??{}) };
+        const nameField=signingTable(table,moduleSource) && fields.find(signingName);
+        let signingTarget: string | null | undefined;
+        if (nameField && Object.hasOwn(prepared,nameField.id)) {
+          const value=prepared[nameField.id];
+          if (value && typeof value==='object') {
+            const source=await prospectCustomer(tx as PrismaClient,this.actor,table.baseId,text(object(value).prospectRef),false);
+            signingTarget=source.id;
+            prepared[nameField.id]=source.customerName;
+          } else if (restoreMedicalSnapshot || value !== object(previous?.values??{})[nameField.id]) signingTarget=null;
+        }
         const next = await this.values(
           tx,
           tableId,
@@ -3592,6 +3650,21 @@ export class CollaborationService {
             changes: json(changes),
           },
         });
+        if (!record.archived && moduleSource==='FOLLOWS') {
+          const status=fields.find(f=>f.name==='客户状态' && f.type==='SINGLE_SELECT');
+          if (status && Object.hasOwn(prepared,status.id) && next[status.id]!==object(previous?.values??{})[status.id]) {
+            const reason=poolReason(status,next[status.id]);
+            if (reason) {
+              if (!await this.canPublishLead(access,tx)) fail('PROSPECT_POOL_FORBIDDEN',403);
+              await publishProspect(this.db,tx,this.actor,access,table,fields,record,reason);
+            }
+          }
+        }
+        if (nameField && signingTarget!==undefined) {
+          const link={fieldId:nameField.id,sourceRecordId:record.id};
+          await tx.collabRelation.deleteMany({where:link});
+          if (signingTarget) await tx.collabRelation.create({data:{...link,targetRecordId:signingTarget}});
+        }
         for (const field of fields.filter((f) => f.type === 'RELATION' && !object(f.options).worksheetMasked)) {
           await tx.collabRelation.deleteMany({ where: { fieldId: field.id, sourceRecordId: record.id } });
           // Canonical business IDs are validated against domain scopes; they are not collab_record IDs.

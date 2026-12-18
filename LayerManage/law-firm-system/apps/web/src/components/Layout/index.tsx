@@ -1,3 +1,4 @@
+import firmLogo from '@/assets/chengye-law-firm.png';
 import ContextSidebar from './ContextSidebar';
 import ChangePasswordDialog from '@/features/auth/components/ChangePasswordDialog';
 import HighRiskOperationDialog from '@/features/auth/components/HighRiskOperationDialog';
@@ -187,10 +188,7 @@ export default function MainLayout({ children }: { children: ReactNode }) {
             <Link className="unified-brand" title={PRODUCT_TITLE} to="/">
               {portal ? (
                 <span className="office-wordmark">
-                  <svg viewBox="0 0 54 46" width="46" height="40" aria-hidden="true" fill="currentColor">
-                    <path d="M3 44 7 15 43 2l-2 8-27 9-2 17zM5 44l10-8 24-8 3-16 9-5-5 26z" />
-                    <path d="m19 20 17-1-1 6-17 1z" />
-                  </svg>
+                  <img src={firmLogo} alt="" width="54" height="54" />
                   <span>重庆承业律师事务所<small>CHENGYE LAW FIRM</small></span>
                 </span>
               ) : (
