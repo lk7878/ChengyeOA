@@ -1126,7 +1126,7 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
               <Button type="text" icon={<ReloadOutlined />} aria-label="刷新数据" onClick={refresh} />
             </div>
             {detail?.table.inventoryKind==='ADMIN_EXPENSES'&&<Alert type="info" showIcon title="行政费用支出表" description="报销审批生成的费用金额为核准成本，不代表已经付款。报销已付金额、待付金额与付款状态随实际付款登记更新；手工费用记录的报销状态留空。"/>}
-            {detail?.table.inventoryManaged&&<Alert type="info" showIcon title="已接入统一库存，流水与历史资料只读保留" description={<Space wrap><span>入库、盘点审核请进入库存管理；领用由申领审批后的实际发放生成。未关联物品编码的历史目录须核对后建档。</span><Button onClick={()=>navigate('/inventory/control?base='+baseId)}>库存管理与盘点</Button></Space>}/>}
+            {detail?.table.inventoryManaged&&<Alert type="info" showIcon title={detail.table.inventoryKind?.startsWith('INVENTORY_')?'历史定制领用资料（只读），不计入当前库存和领用统计':'已接入统一库存，流水与历史资料只读保留'} description={<Space wrap><span>入库、盘点审核请进入库存管理；领用由申领审批后的实际发放生成。未关联物品编码的历史目录须核对后建档。</span><Button onClick={()=>navigate('/inventory/control?base='+baseId)}>库存管理与盘点</Button></Space>}/>}
             {detail?.table.hrLinked&&<Alert type="info" showIcon title="人员名单已关联员工档案" description={'新增、修改基础档案或办理离职，请使用员工操作入口；表内“补充资料”用于维护人事资料。关联名册不单独新增或删除员工，历史资料只读保留。'+(detail.table.inventoryKind==='HR_NEW_HIRES'?'当前名单显示近 90 天入职员工，可在表内核对入职资料。':detail.table.inventoryKind==='HR_INTERNS'?'实习律师按人员类型识别，与试用期状态不同。':detail.table.inventoryKind==='HR_CONTACTS'?'“工作电话”仅填写获准公开的号码，私人联系方式另行授权。':'修改基础信息或办理离职，请进入员工档案。')}/>}
             {detail && (
               <>
@@ -2090,6 +2090,7 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
                   { value: 'TASKS', label: '任务管理模板' },
                   { value: 'CONTACTS', label: '客户跟进模板' },
                   { value: 'LAWYER_PROSPECTS', label: '律师客资表（24个字段）' },
+                  ...(base?.inventoryManaged ? [] : [
                   { value: 'INVENTORY_REGISTER', label: '物品 · 定制物品领用登记表（14个字段）' },
                   { value: 'INVENTORY_SUMMARY', label: '物品 · 定制物品领用统计（自动汇总）' },
                   { value: 'OFFICE_REGISTER', label: '物品 · 办公用品领用明细表（39个字段）' },
@@ -2098,6 +2099,7 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
                   { value: 'OFFICE_OUTBOUND', label: '物品 · 出库明细表（9个字段）' },
                   { value: 'OFFICE_STOCK', label: '物品 · 办公用品库存表（自动计算库存）' },
                   { value: 'OFFICE_STOCKTAKE', label: '物品 · 定期办公用品盘存记录（8个字段）' },
+                  ]),
                   ...(base?.moduleSource === 'INVENTORY_STOCKTAKES' ? [{value:'HR_ROSTER',label:'人事 · 律所员工名册'},{value:'HR_INTERNS',label:'人事 · 实习律师名单'},{value:'HR_CONTACTS',label:'人事 · 重庆承业律师事务所员工名单及通讯录'},{value:'HR_HQ_LAWYERS',label:'人事 · 总所在册律师名单'},{value:'HR_BRANCH_LAWYERS',label:'人事 · 派驻分所律师明细'},{value:'HR_LEAVERS',label:'人事 · 离职人员名单'},{value:'HR_NEW_HIRES',label:'人事 · 新入职人员名单'},{value:'HR_RECRUITMENT',label:'人事 · 招聘面试'}] : []),
                   ...(base?.moduleSource === 'INVENTORY_MOVEMENTS' ? [{ value: 'ADMIN_EXPENSES', label: '行政 · 行政费用支出表（12个字段）' }] : []),
                   ...(base?.moduleSource === 'INVENTORY_MOVEMENTS' ? [

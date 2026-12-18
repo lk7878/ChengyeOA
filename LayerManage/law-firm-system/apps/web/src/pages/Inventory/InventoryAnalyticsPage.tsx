@@ -66,7 +66,7 @@ export default function InventoryAnalyticsPage() {
           : isDashboard
             ? 'dashboard'
             : 'movements',
-    kind: fixedKind || filters.kind,
+    kind: filters.kind==='ALL' ? undefined : filters.kind || fixedKind,
     action:
       section === 'inbound'
         ? 'INBOUND'
@@ -131,8 +131,7 @@ export default function InventoryAnalyticsPage() {
       setBusy(false);
     }
   };
-  const customizedOnly = isDashboard && filters.kind === 'CUSTOMIZED';
-  const supportsCodes = fixedKind === 'OFFICE' || (isDashboard && !customizedOnly);
+  const supportsCodes = isStats || isDashboard;
   const textCell = (value?: string) => value || '—';
   const columns = [
     {
@@ -145,6 +144,7 @@ export default function InventoryAnalyticsPage() {
           to={row.baseId ? '/inventory/control?base=' + row.baseId : '/inventory/items/' + row.itemId}>{label}</Link> : label;
       },
     },
+    {title:'物品类别',dataIndex:'kind',width:112,render:(kind?:string)=>kindOptions.find(k=>k.value===kind)?.label??'—'},
     ...(supportsCodes && showCode ? [{ title: '物品编码', dataIndex: 'code', width: 210, ellipsis: true, render: textCell }] : []),
     { title: '领用人', dataIndex: 'employeeName', width: 118, ellipsis: true, render: textCell },
     { title: '领用组织', dataIndex: 'organizationPath', width: 180, ellipsis: true, render: textCell },
@@ -154,8 +154,8 @@ export default function InventoryAnalyticsPage() {
   ];
   return (
     <div>
-      <h2>{titles[section] || '综合行政管理'}</h2>
-      <p>{isDashboard ? '办公用品按实际出库统计，定制物品按领用登记统计。盘点调整不计入领用。筛选日期时，仅统计期间内有流水的物品，低库存以当前结存为准。' : section==='office-statistics' ? '统一库存的办公耗材按实际领用出库流水统计，按物品编码区分规格与单位；盘点调整不计入领用。历史登记表保留查阅。' : isStats ? '实时汇总低值易耗品中对应领用登记表的可见记录；修改或删除登记后，统计自动更新。领用笔数按该物品数量大于零的登记行计数。' : '实际领用与出库共用同一单据，历史记录保留。'}</p>
+      <h2>{isStats && filters.kind ? (kindOptions.find(k=>k.value===filters.kind)?.label??'全部物品')+'领用统计' : titles[section] || '综合行政管理'}</h2>
+      <p>统一库存按实际领用出库统计，期初建账和盘点调整不计入领用。未接入统一库存的工作表按领用登记统计，已转历史的定制登记仅供查阅。低库存以当前结存为准，采购金额按验收入库明细计算，核准成本请查看报销台账。</p>
       <Space wrap style={{ marginBottom: 16 }}>
         <Input
           aria-label="物品查询"
@@ -164,13 +164,13 @@ export default function InventoryAnalyticsPage() {
           onChange={(e) => setDraftFilters({ ...draftFilters, keyword: e.target.value })}
           style={{ width: 240 }}
         />
-        {!fixedKind && (
+        {(!fixedKind || isStats) && (
           <Select
             aria-label="物品类型筛选"
             placeholder="全部物品类型"
             allowClear
-            value={draftFilters.kind}
-            options={kindOptions}
+            value={draftFilters.kind ?? fixedKind}
+            options={isStats ? [{value:'ALL',label:'全部物品'},...kindOptions]:kindOptions}
             style={{ width: 160 }}
             onChange={(kind) => setDraftFilters({ ...draftFilters, kind })}
           />
@@ -238,18 +238,20 @@ export default function InventoryAnalyticsPage() {
           <Row gutter={16} style={{ marginBottom: 20 }}>
             {[
               ['物品种类', dashboard?.itemCount],
-              ['低库存种类', customizedOnly ? '—' : dashboard?.lowStockCount],
-              ['期间入库笔数', customizedOnly ? '—' : dashboard?.inboundCount],
+              ['低库存种类', dashboard?.lowStockCount],
+              ['期间入库笔数', dashboard?.inboundCount],
               ['期间领用笔数', dashboard?.outboundCount],
+              ['期间采购金额（元）', dashboard?.purchaseAmount],
+              ['期间盘点调整笔数', dashboard?.adjustmentCount],
             ].map(([label, value]) => (
-              <Col key={String(label)} xs={12} md={6}>
+              <Col key={String(label)} xs={12} md={8}>
                 <Card>
                   <Statistic title={label} value={value ?? 0} />
                 </Card>
               </Col>
             ))}
           </Row>
-          {customizedOnly && <p>定制物品仅登记领用，未提供入库及库存数据。</p>}
+
           <h3>领用物品（按领用笔数排序，前 10 项）</h3>
         </>
       )}

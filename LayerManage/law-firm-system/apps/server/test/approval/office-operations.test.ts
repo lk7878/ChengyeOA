@@ -292,7 +292,7 @@ test('a designated stock issuer sees only approved supplies and issues them once
  const roleId = clerk.actor.activeRoleIds![0];
  await db.collabBase.update({where:{id:stockBase},data:{inventoryManaged:true}});
  const item = await db.inventoryItem.create({data:{baseId:stockBase,code:key(),name:'固体胶',unit:'个',specification:'常规',
-   category:'办公',kind:'CONSUMABLE',stock:50,createdBy:admin.actor.userId}});
+   category:'办公',kind:'OFFICE',stock:50,createdBy:admin.actor.userId}});
  const grant = (issue:boolean) => ({[roleId]:{level:'EDITOR',rows:'ALL',fields:{},add:true,remove:false,copy:false,automate:false,
    analytics:true,share:false,import:false,business:{scopeIds:[],permissions:['inventory.read','menu.inventory','inventory.manage',...(issue?['inventory.outbound']:[])]}}});
  for(const tableId of [inbound,outbound]) {

@@ -40,7 +40,7 @@ test('creating an item inside a receipt preserves entered values and does not po
   fireEvent.click(screen.getByRole('button',{name:'建档并选用'}));
   await screen.findByText('账面：0');
   expect(api.post).toHaveBeenCalledTimes(2);
-  expect(api.post).toHaveBeenLastCalledWith('/stock/b/items',{name:'中性笔',specification:'0.5mm',unit:'支'},expect.any(String));
+  expect(api.post).toHaveBeenLastCalledWith('/stock/b/items',{kind:'OFFICE',minimumStock:0,name:'中性笔',specification:'0.5mm',unit:'支'},expect.any(String));
   expect(screen.getByDisplayValue('虚拟供应商')).toBeTruthy();
   fireEvent.click(screen.getByRole('button',{name:'确 认'}));
   await waitFor(()=>expect(api.post).toHaveBeenLastCalledWith('/stock/b/documents',
@@ -88,7 +88,22 @@ test('shows procurement, actual issues and the two count adjustments separately'
   mount();
   const row = (await screen.findByText('WP-1')).closest('tr')!;
   const cells = Array.from(row.querySelectorAll('td'), cell => cell.textContent);
-  expect(cells.slice(3,8)).toEqual(['100','29','2','3','70']);
+  expect(cells.slice(1,10)).toEqual(['办公用品','0','A4','包','100','29','2','3','70']);
   for (const title of ['采购入库','实际领用','盘盈','盘亏','库存数量'])
     expect(screen.getAllByText(title).length).toBeGreaterThan(0);
+});
+
+test('custom supply form sends classification, warning threshold and optional design information',async()=>{
+  mount();
+  fireEvent.click(await screen.findByRole('button',{name:'新建物品档案'}));
+  fireEvent.mouseDown(await screen.findByLabelText('物品类别'));
+  fireEvent.click(await screen.findByText('定制物品'));
+  await fillItem();
+  fireEvent.change(await screen.findByLabelText('定制版本'),{target:{value:'2026版'}});
+  fireEvent.change(screen.getByLabelText('库存预警数量'),{target:{value:'10'}});
+  fireEvent.change(screen.getByLabelText('制作厂家'),{target:{value:'虚拟厂家'}});
+  fireEvent.click(screen.getByRole('button',{name:'保存档案'}));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/stock/b/items',expect.objectContaining({
+    kind:'CUSTOMIZED',minimumStock:10,customVersion:'2026版',manufacturer:'虚拟厂家'
+  }),expect.any(String)));
 });

@@ -82,6 +82,7 @@ export interface DataTable extends Option {
   archived: boolean;
 }
 export interface Base extends Option {
+  inventoryManaged?:boolean;
   moduleSource?: string | null;
   version: number;
   workspaceId: string;

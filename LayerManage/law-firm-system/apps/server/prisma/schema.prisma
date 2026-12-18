@@ -1746,7 +1746,10 @@ model PayrollVoidRequest {
 
 model InventoryItem {
   baseId String?
-  @@unique([baseId, name, specification, unit])
+  @@unique([baseId, kind, name, specification, unit])
+  customVersion String?
+  manufacturer String?
+  designReference String?
   @@index([baseId])
   id            String               @id @default(uuid())
   code          String               @unique
@@ -3292,6 +3295,8 @@ model OfficePolicy {
   @@map("office_policy")
 }
 model OfficeRequest {
+  officeCost Decimal? @db.Decimal(18,2)
+  customizedCost Decimal? @db.Decimal(18,2)
   workflow WorkflowInstance @relation(fields: [workflowId], references: [id], onDelete: Restrict)
   ledgerRecords CollabRecord[]
   id String @id @default(uuid())

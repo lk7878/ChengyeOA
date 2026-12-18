@@ -4,7 +4,7 @@ import { InventoryItem, Prisma, PrismaClient } from '@prisma/client';
 import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
 import { AuthorizationContextLoader } from '../authorization/authorization-context-loader';
 import { CollaborationService, type Access } from '../collaboration/collaboration-service';
-import { assignInventoryNumber } from '../collaboration/inventory-worksheets';
+import { assignInventoryNumber, officeItems } from '../collaboration/inventory-worksheets';
 import { decimal } from '../office/office-schema';
 import { check, Values } from '../../domain/workflow/schema';
 
@@ -13,6 +13,7 @@ const obj = (v: unknown) => (v ?? {}) as Values;
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
 const text = (v: unknown, max = 200) => { check(typeof v === 'string' && v.trim().length > 0 && v.trim().length <= max, '请填写有效的必填内容'); return v.trim(); };
 const date = (v: unknown) => { const d = new Date(text(v)); check(Number.isFinite(+d) && +d <= Date.now() + 86400000, '日期无效或晚于当前日期'); return d; };
+export const supplyLabel = (kind: string) => kind === 'CUSTOMIZED' ? '定制物品' : '办公用品';
 export const stockKinds = ['OFFICE_INBOUND','OFFICE_OUTBOUND','OFFICE_REGISTER','OFFICE_STOCK','OFFICE_STOCKTAKE'];
 export async function lockStock(tx: Tx, baseId: string) {
   const b = await tx.collabBase.findUniqueOrThrow({where:{id:baseId}});
@@ -37,11 +38,11 @@ export async function postStock(tx: Tx, item: InventoryItem, quantity: Prisma.De
   const current=await tx.inventoryItem.findUniqueOrThrow({where:{id:item.id}}), after=current.stock.add(quantity);
   check(after.gte(0) && after.lte('999999999999.999'), '库存不足或库存数量超限',409);
   const rowId=await stockRow(tx,item.baseId,quantity.gte(0)?'OFFICE_INBOUND':'OFFICE_OUTBOUND',{
-    '日期':when.toISOString(),'产品名称':item.name,'产品规格':item.specification,'单位':item.unit,'物品编码':item.code,
+    '日期':when.toISOString(),'产品名称':item.name,'产品规格':item.specification,'单位':item.unit,'物品类别':supplyLabel(item.kind),'物品编码':item.code,
     [quantity.gte(0)?'入库数量':'出库数量']:quantity.abs().toNumber(),[quantity.gte(0)?'入库人':'出库人']:extra.employeeName ?? actorId,
-    '备注':reason,
+    '业务类型':({OPENING:'期初建账',INBOUND:'采购入库',OUTBOUND:'领用出库',ADJUST:'盘点调整'}[action]),'备注':reason,
   },actorId,{stockItemId:item.id,stockDocumentId:extra.stockDocumentId,officeRequestId:extra.officeRequestId});
-  if(action==='OUTBOUND')await stockRow(tx,item.baseId,'OFFICE_REGISTER',{'领取日期':when.toISOString(),'领用人':extra.employeeName ?? actorId,'领取部门':extra.organizationName ?? extra.organizationPath ?? '', '物品编码':item.code,'产品名称':item.name,'产品规格':item.specification,'单位':item.unit,'领用数量':quantity.abs().toNumber(),[item.name]:quantity.abs().toNumber()},actorId,{stockItemId:item.id,officeRequestId:extra.officeRequestId});
+  if(action==='OUTBOUND')await stockRow(tx,item.baseId,'OFFICE_REGISTER',{'领取日期':when.toISOString(),'领用人':extra.employeeName ?? actorId,'领取部门':extra.organizationName ?? extra.organizationPath ?? '', '物品类别':supplyLabel(item.kind),'物品编码':item.code,'产品名称':item.name,'产品规格':item.specification,'单位':item.unit,'领用数量':quantity.abs().toNumber(),...(item.kind==='OFFICE' && officeItems.includes(item.name)?{[item.name]:quantity.abs().toNumber()}:{})},actorId,{stockItemId:item.id,officeRequestId:extra.officeRequestId});
   const id=randomUUID();
   await tx.inventoryMovement.create({data:{id,documentNo:'KC-'+id,requestKey:id,requestHash:id,itemId:item.id,itemKind:item.kind,itemName:item.name,itemSpecification:item.specification,unit:item.unit,action,quantity,beforeStock:current.stock,afterStock:after,occurredAt:when,createdBy:actorId,reason,sourceRecordId:rowId,stockDocumentId:extra.stockDocumentId,employeeId:extra.employeeId,employeeName:extra.employeeName,organizationId:extra.organizationId,organizationPath:extra.organizationPath}});
   await tx.inventoryItem.update({where:{id:item.id},data:{stock:after,version:{increment:1}}});
@@ -152,21 +153,26 @@ export class StockService {
     return this.db.$transaction(async tx=>{
       await lockStock(tx,baseId);
       check((await this.capabilities(baseId,tx)).canManage, '没有管理物品资料的权限', 403);
-      const name=text(input.name), specification=text(input.specification), unit=text(input.unit,30);
-      const existing=await tx.inventoryItem.findFirst({where:{baseId,name,specification,unit}});check(!existing,'相同名称、规格、单位的物品已经存在',409);
-      const item=await tx.inventoryItem.create({data:{baseId,code:'WP-'+randomUUID(),name,specification,unit,kind:'OFFICE',category:'办公耗材',createdBy:this.actor.userId}});
+      const kind = input.kind === undefined ? 'OFFICE' : input.kind; // Compatibility with existing office clients.
+      check(kind === 'OFFICE' || kind === 'CUSTOMIZED', '请选择有效的物品类别');
+      const name=text(input.name,100), specification=text(input.specification,100), unit=text(input.unit,30);
+      const minimumStock=decimal(input.minimumStock ?? 0,3);
+      const optional = (value:unknown, max=100) => kind==='CUSTOMIZED' && value ? text(value,max) : null;
+      const customVersion=optional(input.customVersion), manufacturer=optional(input.manufacturer), designReference=optional(input.designReference,500);
+      const existing=await tx.inventoryItem.findFirst({where:{baseId,kind,name,specification,unit}});check(!existing,'同类别中相同名称、规格、单位的物品已经存在',409);
+      const item=await tx.inventoryItem.create({data:{baseId,code:'WP-'+randomUUID(),name,specification,unit,kind,category:supplyLabel(kind),minimumStock,customVersion,manufacturer,designReference,createdBy:this.actor.userId}});
       for(const kind of ['OFFICE_STOCK','OFFICE_SUMMARY']) {
         const table=await tx.collabTable.findFirstOrThrow({where:{baseId,inventoryKind:kind,archived:false},include:{fields:{where:{archived:false}}}});
         const key=(name:string)=>table.fields.find(f=>obj(f.options).inventoryKey===name)?.id;
         const nameKey=key(kind==='OFFICE_STOCK'?'产品名称':'物品名称')!,specKey=key('产品规格');
         const existingRows=await tx.collabRecord.findMany({where:{tableId:table.id,archived:false,stockItemId:null}});
-        const target=existingRows.find(r=>obj(r.values)[nameKey]===name&&(kind==='OFFICE_SUMMARY'||obj(r.values)[specKey!]===specification));
+        const target=item.kind==='OFFICE' && existingRows.find(r=>obj(r.values)[nameKey]===name&&(kind==='OFFICE_SUMMARY'||obj(r.values)[specKey!]===specification));
         if(target) {
-          const values={...obj(target.values),[key('物品编码')!]:item.code,[key('单位')!]:unit,[specKey!]:specification};
+          const values={...obj(target.values),...(key('物品类别')?{[key('物品类别')!]:supplyLabel(item.kind)}:{}),[key('物品编码')!]:item.code,[key('单位')!]:unit,[specKey!]:specification};
           await tx.collabRecord.update({where:{id:target.id},data:{stockItemId:item.id,values:json(values),version:{increment:1},updatedBy:this.actor.userId}});
           await tx.collabRevision.create({data:{recordId:target.id,version:target.version+1,actorId:this.actor.userId,changes:json(values)}});
           await tx.collabEvent.create({data:{baseId,kind:'record.updated'}});
-        } else await stockRow(tx,baseId,kind,{[kind==='OFFICE_STOCK'?'产品名称':'物品名称']:name,'产品规格':specification,'单位':unit,'物品编码':item.code},this.actor.userId,{stockItemId:item.id});
+        } else await stockRow(tx,baseId,kind,{[kind==='OFFICE_STOCK'?'产品名称':'物品名称']:name,'产品规格':specification,'单位':unit,'物品类别':supplyLabel(item.kind),'物品编码':item.code},this.actor.userId,{stockItemId:item.id});
       }
       await tx.operationLog.create({data:{userId:this.actor.userId,action:'STOCK_ITEM_CREATE',targetType:'INVENTORY_ITEM',targetId:item.id}});
       return item;
@@ -182,12 +188,15 @@ export class StockService {
       check(input.kind === 'RECEIPT' ? permissions.canReceive : permissions.canCount, '没有办理该库存单据的权限', 403);
       const prior=await tx.stockDocument.findUnique({where:{requestKey}});if(prior){check(prior.requestHash===requestHash,'请求编号已用于其他内容',409);return prior;}
       check(Array.isArray(input.lines)&&input.lines.length>0&&input.lines.length<=100,'请填写1至100项明细');
+      const opening=input.opening===true;
+      check(!opening || input.kind==='COUNT','期初建账需提交盘点审核');
       const when=date(input.occurredAt),reason=text(input.reason,1000),lines:Values[]=[];let amount=decimal(0);
       for(const raw of input.lines as Values[]) {
         const item=await tx.inventoryItem.findFirst({where:{id:text(raw.itemId),baseId,status:'ENABLED'}});check(item,'物品不存在或不可用');
         check(!lines.some(l=>l.itemId===item.id),'同一单据不能重复选择物品');
-        if(input.kind==='RECEIPT') {const quantity=decimal(raw.quantity,3),price=decimal(raw.price);check(quantity.gt(0),'入库数量须大于零');const lineAmount=quantity.mul(price).toDecimalPlaces(2);amount=amount.add(lineAmount);lines.push({itemId:item.id,code:item.code,name:item.name,spec:item.specification,unit:item.unit,quantity:quantity.toString(),price:price.toString(),amount:lineAmount.toString()});}
-        else {const actual=decimal(raw.actual,3);lines.push({itemId:item.id,code:item.code,name:item.name,spec:item.specification,unit:item.unit,book:item.stock.toString(),actual:actual.toString(),difference:actual.sub(item.stock).toString(),itemVersion:item.version});}
+        if(opening) check(item.version===1 && item.stock.isZero(),'只有尚无库存流水的新物品可期初建账',409);
+        if(input.kind==='RECEIPT') {const quantity=decimal(raw.quantity,3),price=decimal(raw.price);check(quantity.gt(0),'入库数量须大于零');const lineAmount=quantity.mul(price).toDecimalPlaces(2);amount=amount.add(lineAmount);lines.push({itemId:item.id,itemKind:item.kind,code:item.code,name:item.name,spec:item.specification,unit:item.unit,quantity:quantity.toString(),price:price.toString(),amount:lineAmount.toString()});}
+        else {const actual=decimal(raw.actual,3);lines.push({itemId:item.id,itemKind:item.kind,code:item.code,name:item.name,spec:item.specification,unit:item.unit,opening,book:item.stock.toString(),actual:actual.toString(),difference:actual.sub(item.stock).toString(),itemVersion:item.version});}
       }
       check(amount.lte('999999999999.99'),'金额超限');
       let claimantId:string|null=null;
@@ -226,8 +235,8 @@ export class StockService {
         const item=await tx.inventoryItem.findUniqueOrThrow({where:{id:String(l.itemId)}});
         check(item.version===l.itemVersion,'盘点后库存已发生变化，请驳回后重新盘点',409);
         const difference=new Prisma.Decimal(String(l.difference));
-        if(!difference.isZero())await postStock(tx,item,difference,'ADJUST',this.actor.userId,new Date(),d.reason+'；审核：'+note,{stockDocumentId:d.id});
-        await stockRow(tx,d.baseId,'OFFICE_STOCKTAKE',{'产品名称':item.name,'产品规格':item.specification,'物品编码':item.code,'期初库存量':Number(l.book),'盘存时数量':Number(l.actual),'备注':d.reason+'；审核：'+note},this.actor.userId,{stockItemId:item.id,stockDocumentId:d.id});
+        if(l.opening || !difference.isZero())await postStock(tx,item,difference,l.opening?'OPENING':'ADJUST',this.actor.userId,new Date(),d.reason+'；审核：'+note,{stockDocumentId:d.id});
+        await stockRow(tx,d.baseId,'OFFICE_STOCKTAKE',{'产品名称':item.name,'产品规格':item.specification,'物品类别':supplyLabel(item.kind),'物品编码':item.code,'业务类型':l.opening?'期初建账':'实物盘点','期初库存量':Number(l.book),'盘存时数量':Number(l.actual),'备注':d.reason+'；审核：'+note},this.actor.userId,{stockItemId:item.id,stockDocumentId:d.id});
       }
       const result=await tx.stockDocument.update({where:{id},data:{status:input.action==='APPROVE'?'APPROVED':'REJECTED',reviewNote:note,reviewedBy:this.actor.userId,reviewedAt:new Date(),version:{increment:1}}});
       await tx.operationLog.create({data:{userId:this.actor.userId,action:'STOCK_COUNT_'+String(input.action),targetType:'STOCK_DOCUMENT',targetId:id,newValues:JSON.stringify({note})}});

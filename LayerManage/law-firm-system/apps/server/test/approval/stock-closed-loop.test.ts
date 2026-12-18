@@ -1,6 +1,8 @@
+import { upgradeUnifiedSupplies } from '../../scripts/maintenance/upgrade-unified-supplies';
 import { EmployeeService } from '../../app/application/master-data/employee-service';
 import { StockService } from '../../app/application/inventory/stock-service';
 import { enableStockLedger } from '../../scripts/maintenance/enable-stock-ledger';
+import { InventoryService } from '../../app/application/inventory/inventory-service';
 import { stockStatistics } from '../../app/application/inventory/stock-statistics';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -274,9 +276,14 @@ test('managed inventory splits adjustments, distinguishes namesakes and filters 
   assert.equal(byCode[0].code,item.code);
   assert.equal(legal.list[0].employeeName,'虚拟同名员工');
   const customized = (await stats({view:'dashboard',kind:'CUSTOMIZED'})).dashboard;
-  assert.deepEqual(customized.top.map(x=>[x.itemName,x.quantity]),[['档案袋','2']]);
-  assert.equal(customized.outboundCount,1);
-  assert.equal((await stats({view:'dashboard'})).dashboard.outboundCount,3);
+  assert.deepEqual(customized.top,[]);
+  assert.equal(customized.outboundCount,0);
+  assert.equal((await stats({view:'dashboard'})).dashboard.outboundCount,2);
+  assert.equal((await drive.query(custom.id,{})).records[0].values[bag.id],2);
+  const historic = await drive.describe(custom.id);
+  assert.equal(historic.table.inventoryManaged,true);
+  await assert.rejects(drive.saveRecord(custom.id,undefined,{schemaVersion:historic.table.schemaVersion,values:{[bag.id]:3}},key()),/COLLAB_USE_BUSINESS_ACTION/);
+  await assert.rejects(drive.createTable(stockBase,{name:'重复登记',template:'INVENTORY_REGISTER'},key()),/COLLAB_USE_BUSINESS_ACTION/);
   for (const filter of [{keyword:'无匹配项'},{from:'2000-01-01',to:'2000-01-02'}]) {
     const dash = (await stats({view:'dashboard',...filter})).dashboard;
     assert.deepEqual([dash.itemCount,dash.lowStockCount,dash.inboundCount,dash.outboundCount,dash.top.length],[0,0,0,0,0]);
@@ -303,7 +310,7 @@ test('offboarding transfers current reviews, stock counts and office policy toge
   await assert.rejects(hand(partner.actor.userId, stale), { code: 'APPROVAL_HANDOVER_CHANGED' });
   await assert.rejects(hand(applicant.actor.userId), { code: 'APPROVAL_RECIPIENT_INVALID' });
   await assert.rejects(hand(admin.actor.userId), { code: 'APPROVAL_RECIPIENT_INVALID' });
-  await db.userRole.updateMany({ where: { userId: outsider.actor.userId }, data: { revokedAt: new Date() } });
+  await db.userRole.updateMany({ where: { userId: outsider.actor.userId }, data: { revokedAt: new Date(), revokedByUserId:admin.actor.userId, revokeReason:'测试离职交接前收回审批权限' } });
   await assert.rejects(hand(outsider.actor.userId), { code: 'APPROVAL_RECIPIENT_INVALID' });
   assert.equal((await db.user.findUniqueOrThrow({ where: { id: reviewer.actor.userId } })).status, 'ENABLED');
   assert.equal((await db.stockDocument.findUniqueOrThrow({ where: { id: count.id } })).reviewerId, reviewer.actor.userId);
@@ -377,4 +384,160 @@ test('sequential handover preserves previous votes, queued order and immutable s
   await act(reviewer, first.id, 'APPROVE');
   assert.equal((await act(partner, first.id, 'APPROVE')).status, 'APPROVED');
   assert.equal((await start()).tasks[1].assigneeId, partner.actor.userId);
+});
+
+test('mixed supplies: receipt batches, single expense and cost, payment, partial delivery, audit and category reporting',async()=>{
+  const stock=await enable(), now=new Date().toISOString(), audit=new StockService(db,reviewer.actor);
+  const paper=await stock.createItem(stockBase,{name:'打印纸',specification:'A4',unit:'包',kind:'OFFICE'});
+  const bag=await stock.createItem(stockBase,{name:'档案袋',specification:'牛皮纸',unit:'个',kind:'CUSTOMIZED',minimumStock:490,customVersion:'2026',manufacturer:'虚拟定制厂'});
+  const tote=await stock.createItem(stockBase,{name:'手提袋',specification:'大号',unit:'个',kind:'CUSTOMIZED'});
+  assert.equal(bag.customVersion,'2026');
+  const receipt={kind:'RECEIPT',occurredAt:now,supplier:'测试厂家',reason:'虚拟混合采购',claimantId:applicant.actor.userId};
+  const first=await stock.create(stockBase,{...receipt,lines:[{itemId:paper.id,quantity:10,price:25},{itemId:bag.id,quantity:500,price:1.2,itemKind:'OFFICE'}]},key());
+  const second=await audit.create(stockBase,{...receipt,lines:[{itemId:tote.id,quantity:100,price:3}]},key());
+  assert.deepEqual([Number(first.amount),Number(second.amount)],[850,300]);
+  assert.equal(await db.costEntry.count(),0);
+  const voucher=await applicant.upload('虚拟发票.pdf',Buffer.from('%PDF-1.4 synthetic'));
+  const claim={kind:'REIMBURSEMENT' as const,organizationId:org,content:{receiptNos:[first.number,second.number],
+    amount:1150,reason:'混合采购',date:now.slice(0,10),category:'办公费',payee:'虚拟员工',bank:'虚拟银行',account:'test',vouchers:[voucher.id]}};
+  const workflow=await applicant.startOffice(claim,key());
+  await assert.rejects(applicant.startOffice(claim,key()),/重复报销/);
+  await act(reviewer,workflow.id,'APPROVE',{values:{approvedAmount:1150}});
+  const r=await request(workflow.id);
+  assert.deepEqual([r.officeCost,r.customizedCost,r.approvedAmount,r.paidAmount].map(Number),[250,900,1150,0]);
+  const totals=(await office(admin).list({kind:'REIMBURSEMENT'})).totals;
+  assert.deepEqual([totals.officeCost,totals.customizedCost,totals.approved].map(Number),[250,900,1150]);
+  assert.equal(await db.collabRecord.count({where:{officeRequestId:r.id,tableId:expense}}),1);
+  const proof=await admin.upload('虚拟付款.pdf',Buffer.from('%PDF-1.4 synthetic paid'));
+  const pay={version:r.version,occurredAt:now,amount:1150,method:'测试登记',account:'test',proofIds:[proof.id]},payKey=key();
+  await office(admin).execute(r.id,pay,payKey);
+  await office(admin).execute(r.id,pay,payKey);
+  assert.equal((await request(workflow.id)).status,'COMPLETED');
+  assert.deepEqual((await db.costEntry.findMany()).map(c=>Number(c.amount)),[1150]);
+  const lines=[paper,bag,tote].map((p,i)=>({itemCode:p.code,quantity:[2,10,3][i],itemCategory:'办公用品'}));
+  const supply=await applicant.startOffice({kind:'OFFICE_SUPPLIES',organizationId:org,content:{reason:'虚拟混合申领',lines}},key());
+  await act(reviewer,supply.id,'APPROVE');
+  const balance=async()=>Promise.all([paper,bag,tote].map(async p=>Number((await db.inventoryItem.findUniqueOrThrow({where:{id:p.id}})).stock)));
+  assert.deepEqual(await balance(),[10,500,100]);
+  for (const quantities of [{'0':1,'1':6,'2':1},{'0':1,'1':4,'2':2}]) {
+    const s=await request(supply.id), k=key(), payload={version:s.version,occurredAt:now,quantities};
+    assert.equal((s.content as {lines:{itemCategory:string}[]}).lines[1].itemCategory,'定制物品');
+    await office(reviewer).execute(s.id,payload,k);
+    await office(reviewer).execute(s.id,payload,k);
+  }
+  assert.equal((await request(supply.id)).status,'COMPLETED');
+  assert.deepEqual(await balance(),[8,490,97]);
+  const count=await stock.create(stockBase,{kind:'COUNT',occurredAt:now,reason:'虚拟实盘',lines:[{itemId:bag.id,actual:488},{itemId:tote.id,actual:98}]},key());
+  assert.deepEqual(await balance(),[8,490,97]);
+  await audit.review(count.id,{version:count.version,action:'APPROVE',note:'已核对'});
+  assert.deepEqual(await balance(),[8,488,98]);
+  for(const [kind,amount,inbound,outbound,adjustments,low] of [['OFFICE','250.00',1,2,0,0],['CUSTOMIZED','900.00',2,4,2,1],['','1150.00',3,6,2,1]] as const) {
+    const d=(await stockStatistics(db,admin.actor,{view:'dashboard',kind})).dashboard;
+    assert.deepEqual([d.purchaseAmount,d.inboundCount,d.outboundCount,d.adjustmentCount,d.lowStockCount],[amount,inbound,outbound,adjustments,low]);
+  }
+  const inventory=new InventoryService(db,{actorUserId:admin.actor.userId,requestId:key()},admin.actor);
+  const csv=await inventory.export({view:'worksheet-statistics',kind:'CUSTOMIZED'});
+  assert.match(csv.csv,/定制物品/);
+  assert.match(csv.csv,/档案袋/);
+  assert.doesNotMatch(csv.csv,/打印纸/);
+  const stats=await stockStatistics(db,admin.actor,{kind:'CUSTOMIZED',groupBy:'employee'});
+  assert.deepEqual(stats.list.map(l=>Number(l.quantity)).sort((a,b)=>a-b),[3,10]);
+  assert.ok(stats.list.every(l=>l.employeeName==='applicant' && l.organizationPath==='测试总所'));
+  const table=await drive.describe(register);
+  const category=table.fields.find(f=>f.name==='物品类别')!;
+  assert.equal((await drive.query(register,{})).records.filter(row=>row.values[category.id]==='定制物品').length,4);
+});
+
+test('reviewed opening is separate from purchases, surplus and claims even with identical names across kinds',async()=>{
+  const stock=await enable(), now=new Date().toISOString();
+  const product={name:'档案袋',specification:'A4',unit:'个'};
+  const bag=await stock.createItem(stockBase,{...product,kind:'CUSTOMIZED'});
+  const plain=await stock.createItem(stockBase,{...product,kind:'OFFICE'});
+  assert.notEqual(bag.code,plain.code);
+  await assert.rejects(stock.createItem(stockBase,{...product,kind:'CUSTOMIZED'}),/已经存在/);
+  await assert.rejects(stock.createItem(stockBase,{...product,kind:'BAD'}),/类别/);
+  const input={kind:'COUNT',opening:true,occurredAt:now,reason:'清点原有实物',lines:[{itemId:bag.id,actual:70}]};
+  const d=await stock.create(stockBase,input,key());
+  assert.equal(await db.inventoryMovement.count(),0);
+  const audit=new StockService(db,reviewer.actor);
+  for(let i=0;i<2;i++) await audit.review(d.id,{action:'APPROVE',note:'已核对',version:d.version});
+  await assert.rejects(stock.create(stockBase,input,key()),/期初建账/);
+  const item=(await stock.list(stockBase)).items.find(i=>i.id===bag.id)!;
+  assert.deepEqual([item.opening,item.stock,item.received,item.issued,item.surplus,item.shortage].map(Number),[70,70,0,0,0,0]);
+  assert.equal(await db.inventoryMovement.count(),1);
+  assert.equal((await office(admin).options()).receipts.length,0);
+  assert.equal(await db.costEntry.count(),0);
+  const dashboard=(await stockStatistics(db,admin.actor,{view:'dashboard'})).dashboard;
+  assert.deepEqual([dashboard.inboundCount,dashboard.outboundCount,dashboard.adjustmentCount,dashboard.purchaseAmount],[0,0,0,'0.00']);
+});
+
+test('a reduced mixed reimbursement splits only the approved amount to cents and ordinary expenses remain unclassified',async()=>{
+  const stock=await enable(),now=new Date().toISOString();
+  const items=await Promise.all(['OFFICE','CUSTOMIZED'].map(kind=>stock.createItem(stockBase,{kind,name:'纸杯',specification:'标准',unit:'包'})));
+  const receipt=await stock.create(stockBase,{kind:'RECEIPT',occurredAt:now,supplier:'虚拟厂家',reason:'模拟核减',
+    lines:items.map(item=>({itemId:item.id,quantity:1,price:10}))},key());
+  const f=await admin.upload('虚拟发票.pdf',Buffer.from('%PDF-1.4 test'));
+  const flow=await admin.startOffice({kind:'REIMBURSEMENT',organizationId:org,content:{receiptNo:receipt.number,amount:20,
+    reason:'部分核准',date:now.slice(0,10),category:'办公费',payee:'模拟采购',bank:'模拟银行',account:'test',vouchers:[f.id]}},key());
+  await act(reviewer,flow.id,'APPROVE',{values:{approvedAmount:15.01}});
+  const approved=await request(flow.id);
+  assert.deepEqual([approved.officeCost,approved.customizedCost,approved.approvedAmount].map(Number),[7.50,7.51,15.01]);
+  assert.equal((await stockStatistics(db,admin.actor,{view:'dashboard'})).dashboard.purchaseAmount,'20.00');
+  const other=await reimb();
+  await act(reviewer,other.id,'APPROVE',{values:{approvedAmount:80}});
+  const totals=(await office(admin).list({kind:'REIMBURSEMENT'})).totals;
+  assert.deepEqual([totals.officeCost,totals.customizedCost,totals.approved].map(Number),[7.50,7.51,95.01]);
+  assert.equal(await db.costEntry.count(),2);
+});
+
+test('upgrading an existing managed base keeps historical totals, tables, access and repeated upgrades stable',async()=>{
+  const stock=await enable();
+  const item=await stock.createItem(stockBase,{name:'纸杯',specification:'A',unit:'个'});
+  await stock.create(stockBase,{kind:'RECEIPT',occurredAt:new Date().toISOString(),supplier:'虚拟厂家',reason:'已有采购',
+    lines:[{itemId:item.id,quantity:5,price:1}]},key());
+  // Reconstruct the old base before enabling the unified worksheet metadata.
+  await db.collabBase.update({where:{id:stockBase},data:{inventoryManaged:false}});
+  const custom=await drive.createTable(stockBase,{template:'INVENTORY_REGISTER',name:'定制物品领用登记表'},key());
+  const summary=await drive.createTable(stockBase,{template:'INVENTORY_SUMMARY',name:'定制物品领用统计'},key());
+  const reg=await drive.describe(custom.id), bag=reg.fields.find(f=>f.name==='档案袋')!;
+  await drive.saveRecord(custom.id,undefined,{schemaVersion:reg.table.schemaVersion,values:{[bag.id]:23}},key());
+  await db.collabBase.update({where:{id:stockBase},data:{inventoryManaged:true}});
+  await db.collabTable.update({where:{id:inbound},data:{name:'入库明细表'}});
+  const grants=await db.collabMember.findMany({orderBy:{id:'asc'}});
+  const movements=await db.inventoryMovement.count();
+  await assert.rejects(upgradeUnifiedSupplies(db,applicant.actor.userId),/超级管理员/);
+  for(let n=0;n<2;n++) await upgradeUnifiedSupplies(db,admin.actor.userId);
+  assert.deepEqual(await db.collabMember.findMany({orderBy:{id:'asc'}}),grants);
+  assert.equal((await drive.describe(inbound)).table.name,'采购入库明细表');
+  const detail=await drive.describe(summary.id);
+  const name=detail.fields.find(f=>f.name==='物品名称')!.id, qty=detail.fields.find(f=>f.name==='领用数量')!.id;
+  const history=await drive.query(summary.id,{});
+  assert.equal(Number(history.records.find(r=>r.values[name]==='档案袋')?.values[qty]),23);
+  assert.equal(await db.inventoryMovement.count(),movements);
+  assert.equal(Number((await stock.list(stockBase)).items[0].stock),5);
+  assert.equal(await db.costEntry.count(),0);
+  assert.equal((await db.collabTable.count({where:{baseId:stockBase,inventoryManaged:true}})),8);
+});
+
+test('active manual registers in another base remain visible, but a migrated custom register is history only', async()=>{
+  const old=await drive.createTable(stockBase,{name:'定制物品领用登记表',template:'INVENTORY_REGISTER'},key());
+  const enter=async(id:string,quantity:number)=>{
+    const detail=await drive.describe(id);
+    const bag=detail.fields.find(f=>f.name==='档案袋')!;
+    await drive.saveRecord(id,undefined,{schemaVersion:detail.table.schemaVersion,values:{[bag.id]:quantity}},key());
+  };
+  await enter(old.id,70);
+  await enable();
+  const base=await db.collabBase.findUniqueOrThrow({where:{id:stockBase}});
+  const second=await drive.createDriveBase(base.workspaceId,{name:'其他未升级工作表',moduleSource:'INVENTORY_ITEMS'},key());
+  const active=await drive.createTable(second.id,{name:'手工登记',template:'INVENTORY_REGISTER'},key());
+  await enter(active.id,4);
+  const inventory=new InventoryService(db,{actorUserId:admin.actor.userId,requestId:key()},admin.actor);
+  const csv=await inventory.export({view:'worksheet-statistics',kind:'CUSTOMIZED'});
+  assert.match(csv.csv,/"4"/);
+  assert.doesNotMatch(csv.csv,/"74"|"70"/);
+  const dash=(await stockStatistics(db,admin.actor,{view:'dashboard',kind:'CUSTOMIZED'})).dashboard;
+  assert.equal(dash.outboundCount,1);
+  assert.equal(dash.top[0].quantity,'4');
+  assert.equal((await drive.query(old.id,{})).records.length,1);
 });

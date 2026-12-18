@@ -408,7 +408,7 @@ export default function VisualApprovals() {
           <p>设计表单与流程，将审批结果同步到业务工作表。</p>
         </div>
         <Space>
-          <Button href="/office-operations">办公用品申领 / 日常报销</Button>
+          <Button href="/office-operations">物品申领 / 日常报销</Button>
           <Button onClick={bump}>刷新</Button>
           {apply && (
             <Button

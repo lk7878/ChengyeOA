@@ -203,7 +203,7 @@ async function officeStockSql(
     if(sources.length!==2) fail('COLLAB_INVENTORY_MOVEMENTS_REQUIRED');
     for(const source of sources) { const a=await authorize(source.id); if(a.access.selfOnly||a.access.rowIds||a.access.hidden.length||a.access.masked?.length||a.access.conditional?.length)fail('COLLAB_FORBIDDEN',403); }
     const totals: Record<string,Prisma.Sql> = {
-      库存数量: Prisma.sql`i.stock`, 入库数量: Prisma.sql`s.received`, 出库数量: Prisma.sql`s.issued`,
+      期初库存: Prisma.sql`s.opening`, 库存数量: Prisma.sql`i.stock`, 入库数量: Prisma.sql`s.received`, 出库数量: Prisma.sql`s.issued`,
       领用数量: Prisma.sql`s.issued`, 盘盈: Prisma.sql`s.surplus`, 盘亏: Prisma.sql`s.shortage`,
     };
     const values = fields.filter(f => f.type === 'FORMULA').flatMap(f => {

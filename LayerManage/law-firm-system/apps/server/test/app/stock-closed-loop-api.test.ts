@@ -133,8 +133,9 @@ test('front desk stock actions use the matching worksheet grants, including revo
   };
   assert.ok((await app.httpRequest().get('/api/v1/stock/bases').set(auth).expect(200)).body.data.some(b=>b.id===stockBase));
   await flags(true,false,false);
-  const product = {name:'虚拟打印纸',specification:'A4',unit:'包'};
+  const product = {kind:'CUSTOMIZED',name:'虚拟定制信纸',specification:'A4',unit:'包'};
   const item = await post(base+'/items',product);
+  assert.equal(item.kind,'CUSTOMIZED');
   await post(base+'/items',product,409);
   const now = new Date().toISOString();
   const receipt = {kind:'RECEIPT',occurredAt:now,claimantId:userId,supplier:'虚拟供应商',reason:'模拟验收',

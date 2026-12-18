@@ -23,7 +23,9 @@ export async function worksheetStatistics(
   const service = new CollaborationService(db, actor);
   const candidates = await db.collabTable.findMany({
     where: {
-      archived: false,
+      // Only active manual registers. Managed registers are projections of stock
+      // movements, or read-only historical documents after the cutover.
+      archived: false, inventoryManaged:false, base:{inventoryManaged:false},
       inventoryKind: {
         in:
           options.kind === 'OFFICE'

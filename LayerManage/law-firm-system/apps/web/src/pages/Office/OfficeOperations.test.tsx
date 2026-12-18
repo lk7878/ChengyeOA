@@ -119,3 +119,28 @@ test('stock issuer filters supplies by fulfillment and opens the issue dialog wi
  expect(await screen.findByText('登记实际领用')).toBeInTheDocument();
  expect(api.post).not.toHaveBeenCalled();
 });
+
+test('one request can select office and customized stock, disambiguating identical specifications by category',async()=>{
+  const product={baseId:'test',name:'档案袋',specification:'A4',unit:'个'};
+  api.get.mockImplementation(async(url:string)=>url==='/office/options'?{
+    organizations:[{id:'org',name:'虚拟总所'}],orgBases:{org:'test'},fields:{OFFICE_SUPPLIES:[],REIMBURSEMENT:[]},
+    products:[{...product,kind:'OFFICE',code:'WP-office'},{...product,kind:'CUSTOMIZED',code:'WP-custom'}],
+    admin:false,canApply:true
+  }:{rows:[],total:0,totals:{}});
+  open('/office-operations');
+  await waitFor(()=>expect(screen.getByRole('button',{name:'发起物品申领'})).toBeEnabled());
+  fireEvent.click(screen.getByRole('button',{name:'发起物品申领'}));
+  for(const [i,label] of ['档案袋 / A4 / 个','定制物品 / 档案袋 / A4 / 个'].entries()){
+    fireEvent.click(await screen.findByRole('button',{name:'添加申领物品'}));
+    fireEvent.mouseDown(screen.getByLabelText('申领物品'+(i+1)));
+    await waitFor(()=>expect(document.querySelector('.ant-select-dropdown:not(.ant-select-dropdown-hidden)')).toBeTruthy());
+    const dropdown=document.querySelector('.ant-select-dropdown:not(.ant-select-dropdown-hidden)')!;
+    const choice=Array.from(dropdown.querySelectorAll('.ant-select-item-option-content')).find(c=>c.textContent===label)!;
+    fireEvent.click(choice);
+    fireEvent.change(screen.getAllByLabelText('申领数量')[i],{target:{value:String(i+1)}});
+  }
+  fireEvent.click(screen.getByRole('button',{name:'提交行政审核'}));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/office/requests',expect.objectContaining({
+    content:{lines:[expect.objectContaining({itemCode:'WP-office',quantity:1}),expect.objectContaining({itemCode:'WP-custom',quantity:2})]}
+  }),expect.any(String)));
+});

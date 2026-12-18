@@ -1,3 +1,4 @@
+import { upgradeSupplyTables } from '../../app/application/inventory/unified-worksheets';
 import { ensureStockColumns } from '../../app/application/inventory/stock-columns';
 import { randomUUID } from 'node:crypto';
 import { Prisma, PrismaClient } from '@prisma/client';
@@ -7,7 +8,12 @@ const obj=(v:unknown)=>(v??{}) as Values;
 /** Add canonical identities and preserve every historical record, value and ACL. */
 export async function enableStockLedger(db:PrismaClient,baseId:string,actorId:string) {
   return db.$transaction(async tx=>{
-    const base=await lockStock(tx,baseId);if(base.inventoryManaged){await ensureStockColumns(tx,baseId,actorId);return {baseId,alreadyEnabled:true};}
+    const base=await lockStock(tx,baseId);
+    if(base.inventoryManaged){
+      await ensureStockColumns(tx,baseId,actorId);
+      await upgradeSupplyTables(tx,baseId,actorId);
+      return {baseId,alreadyEnabled:true};
+    }
     const tables=await tx.collabTable.findMany({where:{baseId,archived:false,inventoryKind:{in:[...stockKinds,'OFFICE_SUMMARY']}},include:{fields:{where:{archived:false}}}});
     for(const kind of [...stockKinds,'OFFICE_SUMMARY'])check(tables.filter(t=>t.inventoryKind===kind).length===1,'启用前须包含完整且唯一的入库、出库、领用、库存和盘存表');
     for(const t of tables) {
@@ -49,6 +55,7 @@ export async function enableStockLedger(db:PrismaClient,baseId:string,actorId:st
     await tx.collabTable.updateMany({where:{id:{in:tables.map(t=>t.id)}},data:{inventoryManaged:true}});
     await tx.collabBase.update({where:{id:baseId},data:{inventoryManaged:true}});
     await ensureStockColumns(tx,baseId,actorId);
+    await upgradeSupplyTables(tx,baseId,actorId);
     await tx.operationLog.create({data:{userId:actorId,action:'STOCK_LEDGER_ENABLE',targetType:'COLLAB_BASE',targetId:baseId,newValues:JSON.stringify({importedMovements:rows.length})}});
     return {baseId,importedMovements:rows.length,items:await tx.inventoryItem.count({where:{baseId}})};
   },{timeout:120000});

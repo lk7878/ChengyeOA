@@ -1,4 +1,10 @@
+export const supplyKinds = [
+  {value:'OFFICE',label:'办公用品'},
+  {value:'CUSTOMIZED',label:'定制物品'},
+];
+export const supplyLabel = (kind?: string) => kind === 'CUSTOMIZED' ? '定制物品' : '办公用品';
 interface StockItem {
+  kind?: string;
   name: string;
   specification: string;
   unit: string;
@@ -6,7 +12,7 @@ interface StockItem {
 }
 
 export function itemOption(item: StockItem, value: string) {
-  const label = [item.name, item.specification, item.unit].join(' / ');
+  const label = [item.kind==='CUSTOMIZED'?'定制物品':null,item.name, item.specification, item.unit].filter(Boolean).join(' / ');
   return { label, value, searchText: (label + ' ' + item.code).toLowerCase() };
 }
 

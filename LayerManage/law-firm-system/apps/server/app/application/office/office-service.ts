@@ -1,5 +1,5 @@
 import type { TableRule } from '../collaboration/worksheet-roles';
-import { lockStock, postStock, StockService } from '../inventory/stock-service';
+import { supplyLabel, lockStock, postStock, StockService } from '../inventory/stock-service';
 import { caseNumberSearch } from '../case/case-numbering';
 import { createHash, randomUUID } from 'node:crypto';
 import { OfficePolicy, Prisma, PrismaClient, WorkflowInstance } from '@prisma/client';
@@ -22,8 +22,8 @@ const inPath = (p: string, root: string) => p === root || p.startsWith(root.ends
 
 function receiptItems(lines: Prisma.JsonValue) {
   return Array.isArray(lines) ? lines.map(line => {
-    const { name, spec } = object(line);
-    return [name, spec].filter(Boolean).join(' / ');
+    const { name, spec, itemKind } = object(line);
+    return [itemKind==='CUSTOMIZED'?'定制物品':null, name, spec].filter(Boolean).join(' / ');
   }) : [];
 }
 
@@ -36,7 +36,7 @@ export class OfficeService {
     const policies = await this.db.officePolicy.findMany({ where: { enabled: true } });
     const orgs = await this.db.organization.findMany({ where: { id: { in: policies.map(p => p.organizationId) }, status: 'ENABLED' } });
     const allowedBases=policies.filter(p=>p.suppliesBaseId && organizations.some(o=>{const root=orgs.find(r=>r.id===p.organizationId);return root&&inPath(o.path,root.path)})).map(p=>p.suppliesBaseId!);
-    const products=await this.db.inventoryItem.findMany({where:{baseId:{in:allowedBases},status:'ENABLED'},select:{id:true,baseId:true,code:true,name:true,specification:true,unit:true}});
+    const products=await this.db.inventoryItem.findMany({where:{baseId:{in:allowedBases},status:'ENABLED'},select:{id:true,baseId:true,kind:true,code:true,name:true,specification:true,unit:true}});
     const available = await this.db.stockDocument.findMany({
       where: { baseId: { in: allowedBases }, claimantId: this.actor.userId, kind: 'RECEIPT', status: 'POSTED', workflowId: null },
       select: { id: true, baseId: true, number: true, amount: true, reason: true, lines: true, occurredAt: true, supplier: true },
@@ -103,13 +103,14 @@ export class OfficeService {
     const current = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM office_policy WHERE id=${policy.id} AND version=${policy.version} FOR SHARE`;
     check(current.length, '审核人配置已变更，请刷新后重新申请', 409);
     check(policy.reviewerId !== this.actor.userId, '不能审批本人的申请，请管理员配置其他行政审核人');
-    check(kind !== 'OFFICE_SUPPLIES' || policy.suppliesBaseId, '该组织尚未关联办公用品台账');
+    check(kind !== 'OFFICE_SUPPLIES' || policy.suppliesBaseId, '该组织尚未关联物品台账');
     check(kind !== 'REIMBURSEMENT' || policy.expenseTableId, '该组织尚未关联费用台账');
     const values = { ...content }; delete values.approvedAmount;
+    if (Array.isArray(values.lines)) values.lines=values.lines.map(l=>({...object(l)}));
     const receiptNumbers = await this.normalizeStock(tx, kind, policy, values);
     validateValues(officeFields(kind), values); validateOfficeContent(kind, values);
     await this.checkCase(tx, values);
-    if (kind === 'OFFICE_SUPPLIES') for (const line of values.lines as Values[]) check(!!line.itemCode || officeItems.includes(String(line.item)), '请选择办公用品台账已有的物品名称');
+    if (kind === 'OFFICE_SUPPLIES') for (const line of values.lines as Values[]) check(!!line.itemCode || officeItems.includes(String(line.item)), '请选择物品台账已有的物品名称');
     return { org, applicant, policy, values, receiptNumbers, schema: officeSchema(kind, policy.reviewerId) };
   }
   async normalizeStock(tx: Tx, kind: OfficeKind, policy: OfficePolicy, values: Values, workflowId?:string) {
@@ -125,7 +126,7 @@ export class OfficeService {
       check(new Set(numbers).size === numbers.length, '同一张采购入库单不能重复选择');
       if (!workflowId) { delete values.receiptNos; delete values.receiptNo; }
       if (!numbers.length) return [];
-      check(policy.suppliesBaseId, '该组织尚未关联办公用品台账');
+      check(policy.suppliesBaseId, '该组织尚未关联物品台账');
       await lockStock(tx, policy.suppliesBaseId);
       const docs = await tx.stockDocument.findMany({
         where: { number: { in: numbers }, baseId: policy.suppliesBaseId, kind: 'RECEIPT',
@@ -149,9 +150,13 @@ export class OfficeService {
     }
     if(kind==='OFFICE_SUPPLIES' && policy.suppliesBaseId && (await tx.collabBase.findUnique({where:{id:policy.suppliesBaseId}}))?.inventoryManaged) {
       check(Array.isArray(values.lines),'请填写申领明细');
+      const selected=new Set<string>();
       for(const l of values.lines as Values[]) {
-        const item=await tx.inventoryItem.findFirst({where:{baseId:policy.suppliesBaseId,status:'ENABLED',...(l.itemCode?{code:String(l.itemCode)}:{name:String(l.item),specification:String(l.spec),unit:String(l.unit)})}});
-        check(item,'申领物品尚未建档，或规格、单位不一致');Object.assign(l,{itemCode:item.code,item:item.name,spec:item.specification,unit:item.unit});
+        const item=await tx.inventoryItem.findFirst({where:{baseId:policy.suppliesBaseId,status:'ENABLED',...(l.itemCode?{code:String(l.itemCode)}:{kind:'OFFICE',name:String(l.item),specification:String(l.spec),unit:String(l.unit)})}});
+        check(item,'申领物品尚未建档，或规格、单位不一致');check(!selected.has(item.id),'同一物品不能重复申领，请合并数量');
+        selected.add(item.id);
+        if(!workflowId || l.itemCategory!==undefined) l.itemCategory=supplyLabel(item.kind);
+        Object.assign(l,{itemCode:item.code,item:item.name,spec:item.specification,unit:item.unit});
       }
     }
     return [];
@@ -251,11 +256,11 @@ export class OfficeService {
     const dates = range.createdAt;
     const financial = { AND: [scope, { kind: 'REIMBURSEMENT' }, ...(input.request ? [{id:input.request}] : []), ...(input.workflow ? [{workflowId:input.workflow}] : [])] };
     const [approved, paid, outstanding] = await Promise.all([
-      this.db.officeRequest.aggregate({where:{AND:[financial, {approvedAt:dates as Prisma.DateTimeNullableFilter}]},_sum:{approvedAmount:true}}),
+      this.db.officeRequest.aggregate({where:{AND:[financial, {approvedAt:dates as Prisma.DateTimeNullableFilter}]},_sum:{approvedAmount:true,officeCost:true,customizedCost:true}}),
       this.db.officeExecution.aggregate({where:{kind:'PAY',request:financial,occurredAt:dates as Prisma.DateTimeFilter},_sum:{amount:true}}),
       this.db.officeRequest.aggregate({where:financial,_sum:{approvedAmount:true,paidAmount:true}}),
     ]);
-    return { rows: linkedRows, total, page, totals: { requested: sums._sum.requestedAmount ?? 0, approved: approved._sum.approvedAmount ?? 0, paid: paid._sum.amount ?? 0, unpaid: (outstanding._sum.approvedAmount ?? decimal(0)).sub(outstanding._sum.paidAmount ?? 0) } };
+    return { rows: linkedRows, total, page, totals: { officeCost: approved._sum.officeCost ?? 0, customizedCost: approved._sum.customizedCost ?? 0, requested: sums._sum.requestedAmount ?? 0, approved: approved._sum.approvedAmount ?? 0, paid: paid._sum.amount ?? 0, unpaid: (outstanding._sum.approvedAmount ?? decimal(0)).sub(outstanding._sum.paidAmount ?? 0) } };
   }
   async execute(id: string, input: { version: number; occurredAt: string; action?: 'INVOICE'; received?: boolean; amount?: unknown; method?: string; account?: string; proofIds?: string[]; quantities?: Record<string, unknown>; note?: string }, key: string) {
     text(key,150);
@@ -314,7 +319,7 @@ export class OfficeService {
         const ledgerIds: string[] = [];
         if(base.inventoryManaged) {
           for(const x of issues) {
-            const item=await tx.inventoryItem.findFirst({where:{baseId:base.id,...(x.line.itemCode?{code:String(x.line.itemCode)}:{name:String(x.line.item),specification:String(x.line.spec),unit:String(x.line.unit)})}});
+            const item=await tx.inventoryItem.findFirst({where:{baseId:base.id,...(x.line.itemCode?{code:String(x.line.itemCode)}:{kind:'OFFICE',name:String(x.line.item),specification:String(x.line.spec),unit:String(x.line.unit)})}});
             check(item,'申领物品未关联统一库存');
             ledgerIds.push(await postStock(tx,item,x.quantity.negated(),'OUTBOUND',this.actor.userId,when,`申领 ${r.id} / 发放 ${executionId}`,{officeRequestId:r.id,employeeId:r.employeeId,employeeName:r.applicantName,organizationId:r.organizationId,organizationPath:r.organizationPath,organizationName:r.organizationName}));
             fulfilled[x.k]=decimal(fulfilled[x.k]??0,3).add(x.quantity).toString();
@@ -397,16 +402,28 @@ export async function finalizeOffice(tx: Tx, i: WorkflowInstance) {
   check(r.status === 'PENDING','运营申请状态不正确',409);
   const content = object(i.content), kind = i.businessType as OfficeKind;
   validateOfficeContent(kind,content,true);
+  let officeCost:Prisma.Decimal|null=null, customizedCost:Prisma.Decimal|null=null;
   const approvedAt = new Date(); let costEntryId: string | null = null, ledgerRecordId: string | null = null;
   const amount = kind === 'REIMBURSEMENT' ? decimal(content.approvedAmount) : decimal(0);
   if (kind === 'REIMBURSEMENT') {
-    const cost = await tx.costEntry.create({data:{sourceWorkflowId:i.id,organizationId:r.organizationId,organizationPath:r.organizationPath,category:'OFFICE',amount,occurredAt:approvedAt,note:`${officeNames[kind]}：${content.category}；${content.reason}`,caseId:content.caseId ? String(content.caseId):null,createdBy:r.applicantId}});
+    const receipts = await tx.stockDocument.findMany({where:{workflowId:i.id,kind:'RECEIPT',status:'POSTED'},select:{lines:true,amount:true}});
+    if (receipts.length) {
+      const total = receipts.reduce((sum,d)=>sum.add(d.amount),decimal(0));
+      check(total.eq(decimal(content.amount)) && total.gt(0),'入库金额与报销金额不一致');
+      const custom = receipts.flatMap(d=>d.lines as Values[]).filter(l=>l.itemKind==='CUSTOMIZED')
+        .reduce((sum,l)=>sum.add(decimal(l.amount)),decimal(0));
+      // Allocate the approved amount once; the residual cent stays on the office portion.
+      customizedCost = amount.mul(custom).div(total).toDecimalPlaces(2);
+      officeCost = amount.sub(customizedCost);
+    }
+    const split = officeCost && customizedCost ? '；办公用品 '+officeCost.toFixed(2)+' 元，定制物品 '+customizedCost.toFixed(2)+' 元' : '';
+    const cost = await tx.costEntry.create({data:{sourceWorkflowId:i.id,organizationId:r.organizationId,organizationPath:r.organizationPath,category:'OFFICE',amount,occurredAt:approvedAt,note:`${officeNames[kind]}：${content.category}；${content.reason}${split}`,caseId:content.caseId ? String(content.caseId):null,createdBy:r.applicantId}});
     costEntryId=cost.id;
     const policy=r.policySnapshot as unknown as OfficePolicy;
     await ensureExpenseSettlementFields(tx, policy.expenseTableId!);
-    ledgerRecordId = await writeOfficeLedger(tx,policy.expenseTableId!,{'采购日期':String(content.date),'申请人':r.applicantName,'费用类型':['办公费','差旅费','招待费'].includes(String(content.category)) ? content.category : '其他','产品名称':content.reason,'单位':'笔','数量':1,'单价':amount.toNumber(),'发票是否收到':'否','备注':`费用类别：${content.category}；审批核准成本；审批 ${i.id}；实际付款在报销台账单独登记`},i.decidedBy ?? r.applicantId, r.id);
+    ledgerRecordId = await writeOfficeLedger(tx,policy.expenseTableId!,{'采购日期':String(content.date),'申请人':r.applicantName,'费用类型':['办公费','差旅费','招待费'].includes(String(content.category)) ? content.category : '其他','产品名称':content.reason,'单位':'笔','数量':1,'单价':amount.toNumber(),'发票是否收到':'否','备注':`费用类别：${content.category}；审批核准成本；审批 ${i.id}；实际付款在报销台账单独登记${split}`},i.decidedBy ?? r.applicantId, r.id);
   }
-  await tx.officeRequest.update({where:{id:r.id},data:{content:json(content),approvedAmount:amount,requestedAmount:kind==='REIMBURSEMENT'?decimal(content.amount):decimal(0),status:kind==='REIMBURSEMENT'&&amount.isZero()?'COMPLETED':'APPROVED',approvedAt,costEntryId,ledgerRecordId,version:{increment:1}}});
+  await tx.officeRequest.update({where:{id:r.id},data:{content:json(content),approvedAmount:amount,requestedAmount:kind==='REIMBURSEMENT'?decimal(content.amount):decimal(0),status:kind==='REIMBURSEMENT'&&amount.isZero()?'COMPLETED':'APPROVED',approvedAt,costEntryId,ledgerRecordId,officeCost,customizedCost,version:{increment:1}}});
   await tx.workflowInstance.update({where:{id:i.id},data:{syncStatus:'SYNCED',syncError:null}});
   // Resolve current scoped executors; a role name or an old snapshot is not an authorization.
   if (kind === 'OFFICE_SUPPLIES' || amount.gt(0)) {

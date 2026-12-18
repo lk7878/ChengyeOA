@@ -1,8 +1,9 @@
 import { Prisma, PrismaClient } from '@prisma/client';
 import { AuthorizationContext } from '../authorization/authorization-service';
+import { worksheetStatistics } from './worksheet-statistics';
 import { StockService } from './stock-service';
 import { CollaborationService } from '../collaboration/collaboration-service';
-import { worksheetStatistics } from './worksheet-statistics';
+
 
 type Group = {
   id: string; baseId: string; itemId: string; itemName: string; code: string; specification: string; kind: string; unit: string;
@@ -15,9 +16,7 @@ export async function stockStatistics(db: PrismaClient, actor: AuthorizationCont
   const dashboardOnly = q.view === 'dashboard';
   const keyword = q.keyword?.trim().toLowerCase() || '';
   const service = new CollaborationService(db, actor);
-  // The unified ledger contains office stock. Customized supplies come from the
-  // separate registration sheets, with their own row, field and analytics permissions.
-  if (q.kind !== 'CUSTOMIZED') for (const base of await new StockService(db, actor).bases()) {
+  for (const base of await new StockService(db, actor).bases()) {
     const tables = await db.collabTable.findMany({ where: {
       baseId: base.id, inventoryKind: { in: ['OFFICE_INBOUND','OFFICE_OUTBOUND'] }, archived: false,
     } });
@@ -29,7 +28,7 @@ export async function stockStatistics(db: PrismaClient, actor: AuthorizationCont
     if (allowed) ids.push(base.id);
   }
   const items = await db.inventoryItem.findMany({ where: {
-    baseId: { in: ids }, kind: 'OFFICE', id: q.itemId || undefined, status: q.status || undefined,
+    baseId: { in: ids }, kind: q.kind || undefined, id: q.itemId || undefined, status: q.status || undefined,
   } });
   const byItem = new Map(items.map(i => [i.id, i]));
   const from = q.from ? new Date(q.from + 'T00:00:00+08:00') : undefined;
@@ -39,7 +38,7 @@ export async function stockStatistics(db: PrismaClient, actor: AuthorizationCont
       employeeId: q.employeeId || undefined, organizationId: q.organizationId || undefined,
       action: q.action || undefined },
     select: { id:true, itemId:true, itemName:true, itemSpecification:true, employeeId:true, employeeName:true,
-      organizationId:true, organizationPath:true, action:true, quantity:true },
+      organizationId:true, organizationPath:true, action:true, quantity:true, stockDocumentId:true },
     orderBy: [{occurredAt:'desc'},{id:'asc'}],
   });
   // Resolve only IDs occurring on accessible movements. Keep the original hierarchy
@@ -58,7 +57,8 @@ export async function stockStatistics(db: PrismaClient, actor: AuthorizationCont
   const matchingItems = new Set(items.filter(i => matches(i.code, i.name, i.specification, i.category)).map(i => i.id));
   if (!from && !to && !q.employeeId && !q.organizationId && !q.action)
     for (const id of matchingItems) selected.add(id);
-  let inboundCount = 0, outboundCount = 0;
+  let inboundCount = 0, outboundCount = 0, adjustmentCount = 0;
+  const purchases = new Map<string,Set<string>>();
   const dimension = dashboardOnly ? 'item' : q.groupBy;
   for (const m of movements) {
     const item = byItem.get(m.itemId)!;
@@ -70,7 +70,15 @@ export async function stockStatistics(db: PrismaClient, actor: AuthorizationCont
     if (!matchingItems.has(item.id) && !matches(m.itemName, m.itemSpecification, m.employeeName, label,
         label.replaceAll(' / ', '/'), org.map(o => o.name).join(' / '))) continue;
     selected.add(item.id);
-    if (m.action === 'INBOUND') inboundCount++;
+    if (m.action === 'ADJUST') adjustmentCount++;
+    if (m.action === 'INBOUND') {
+      inboundCount++;
+      if (m.stockDocumentId) {
+        const lines = purchases.get(m.stockDocumentId) ?? new Set<string>();
+        lines.add(m.itemId);
+        purchases.set(m.stockDocumentId,lines);
+      }
+    }
     if (m.action !== 'OUTBOUND') continue;
     outboundCount++;
     // A historical name alone is not enough to identify a person.
@@ -98,15 +106,22 @@ export async function stockStatistics(db: PrismaClient, actor: AuthorizationCont
         name === '未登记领用人' ? name + '（' + n + '笔）' : name + '（' + n + '人同名）').join('、');
       return { ...row, employeeName, organizationPath: [...departments].join('、'), quantity: row.quantity.toString() };
     });
-  const custom = dashboardOnly && q.kind !== 'OFFICE' && !q.itemId && !q.employeeId && !q.organizationId
-    ? await worksheetStatistics(db, actor, { kind: 'CUSTOMIZED', groupBy: 'item', from: q.from, to: q.to,
-        keyword, skip: 0, take: 10000, exporting })
-    : { total: 0, list: [] };
-  const top = [...list, ...custom.list].sort((a,b) => Number(b.count) - Number(a.count) || String(a.id).localeCompare(String(b.id)));
+  let purchased = new Prisma.Decimal(0);
+  if(dashboardOnly && purchases.size) {
+    const receipts=await db.stockDocument.findMany({where:{id:{in:[...purchases.keys()]},baseId:{in:ids},
+      kind:'RECEIPT',status:'POSTED'},select:{id:true,lines:true}});
+    for(const doc of receipts) for(const line of doc.lines as {itemId:string;amount:string}[]) {
+      if(purchases.get(doc.id)?.has(line.itemId)) purchased=purchased.add(line.amount);
+    }
+  }
+  const manual = dashboardOnly && !q.itemId && !q.employeeId && !q.organizationId && !q.action && !q.status
+    ? await worksheetStatistics(db, actor, {kind:q.kind, groupBy:'item', keyword, from:q.from, to:q.to, skip:0, take:10000, exporting})
+    : {total:0,list:[]};
+  const top=[...list,...manual.list].sort((a,b)=>Number(b.count)-Number(a.count) || String(a.id).localeCompare(String(b.id)));
   return { total: list.length, list: list.slice(skip, skip + take), dashboard: {
-    itemCount: selected.size + custom.total,
+    itemCount: selected.size + manual.total,
     lowStockCount: items.filter(i => selected.has(i.id) && i.status === 'ENABLED' && i.stock.lte(i.minimumStock)).length,
-    inboundCount, outboundCount: outboundCount + custom.list.reduce((sum,r) => sum + Number(r.count), 0),
-    top: top.slice(0, 10),
+    inboundCount, outboundCount:outboundCount+manual.list.reduce((sum,r)=>sum+Number(r.count),0),
+    adjustmentCount, purchaseAmount:purchased.toFixed(2), top:top.slice(0,10),
   } };
 }

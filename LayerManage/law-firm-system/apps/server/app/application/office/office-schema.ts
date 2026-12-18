@@ -4,11 +4,12 @@ import { check, FormField, Values, WorkflowSchema } from '../../domain/workflow/
 export const officeKinds = ['OFFICE_SUPPLIES', 'REIMBURSEMENT'] as const;
 export type OfficeKind = typeof officeKinds[number];
 export const isOffice = (kind: string) => (officeKinds as readonly string[]).includes(kind);
-export const officeNames = { OFFICE_SUPPLIES: '办公用品申领', REIMBURSEMENT: '日常报销' };
+export const officeNames = { OFFICE_SUPPLIES: '物品申领', REIMBURSEMENT: '日常报销' };
 export const expenseCategories = ['办公费', '交通费', '差旅费', '招待费', '其他费用'];
 export function officeFields(kind: OfficeKind): FormField[] {
   const common: FormField[] = [{ key: 'reason', label: '用途 / 事由', type: 'textarea', required: true }];
   return kind === 'OFFICE_SUPPLIES' ? [...common, { key: 'lines', label: '申领明细', type: 'detail', required: true, children: [
+    { key: 'itemCategory', label: '物品类别', type: 'text' },
     { key: 'itemCode', label: '物品编码', type: 'text' },
     { key: 'item', label: '物品名称', type: 'text', required: true },
     { key: 'spec', label: '规格', type: 'text', required: true },

@@ -522,8 +522,8 @@ export class InventoryService {
     const f = this.filters(query),
       skip = exporting ? 0 : f.skip,
       take = exporting ? 10001 : f.take;
-    if ((f.view==='dashboard'||f.view==='worksheet-statistics' && (query as Record<string,string>).kind==='OFFICE') && await this.prisma.collabBase.count({where:{inventoryManaged:true}})) {
-      const result=await stockStatistics(this.prisma,this.context,query as Record<string,string>,skip,take,exporting);return f.view==='dashboard'?result.dashboard:result;
+    if (f.view === 'dashboard' && await this.prisma.collabBase.count({where:{inventoryManaged:true}})) {
+      return (await stockStatistics(this.prisma,this.context,query as Record<string,string>,skip,take,exporting)).dashboard;
     }
     if (f.view === 'worksheet-statistics') {
       const q = query as Record<string, string>;
@@ -531,7 +531,17 @@ export class InventoryService {
       const creatorIds = scope && Object.keys(scope).length
         ? [...new Set((scope.OR ?? [scope]).flatMap(clause => clause.createdBy?.in ?? []))]
         : undefined;
-      return worksheetStatistics(this.prisma, this.context, { exporting, kind: q.kind, keyword: q.keyword?.trim(), from: q.from || undefined, to: q.to || undefined, groupBy: f.groupBy, skip, take, creatorIds });
+      // Page across the two disjoint sources in a stable order. A base upgraded
+      // in another workspace must not hide still-active manual registers.
+      const managed = await this.prisma.collabBase.count({where:{inventoryManaged:true}})
+        ? await stockStatistics(this.prisma,this.context,q,skip,take,exporting)
+        : {list:[] as never[],total:0};
+      if(q.itemId || q.employeeId || q.organizationId || q.action || q.status)
+        return {list:managed.list,total:managed.total};
+      const manual = await worksheetStatistics(this.prisma, this.context, { exporting, kind: q.kind,
+        keyword: q.keyword?.trim(), from: q.from || undefined, to: q.to || undefined, groupBy: f.groupBy,
+        skip: Math.max(0,skip-managed.total), take: take-managed.list.length, creatorIds });
+      return {total:managed.total + manual.total, list:[...managed.list,...manual.list]};
     }
     for (const source of ['items', 'movements', 'stocktakes'] as const) {
       f[source] = {
@@ -729,6 +739,7 @@ export class InventoryService {
       INBOUND: '入库',
       OUTBOUND: '领用出库',
       ADJUST: '盘点调整',
+      OPENING:'期初建账',
       ENABLED: '启用',
       DISABLED: '停用',
     };

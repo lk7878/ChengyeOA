@@ -48,3 +48,15 @@ test.each(['office-statistics','dashboard'])('%s shows recipients and keeps stoc
   fireEvent.click(screen.getByRole('checkbox',{name:'显示物品编码'}));
   expect(screen.queryByText(item.code)).toBeNull();
 });
+
+test('custom statistics can switch to both kinds without losing the original default on reset',async()=>{
+  render(<MemoryRouter initialEntries={['/inventory/customized-statistics']}><InventoryAnalyticsPage/></MemoryRouter>);
+  await screen.findByText('档案袋');
+  fireEvent.mouseDown(screen.getByLabelText('物品类型筛选'));
+  fireEvent.click(await screen.findByText('全部物品'));
+  fireEvent.click(screen.getByRole('button',{name:/查\s*询/}));
+  await waitFor(()=>expect(inventoryApi.list).toHaveBeenLastCalledWith({page:1,pageSize:20,view:'worksheet-statistics'}));
+  expect(screen.getByRole('heading',{name:'全部物品领用统计'})).toBeVisible();
+  fireEvent.click(screen.getByRole('button',{name:/重\s*置/}));
+  await waitFor(()=>expect(inventoryApi.list).toHaveBeenLastCalledWith(expect.objectContaining({kind:'CUSTOMIZED'})));
+});

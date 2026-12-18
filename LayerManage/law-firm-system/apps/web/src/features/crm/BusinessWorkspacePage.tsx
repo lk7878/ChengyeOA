@@ -9,7 +9,7 @@ import { get, errorMessage } from '../workspaces/api';
 import { WorkspaceEditor } from '@/pages/Workspaces';
 
 export interface BusinessDirectory {
-  tables: { id: string; name: string; source?: string; lifecycleKind?: string | null; inventoryKind?: string | null; baseId: string; baseName: string; workspaceName: string; moduleSource?: string | null }[];
+  tables: { id: string; name: string; source?: string; lifecycleKind?: string | null; inventoryKind?: string | null; inventoryManaged?:boolean; baseId: string; baseName: string; workspaceName: string; moduleSource?: string | null }[];
   targets: { id: string; name: string; workspaceName: string }[];
 }
 export function BusinessTableLinks({
@@ -77,6 +77,13 @@ function BusinessDirectoryPage({ source }: { source: BusinessSource }) {
       .catch(e => { if (active) setError(errorMessage(e)); });
     return () => { active = false; };
   }, [source, revision]);
+  const history=(data?.tables??[]).filter(t=>t.inventoryManaged && ['INVENTORY_REGISTER','INVENTORY_SUMMARY'].includes(t.inventoryKind??''));
+  const current=(data?.tables??[]).filter(t=>!history.includes(t));
+  const grid=(tables:BusinessDirectory['tables'])=><div className="unified-app-grid">{tables.map(table=>
+      <Link className="unified-app-card" key={table.id}
+        to={'?'+new URLSearchParams({...Object.fromEntries(params),base:table.baseId,table:table.id})}>
+        <span><strong>{table.name}</strong><small>{sourcePath(table.moduleSource ?? source, table.workspaceName+' / '+table.baseName)}</small></span>
+      </Link>)}</div>;
   return <div className="unified-area-page">
     <div className="unified-area-heading"><h1>{sourceLabel(source)}{retired && '历史归档'}</h1>
       <Space>{!retired && <CreateModuleBase source={source} onCreated={(base, table) => setParams({...Object.fromEntries(params),base,table})}/>}
@@ -85,10 +92,11 @@ function BusinessDirectoryPage({ source }: { source: BusinessSource }) {
     {error && <Alert type="error" title={error}/>}
     {!data && !error && <Spin aria-label="正在加载业务工作表"/>}
     {data && !data.tables.length && <Empty description="暂无可访问的工作表"/>}
-    <div className="unified-app-grid">{data?.tables.map(table=>
-      <Link className="unified-app-card" key={table.id}
-        to={'?'+new URLSearchParams({...Object.fromEntries(params),base:table.baseId,table:table.id})}>
-        <span><strong>{table.name}</strong><small>{sourcePath(table.moduleSource ?? source, table.workspaceName+' / '+table.baseName)}</small></span>
-      </Link>)}</div>
+    {grid(current)}
+    {!!history.length && <details style={{marginTop:20}}>
+      <summary style={{cursor:'pointer'}}>历史定制物品领用资料（只读，{history.length} 张表）</summary>
+      <p>历史登记仅供核对。剩余实物请在库存管理中按实盘数量提交期初建账。</p>
+      {grid(history)}
+    </details>}
   </div>;
 }

@@ -3,11 +3,12 @@ import { appendCollaborationChange } from '../collaboration/collaboration-change
 import { check } from '../../domain/workflow/schema';
 
 const labels = [
+  ['期初库存','期初库存','期初建账审核数量'],
   ['入库数量', '采购入库', '累计采购入库数量'],
   ['出库数量', '实际领用', '累计实际领用数量'],
   ['盘盈', '盘盈', '已审核盘点的增加数量'],
   ['盘亏', '盘亏', '已审核盘点的减少数量'],
-  ['库存数量', '库存数量', '采购入库 - 实际领用 + 盘盈 - 盘亏'],
+  ['库存数量', '库存数量', '期初库存 + 采购入库 - 实际领用 + 盘盈 - 盘亏'],
 ] as const;
 
 // Called under the inventory base lock. Keep existing field IDs, view choices and ACLs.
@@ -28,7 +29,7 @@ export async function ensureStockColumns(tx: Prisma.TransactionClient, baseId: s
     const helpText = inventoryKey === '库存数量' ? formula : formula + '，按物品编码汇总';
     const options = {...(current?.options as Prisma.JsonObject), inventoryKey, formula, helpText};
     if (!current) {
-      check(inventoryKey === '盘盈' || inventoryKey === '盘亏', '库存表缺少入库或出库字段');
+      check(inventoryKey === '期初库存' || inventoryKey === '盘盈' || inventoryKey === '盘亏', '库存表缺少入库或出库字段');
       const field = await tx.collabField.create({data:{tableId:table.id,name,type:'FORMULA',position:balance.position,options}});
       fields.splice(fields.indexOf(balance),0,field);
       added.push(field.id);

@@ -1,3 +1,4 @@
+import { supplyLabel } from './item-option';
 import Table from '@/components/ResizableTable';
 import { useEffect, useState } from 'react';
 import { Alert, Button, Input, Space } from 'antd';
@@ -11,7 +12,7 @@ export default function StockReviewInbox({selectedId}:{selectedId?:string}) {
  if(!rows.length&&!error)return null;
  return <section style={{margin:'16px 0'}}><h2>待我审核的耗材盘点</h2>{error&&<Alert type="error" title={error}/>}<Table rowKey="id" dataSource={rows} columns={[{title:'盘点单号',dataIndex:'number'},{title:'说明',dataIndex:'reason'},{title:'操作',render:(_,r)=><Button onClick={()=>{setSelected(r);setNote('');setError('')}}>核对盘点差异</Button>}]}/>
  <Modal title="盘点差异审核" open={!!selected} onCancel={()=>!busy&&setSelected(undefined)} width={850} footer={<Space><Button loading={busy} onClick={()=>act('REJECT')}>驳回重新盘点</Button><Button type="primary" loading={busy} onClick={()=>act('APPROVE')}>通过并调整库存</Button></Space>}>
-  {error&&<Alert type="error" title={error}/>}<p>{selected?.reason}</p><Table rowKey="itemId" pagination={false} dataSource={selected?.lines??[]} columns={[{title:'物品编码',dataIndex:'code'},{title:'名称',dataIndex:'name'},{title:'规格',dataIndex:'spec'},{title:'单位',dataIndex:'unit'},{title:'账面数量',dataIndex:'book'},{title:'实盘数量',dataIndex:'actual'},{title:'差异',dataIndex:'difference'}]}/>
+  {error&&<Alert type="error" title={error}/>}<p>{selected?.lines[0]?.opening?'期初建账 · ':''}{selected?.reason}</p><Table rowKey="itemId" pagination={false} dataSource={selected?.lines??[]} columns={[{title:'类别',dataIndex:'itemKind',render:supplyLabel},{title:'名称',dataIndex:'name'},{title:'规格',dataIndex:'spec'},{title:'单位',dataIndex:'unit'},{title:'账面数量',dataIndex:'book'},{title:'实盘数量',dataIndex:'actual'},{title:'差异',dataIndex:'difference'}]}/>
   <p>仅审核此盘点单；审核前若库存发生变化，系统会阻止调账，请驳回重新盘点。</p><Input.TextArea aria-label="盘点审核意见" placeholder="填写审核意见" value={note} onChange={e=>setNote(e.target.value)}/>
  </Modal></section>;
 }

@@ -53,6 +53,8 @@ export interface InventoryDashboard {
   itemCount: number;
   lowStockCount: number;
   inboundCount: number;
+  adjustmentCount?: number;
+  purchaseAmount?: string;
   outboundCount: number;
   top: InventoryRow[];
 }

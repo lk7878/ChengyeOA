@@ -16,7 +16,7 @@ import { tableBusinessCapabilities, worksheetContext, worksheetRuleContext } fro
 import { retiredSources } from '../../domain/module-availability';
 import { applyRules, recordFieldLevel, defaultRule, presets, rowPredicate, ruleAllowsWrite, type RolePolicy, type TableRule } from './worksheet-roles';
 import { moduleGroup, moduleGroups, ensureModuleWorkspace } from './module-workspaces';
-import { inventoryFields, inventoryKinds, InventoryKind, seedInventorySummary, inventorySummarySql, assignInventoryNumber, isInventorySummary, hasInventoryProjection, validateOfficeStock } from './inventory-worksheets';
+import { inventoryFields, inventoryKinds, officeInventoryKinds, InventoryKind, seedInventorySummary, inventorySummarySql, assignInventoryNumber, isInventorySummary, hasInventoryProjection, validateOfficeStock } from './inventory-worksheets';
 import { isHrKind, hrPrivate, validateHrRecord } from './hr-worksheets';
 import { canManageHr, canReadHrPrivate, hrValues, presentHrValue, hrAge } from './hr-privacy';
 import { caseArchiveKinds, isCaseArchiveKind, validateCaseArchiveRecord } from './case-archive-worksheets';
@@ -831,6 +831,7 @@ export class CollaborationService {
       baseId: string;
       lifecycleKind: string | null;
       inventoryKind: string | null;
+      inventoryManaged: boolean;
       baseName: string;
       moduleSource: string | null;
       workspaceName: string;
@@ -876,6 +877,7 @@ export class CollaborationService {
               source: table.source,
               lifecycleKind: table.lifecycleKind,
               inventoryKind: table.inventoryKind,
+              inventoryManaged: table.inventoryManaged,
               baseId: base.id,
               baseName: base.name,
               moduleSource: table.source === 'COSTS' ? 'COSTS' : directory.base.moduleSource,
@@ -1289,7 +1291,7 @@ export class CollaborationService {
     const tables = await tx.collabTable.findMany({
       where: { baseId },
       orderBy: [{ position: 'asc' }, { id: 'asc' }],
-      select: { id: true, name: true, source: true, originBaseId:true, lifecycleKind: true, inventoryKind: true, position: true, schemaVersion: true, archived: true },
+      select: { id: true, name: true, source: true, originBaseId:true, lifecycleKind: true, inventoryKind: true, inventoryManaged:true, position: true, schemaVersion: true, archived: true },
     });
     const visible: Array<(typeof tables)[number] & { canManage: boolean; canDelete: boolean }> = [];
     for (const table of tables) {
@@ -1300,7 +1302,7 @@ export class CollaborationService {
             ...table,
             canManage: access.level >= 3 && result.access.level >= 3,
             canDelete:
-              result.access.level >= 3 &&
+              !table.inventoryManaged && result.access.level >= 3 &&
               !result.access.selfOnly &&
               !result.access.hidden.length &&
               !result.access.readonly.length,
@@ -1452,6 +1454,8 @@ export class CollaborationService {
       } else {
         const template = choice(input.template ?? 'BLANK', ['BLANK', 'TASKS', 'CONTACTS', lawyerProspectTemplate, ...lifecycleKinds, ...followSupportKinds, ...inventoryKinds]);
         if (inventoryKinds.includes(template as InventoryKind)) {
+          if (base.inventoryManaged && ['INVENTORY_REGISTER','INVENTORY_SUMMARY',...officeInventoryKinds].includes(template))
+            fail('COLLAB_USE_BUSINESS_ACTION',409);
           if (isCaseArchiveKind(template)) {
             const workspace = await tx.collabWorkspace.findUniqueOrThrow({where:{id:base.workspaceId}});
             if (workspace.moduleGroup !== 'CASES' || base.moduleSource !== 'CASES') fail('COLLAB_MODULE_WORKSPACE_MISMATCH');
