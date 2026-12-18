@@ -1,6 +1,6 @@
 import path from 'node:path'
 import {readdirSync} from 'node:fs'
-import {randomUUID,createHash} from 'node:crypto'
+import {randomUUID,createHash,createHmac} from 'node:crypto'
 import {EventEmitter} from 'node:events'
 import {Store} from './atomic-store.js'
 const fail=(message,statusCode=400)=>{throw Object.assign(Error(message),{statusCode})}
@@ -37,13 +37,50 @@ export class Billing {
   const at=this.clock(),id=randomUUID(),month=monthOf(at)
   if(task&&(!task.oaUserId||!task.id||actor?.id!==task.oaUserId))fail('缺少可信任务计费身份',503)
   const owner=task?.oaUserId||null
-  const row={id,month,startedAt:at,requestId,attempt,owner,employeeId:actor?.employee?.id||actor?.employeeId||null,
+  const officeId=owner?actor.office?.id||null:null
+  if(officeId&&this.budget(actor,month).blocked)fail('本月个人或所在机构智慧办案预算已用完，请联系管理员',429)
+  const row={id,month,officeId,startedAt:at,requestId,attempt,owner,employeeId:actor?.employee?.id||actor?.employeeId||null,
    username:actor?.username||'',displayName:actor?.employee?.name||actor?.displayName||actor?.username||'',
    taskId:task?.id||null,taskTitle:task?.title||'',kind:task?.kind||'',connection,connectionLabel:connectionLabel||connection,
    requestedModel:model,model,purpose,personal:Boolean(owner),status:'PENDING',reason:'调用尚未完成',amount:'0',
    // Freeze eligible prices before dispatch. An in-flight call never picks up a later change.
    priceCandidates:this.config.read().prices.filter(p=>p.connection===connection&&p.effectiveAt<=at)}
   this.ledger(month).update(s=>{s[id]=row});return {id,month}
+ }
+ budget(actor,month=monthOf(this.clock())){
+  const office=actor?.office
+  if(!office?.id||!(office.personalLimit||office.monthlyLimit))return {blocked:false,warning:false}
+  let total=0n,personal=0n
+  for(const row of Object.values(this.ledger(month).read())){
+   if(!row.personal||row.status!=='CALCULATED')continue
+   if(row.owner===actor.id)personal+=BigInt(row.amount)
+   if(row.officeId===office.id)total+=BigInt(row.amount)
+  }
+  const reaches=percent=>Boolean((office.personalLimit&&personal*100n>=decimal(office.personalLimit)*10n**12n*percent)||
+   (office.monthlyLimit&&total*100n>=decimal(office.monthlyLimit)*10n**12n*percent))
+  return {blocked:reaches(100n),warning:reaches(80n)}
+ }
+ statement(month,secret=process.env.SMART_CASE_CLIENT_SECRET){
+  if(!secret||secret.length<32)fail('未配置安全月报签名密钥',503)
+  const offices=new Map()
+  const init=id=>({id,calls:0,pending:0,total:0n,tasks:new Set()})
+  const add=(group,r)=>{
+   group.calls++
+   if(r.taskId)group.tasks.add(r.taskId)
+   if(r.status==='CALCULATED')group.total+=BigInt(r.amount)
+   else group.pending++
+  }
+  const render=g=>({id:g.id,calls:g.calls,pending:g.pending,tasks:g.tasks.size,amount:money(g.total)})
+  const unassigned=init(null)
+  for(const row of Object.values(this.ledger(month).read())){
+   if(!row.personal||!row.officeId){add(unassigned,row);continue}
+   if(!offices.has(row.officeId))offices.set(row.officeId,{...init(row.officeId),users:new Map()})
+   const o=offices.get(row.officeId)
+   if(!o.users.has(row.owner))o.users.set(row.owner,init(row.owner))
+   add(o,row);add(o.users.get(row.owner),row)
+  }
+  const payload={month,generatedAt:this.clock(),offices:Array.from(offices.values(),o=>({...render(o),users:Array.from(o.users.values(),render)})),unassigned:render(unassigned)}
+  return {payload,signature:createHmac('sha256',secret).update('branch-statement:v1:'+JSON.stringify(payload)).digest('hex')}
  }
  finish(ref,{usage,model,responseId,status='COMPLETED',httpStatus}={}){
   let changed=false

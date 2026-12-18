@@ -26,7 +26,13 @@ export async function registerBilling(app){
  app.addHook('onSend',async(req,reply,payload)=>{if(req.url.startsWith('/api/billing/'))reply.header('Cache-Control','private, no-store');return payload})
  const tasks=()=>app.oaTasks?.store.read()||{}
  const report=req=>billing.report(req.oa,req.query,tasks())
- app.get('/api/billing/summary',async req=>{const r=billing.report(req.oa,{},tasks());return {month:r.month,...r.summary,canFinance:r.canFinance,accessVersion:r.accessVersion}})
+ app.get('/api/billing/branch-statement',async(req,reply)=>{
+  admin(req)
+  const statement=billing.statement(req.query.month)
+  reply.header('Cache-Control','no-store').header('Content-Disposition','attachment; filename="branch-'+statement.payload.month+'.json"')
+  return statement
+ })
+ app.get('/api/billing/summary',async req=>{const r=billing.report(req.oa,{},tasks());return {budget:billing.budget(req.oa,r.month),month:r.month,...r.summary,canFinance:r.canFinance,accessVersion:r.accessVersion}})
  app.get('/api/billing/me',async req=>report(req))
  app.get('/api/billing/export',async(req,reply)=>{const data=report(req);reply.type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');reply.header('Content-Disposition',`attachment; filename="ai-cost-${data.month}.xlsx"`);reply.header('Cache-Control','private, no-store');return workbook(data)})
  app.get('/api/billing/admin',async req=>{admin(req);const s=billing.config.read();return {prices:s.prices,grants:s.grants,users:await oa(req.oa.token,'/smart-case/directory'),connections:app.aiPolicy.connections.list().active.map(({id,label,models})=>({id,label,models})),startedAt:s.startedAt}})
@@ -41,6 +47,6 @@ export async function registerBilling(app){
   const owner=req.oa.id
   await new Promise(resolve=>{const done=()=>{clearTimeout(timer);billing.events.off('updated',change);reply.raw.off('close',done);resolve()};const change=e=>{if(e.all||e.owner===owner)done()};const timer=setTimeout(done,20000);billing.events.on('updated',change);reply.raw.on('close',done)})
   if(reply.raw.destroyed)return reply
-  const auth=await app.oaAuthenticate(req.headers);const r=billing.report(auth.oa,{},tasks());return {month:r.month,...r.summary,canFinance:r.canFinance,accessVersion:r.accessVersion}
+  const auth=await app.oaAuthenticate(req.headers);const r=billing.report(auth.oa,{},tasks());return {budget:billing.budget(auth.oa,r.month),month:r.month,...r.summary,canFinance:r.canFinance,accessVersion:r.accessVersion}
  })
 }

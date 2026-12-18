@@ -7,7 +7,7 @@ type Summary={cost:string;calls:number;pending:number;input:number;output:number
 type Price={id:string;connection:string;model:string;input:string;output:string;cacheRead:string|null;cacheWrite:string|null;effectiveAt:string}
 type Row=Summary&{id:string;owner:string;username:string;displayName:string;taskId:string;taskTitle:string;taskDeleted:boolean;model:string;requestedModel:string;connectionLabel:string;connection:string;startedAt:string;attempt:number;purpose:string;status:string;outcome:string;reason:string;price:Price|null;usage?:{input:number;output:number;cacheRead:number;cacheWrite:number;reasoning:number}}
 type Report={month:string;coverage:string;startedAt:string;basis:string;summary:Summary;models:Row[];tasks:Row[];people:Row[];rows:Row[];fingerprint:string;canFinance:boolean;reconciliation:null|{at:string;decisions:{owner:string;personal:string;firm:string}[]}}
-type Badge=Summary&{month:string;canFinance:boolean;accessVersion:string}
+type Badge=Summary&{budget?:{blocked:boolean;warning:boolean};month:string;canFinance:boolean;accessVersion:string}
 const date=(v:string)=>new Date(v).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})
 const errorText=(e:unknown)=>e instanceof Error?e.message:'请求失败，请重试'
 export function BillingButton(){
@@ -27,7 +27,7 @@ export function BillingButton(){
   document.addEventListener('visibilitychange',visible);void read()
   return()=>{stopped=true;controller?.abort();clearTimeout(timer);document.removeEventListener('visibilitychange',visible)}
  },[])
- return <><button className="billing-badge" onClick={()=>setOpen(true)} title={error||'查看本人月度费用、历史账单和 Excel'}><span>本月 AI 费用</span><strong>{error?'读取失败':summary?summary.pending&&!Number(summary.cost)?'待核算':`¥${summary.cost}`:'加载中…'}</strong>{!!summary?.pending&&<small>{summary.pending} 笔待核算</small>}</button>{open&&<BillingDrawer accessVersion={summary?.accessVersion} version={version} canFinance={!!summary?.canFinance} onClose={closeDrawer}/>}</>
+ return <><button className="billing-badge" onClick={()=>setOpen(true)} title={error||'查看本人月度费用、历史账单和 Excel'}><span>本月 AI 费用</span><strong>{error?'读取失败':summary?summary.pending&&!Number(summary.cost)?'待核算':`¥${summary.cost}`:'加载中…'}</strong>{summary?.budget?.warning&&<small role="status">{summary.budget.blocked?'已达月度预算上限':'月度预算已用至 80% 或以上'}</small>}{!!summary?.pending&&<small>{summary.pending} 笔待核算</small>}</button>{open&&<BillingDrawer accessVersion={summary?.accessVersion} version={version} canFinance={!!summary?.canFinance} onClose={closeDrawer}/>}</>
 }
 function BillingDrawer({onClose,canFinance,version,accessVersion}:{onClose:()=>void;canFinance:boolean;version:number;accessVersion?:string}){
  const [month,setMonth]=useState(billingMonth),[scope,setScope]=useState('personal'),[model,setModel]=useState(''),[task,setTask]=useState(''),[from,setFrom]=useState(''),[to,setTo]=useState(''),[owner,setOwner]=useState('')
