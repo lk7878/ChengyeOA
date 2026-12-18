@@ -1,0 +1,150 @@
+/* Shared with the workbench and assistant. Keep status and user-defined column colors separate. */
+:root {
+  --oa-ui-brand: #23558b;
+  --office-ink: #19385d;
+  --office-gold: #b18445;
+  --office-tint: #eaf1fa;
+  --office-muted: #56687f;
+  --office-line: var(--oa-border, #e4e9f0);
+  --office-header: #f0f4fa;
+}
+html[data-oa-color-mode='dark'] {
+  --oa-ui-brand: #a7c9f2;
+  --office-ink: #e0eaff;
+  --office-gold: #dfb675;
+  --office-tint: #263c56;
+  --office-muted: #bac8da;
+  --office-header: #263345;
+}
+.unified-brand-mark { background: #19385d; color: #f6d9a5; }
+.unified-brand-name, .unified-context-nav .unified-context-home { color: var(--office-ink); }
+.unified-shell:not(.unified-portal-shell) .unified-header { min-height: 60px; gap: 8px 16px; }
+.unified-global-rail { width: max(80px, calc(4 * var(--oa-font-small, 12px) + 24px)); padding: 12px 6px; }
+.unified-global-rail .unified-global-nav a { gap: 6px; padding: 12px 4px; border-radius: 8px; }
+.unified-global-rail .unified-global-nav a[aria-current],
+.unified-navigation-drawer .unified-global-nav a[aria-current],
+.unified-context-nav a[aria-current], .workspace-directory .workspace-table-item.selected {
+  color: var(--office-ink);
+  background: var(--office-tint);
+  box-shadow: inset 3px 0 var(--office-gold);
+  font-weight: 600;
+}
+.unified-context { padding: 12px 10px; }
+.unified-context-nav .unified-context-home { padding: 6px 8px; margin: 0 0 10px; }
+.unified-context-nav .oa-menu-search { margin: 4px 0 12px; font-size: var(--oa-font-small); }
+.unified-context-nav .ant-tree { background: transparent; font-size: max(14px, var(--oa-font-small)); }
+.unified-context-nav .ant-tree .ant-tree-indent-unit { width: 12px; }
+.unified-context-nav .ant-tree .ant-tree-switcher { width: 18px; flex: 0 0 18px; align-self: center; }
+.unified-context-nav .ant-tree .ant-tree-treenode { align-items: center; margin-bottom: 2px; padding-inline: 0; }
+.unified-context-nav .ant-tree .ant-tree-node-content-wrapper { min-width: 0; padding: 0; }
+.unified-context-nav .ant-tree .ant-tree-node-content-wrapper:not(:has(a)) {
+  font-weight: 600; color: var(--office-muted); padding: 6px 2px; cursor: pointer;
+}
+.unified-context-nav .ant-tree a {
+  font-size: inherit;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  padding: 8px 8px 8px 10px;
+}
+.unified-context-nav .ant-tree a:hover { background: var(--office-tint); color: var(--office-ink); }
+.unified-context-nav .ant-tree-treenode:has(.ant-tree-switcher-noop) .ant-tree-switcher-noop { display: none; }
+.unified-context-toggle { border-color: var(--office-line); padding: 3px 12px; }
+.unified-context-toggle .ant-btn { color: var(--office-muted); }
+.unified-navigation-drawer .unified-global-nav { margin-bottom: 16px; border-color: var(--office-line); }
+.unified-navigation-drawer .unified-global-nav a { padding-block: 8px; }
+
+/* Keep the grid viewport, fixed columns and resize hit targets owned by the table. */
+.collab-workspace .workspace-heading { padding: 10px 16px; gap: 8px; flex-wrap: wrap; color: var(--office-ink); }
+.workspace-heading > span:first-of-type { font-size: 1.16em; margin-right: auto; overflow-wrap: anywhere; }
+.workspace-table-item > button:first-child { font: inherit; padding: 10px; }
+.workspace-directory .workspace-table-item:hover { background: var(--office-tint); }
+.workspace-main .workspace-toolbar { padding: 8px 12px; gap: 6px; border-color: var(--office-line); }
+.workspace-toolbar .ant-btn { padding-inline: 10px; }
+.workspace-view-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; margin-inline-start: auto; }
+.workspace-view-tools .ant-btn { padding-inline: 8px; }
+.workspace-view-tools .ant-select { min-width: 82px; margin-left: 4px; }
+.workspace-view-tools .ant-btn.is-configured { color: var(--office-ink); background: var(--office-tint); }
+.workspace-toolbar .workspace-management-menu { min-width: 0; max-width: 100%; }
+.workspace-toolbar .workspace-management-menu > summary { min-height: 36px; padding-inline: 10px; }
+.workspace-toolbar .workspace-management-menu[open] { flex-basis: 100%; }
+.workspace-toolbar .workspace-management-menu[open] > summary { background: var(--office-tint); width: fit-content; }
+.workspace-management-menu > div { max-height: 35dvh; overflow: auto; }
+.workspace-views, .workspace-status, .workspace-heading, .workspace-grid .ant-table-cell { border-color: var(--office-line); }
+.collab-workspace .workspace-grid .ant-table-thead .ant-table-cell {
+  color: var(--office-ink); background: var(--office-header);
+  padding: 9px 8px !important;
+}
+.resizable-table .ant-table-thead .ant-table-cell { vertical-align: middle; }
+.resizable-table .column-resize-handle::after { background: color-mix(in srgb, var(--office-muted) 38%, transparent); }
+.resizable-table .column-resize-handle:is(:hover,:focus-visible)::after { background: var(--oa-ui-brand); }
+.workspace-grid .workspace-cell { font-family: inherit; font-variant-numeric: tabular-nums; }
+.workspace-grid .workspace-cell:focus-visible { outline: 2px solid var(--oa-ui-brand); outline-offset: -2px; }
+.workspace-grid .workspace-row-actions { flex-wrap: wrap; padding: 4px 6px; }
+.workspace-row-actions .ant-btn:not(.ant-btn-dangerous):not(:disabled) { color: var(--oa-ui-brand); }
+.workspace-main .workspace-pagination { padding: 8px 14px; justify-content: flex-end; flex-wrap: wrap; }
+.workspace-main .workspace-status { padding: 8px 16px; font-size: max(12px, var(--oa-font-small)); color: var(--office-muted); }
+.workspace-connection[data-online='true']::before { content:''; display:inline-block; width:7px; height:7px; border-radius:50%; background:#24946a; margin-right:7px; }
+
+/* Approval lists and details share task hierarchy, even in a narrow split view. */
+.unified-main .wf-page { padding: 0; color: inherit; }
+.wf-page > header { flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+.wf-page > header h1 { color: var(--office-ink); font-size: max(24px, 1.55em); margin: 0; }
+.approval-tabs {
+  background: var(--oa-panel-bg, white);
+  border: 1px solid var(--office-line);
+  border-radius: 12px;
+  padding: 0 clamp(12px, 1.5vw, 22px) 14px;
+  min-width: 0;
+}
+.approval-tabs > .ant-tabs-nav .ant-tabs-tab { padding-block: 16px; }
+.approval-tabs > .ant-tabs-nav .ant-tabs-tab-active { font-weight: 600; }
+.approval-tabs > .ant-tabs-nav .ant-tabs-ink-bar { background: var(--office-gold); height: 3px; }
+.approval-query { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
+.approval-query strong { color: var(--office-ink); font-size: 1.12em; }
+.approval-query strong span { color: var(--office-muted); margin-left: 12px; font-size: .88em; font-weight: 400; }
+.approval-title {
+  background: transparent; border: 0; font: inherit; font-weight: 600;
+  text-align: left; color: var(--oa-ui-brand); cursor: pointer; overflow-wrap: anywhere;
+}
+.approval-title:hover { text-decoration: underline; text-underline-offset: 3px; }
+.approval-inbox .ant-table-thead .ant-table-cell,
+.approval-inbox .ant-table-tbody .ant-table-cell { padding-inline: 10px; }
+.approval-inbox .ant-btn { max-width: 100%; padding-inline: 8px; height: auto; min-height: 32px; white-space: normal; }
+.approval-inbox .ant-tag { margin-inline-end: 0; white-space: normal; }
+.approval-detail .approval-progress { display: flex; padding: 12px; background: var(--office-tint); border-radius: 8px; }
+.approval-progress strong { color: var(--office-ink); }
+.approval-detail .wf-summary { background: var(--oa-page-bg); border: 1px solid var(--office-line); margin: 12px 0; }
+.approval-detail .wf-summary:empty { display: none; }
+.approval-detail .wf-summary small { color: var(--office-muted); }
+.approval-detail .wf-actions { padding-top: 16px; border-color: var(--office-line); }
+.approval-detail .wf-actions > label { display: block; font-weight: 600; margin-bottom: 8px; }
+
+/* Ant Design 6 uses .ant-modal-container; only the body of the dialog scrolls. */
+.oa-modal-drag-surface .ant-modal-container {
+  display: flex; flex-direction: column; max-height: calc(100dvh - 48px);
+  border-radius: 12px;
+}
+.oa-modal-drag-surface .ant-modal-header { flex: none; margin: 0 0 16px; padding: 0 30px 14px 0; border-bottom: 1px solid var(--office-line); }
+.oa-modal-drag-surface :is(.ant-modal-title,.ant-drawer-title) {
+  border-inline-start: 3px solid var(--office-gold); padding-inline-start: 10px;
+  color: var(--office-ink); font-size: max(17px, 1em); overflow-wrap: anywhere;
+}
+.oa-modal-drag-surface .ant-modal-body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 3px; }
+.oa-modal-drag-surface .ant-modal-footer,
+.oa-modal-drag-surface .ant-drawer-footer { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; border-color: var(--office-line); }
+.oa-modal-drag-surface .ant-modal-footer .ant-btn + .ant-btn { margin-inline-start: 0; }
+.oa-modal-drag-surface .ant-form-vertical .ant-form-item { margin-bottom: 18px; }
+.oa-modal-drag-surface .ant-form-vertical .ant-form-item-label { padding-bottom: 6px; }
+.oa-modal-drag-surface .ant-form-item-label > label { line-height: 1.5; height: auto; white-space: normal; }
+.oa-modal-drag-surface .ant-form-item-explain-error { margin-top: 3px; }
+.oa-modal-drag-surface .ant-form-item-extra { color: var(--office-muted); line-height: 1.6; }
+@media (max-width: 767px) {
+  .workspace-view-tools { margin-left: 0; }
+  .workspace-main .workspace-toolbar { max-height: 28dvh; overflow: auto; }
+  .workspace-main .workspace-status { gap: 6px; flex-wrap: wrap; padding-inline: 10px; }
+  .wf-page > header > .ant-space { gap: 6px !important; }
+  .wf-page > header .ant-btn { padding-inline: 8px; }
+  .oa-modal-drag-surface .ant-modal-container { padding: 16px; }
+  .oa-modal-drag-surface .ant-modal-header { margin-bottom: 12px; padding-bottom: 10px; }
+  .oa-modal-drag-surface .ant-modal-footer { padding-top: 12px; }
+}

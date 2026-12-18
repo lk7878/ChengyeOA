@@ -187,3 +187,21 @@ test('case registrar can reject a mismatch or approve using the matching contrac
     expect.objectContaining({ action: 'APPROVE', confirmedContractAmount: '100000.0' }), expect.any(String));
   expect(await dialog.findByDisplayValue('100000.00')).toBeDisabled();
 });
+
+test('inbox shows the server total, clears previous rows on a tab switch and distinguishes load failures', async () => {
+  vi.mocked(get).mockImplementation(async path => {
+    if (path === '/workflows/options') return { users: [], roles: [], ownRoles: [], hooks: [] };
+    if (path.includes('role=TODO')) return { total: 12, rows: [{
+      id: 'demo', title: '测试用印申请', applicantId: 'a', status: 'PENDING',
+      syncStatus: 'NONE', definitionVersion: 1, createdAt: '2026-12-18T00:00:00Z',
+    }] };
+    throw new Error('读取失败');
+  });
+  show('/approvals');
+  expect(await screen.findByText('共 12 项')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '测试用印申请' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('tab', { name: '我已审批' }));
+  expect(await screen.findByText('加载失败，请刷新重试')).toBeInTheDocument();
+  expect(screen.queryByText('共 12 项')).not.toBeInTheDocument();
+  expect(screen.queryByText('测试用印申请')).not.toBeInTheDocument();
+});

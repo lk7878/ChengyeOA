@@ -39,6 +39,9 @@ import {
   ArrowLeftOutlined,
   DownOutlined,
   FilterOutlined,
+  GroupOutlined,
+  SortAscendingOutlined,
+  SettingOutlined,
   PlusOutlined,
   ReloadOutlined,
   ShareAltOutlined,
@@ -1195,7 +1198,7 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
                     <Button aria-label="视图菜单" icon={<DownOutlined />} />
                   </Dropdown>
                 </div>
-                <div className="workspace-toolbar">
+                <div className="workspace-toolbar" role="group" aria-label="记录和视图操作">
                   {detail.table.source === 'PAYMENTS' && <Button onClick={() => navigate('/payments?caseFinance=1')}>案件财务待办</Button>}
                   {!detail.table.inventoryManaged && !detail.table.hrLinked && <Button
                     type="primary"
@@ -1288,7 +1291,7 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
                   {!detail.table.inventoryManaged && detail.access.level >= 2 && <RecordOperations key={tableId} tableId={tableId} schemaVersion={detail.table.schemaVersion} selected={records.filter(r => selectedRecords.includes(r.id))} canDelete={Boolean(detail.canDeleteRecords)} hideTrash={detail.table.hrLinked} paymentTrash={detail.table.source === 'PAYMENTS'} disabled={inlineDirty || busy} revision={revision} onChanged={refresh} />}
                   {canStartWorkflow && detail.access.automate !== false && <Button disabled={inlineDirty || busy} onClick={() => navigate('/approvals?table=' + tableId + (selectedRecords.length === 1 ? '&record=' + selectedRecords[0] : ''))}>发起审批</Button>}
                   <details className="workspace-management-menu">
-                    <summary>表格管理</summary>
+                    <summary><SettingOutlined aria-hidden="true" /> 表格管理</summary>
                     <div>
                       {detail.access.level>=3&&detail.access.canManageAccess&&<MoveTable tableId={tableId} disabled={configDirty||inlineDirty||!!editing}/>}
                       <BulkTransfer detail={detail} config={config} viewId={view?.id} onImported={refresh} superAdmin={!!useAuthStore.getState().authorization?.isSystemSuperAdmin}/>
@@ -1296,13 +1299,14 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
                       <Button onClick={() => setSettings('view')}>视图配置</Button>
                     </div>
                   </details>
-                  <Button icon={<FilterOutlined />} onClick={() => setSettings('filter')}>
+                  <div className="workspace-view-tools" role="group" aria-label="视图工具">
+                  <Button type="text" className={config.filter ? 'is-configured' : ''} icon={<FilterOutlined aria-hidden="true" />} onClick={() => setSettings('filter')}>
                     筛选{config.filter ? ' · 已设置' : ''}
                   </Button>
-                  <Button onClick={() => setSettings('view')}>分组</Button>
-                  <Button onClick={() => setSettings('view')}>排序</Button>
+                  <Button type="text" className={config.groupBy?.length ? 'is-configured' : ''} icon={<GroupOutlined aria-hidden="true" />} onClick={() => setSettings('view')}>分组{config.groupBy?.length ? ' · ' + config.groupBy.length : ''}</Button>
+                  <Button type="text" className={config.sorts?.length ? 'is-configured' : ''} icon={<SortAscendingOutlined aria-hidden="true" />} onClick={() => setSettings('view')}>排序{config.sorts?.length ? ' · ' + config.sorts.length : ''}</Button>
                   <Select
-                    aria-label="行高"
+                    aria-label="行高" title="行高"
                     disabled={!appearanceReady}
                     value={appearance.rowHeight}
                     options={[
@@ -1312,6 +1316,7 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
                     ]}
                     onChange={(rowHeight) => { void saveAppearance({ ...appearance, rowHeight }).catch(e => message.error(errorMessage(e))); }}
                   />
+                  </div>
                   {configDirty && (
                     <>
                       <Tag color="orange">{view?.shared ? canManage ? '保存将更新共享视图' : '临时调整' : '个人视图未保存'}</Tag>
@@ -1541,7 +1546,7 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
                                   });
                                 }}>删除</Button>}
                               </div>;
-                              return <Space size={4}>
+                              return <Space className="workspace-row-actions" size={4}>
                                 <Button size="small" disabled={inlineDirty} onClick={() => void openRecord(row)}>{row.writable !== false && fields.some(f => f.writable) ? (detail.table.hrLinked ? '补充资料' : '编辑') : '详情'}</Button>
                                 {!narrow && (handling ? business : registration)}
                                 <Popover trigger="click" placement="bottomRight" content={extra} fresh>
@@ -1588,7 +1593,7 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
                   ? ' · ' + (result.groupsTruncated ? '超过 200' : result.groups.length) + ' 个分组'
                   : ''}
               </span>
-              <span>
+              <span className="workspace-connection" data-online={connection === '实时同步已连接' && !inlineDirty && !saveState}>
                 {connection !== '实时同步已连接'
                   ? connection
                   : inlineDirty

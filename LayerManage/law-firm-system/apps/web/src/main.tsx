@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App'
 import './styles/product-ui.css'
+import './styles/office-ui.css'
 
 if (inPreviewFrame) {
   const frame=frameSession();

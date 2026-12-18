@@ -31,6 +31,7 @@ import {
   type Values,
   type TableSchema,
 } from './api';
+import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import './workflow.css';
 
 interface Stat {
@@ -60,13 +61,13 @@ export default function VisualApprovals() {
   const payrollId = params.get('payroll');
   const [payroll, setPayroll] = useState<PayrollBatch>();
   const tab = approvalTab(params.get('role'), manage, process);
+  const [searchText, setSearchText] = useState('');
   const [options, setOptions] = useState<Options>(initOptions),
     [ownRoles, setOwnRoles] = useState<string[]>([]),
     [definitions, setDefinitions] = useState<Definition[]>([]),
     [allDefinitions, setAllDefinitions] = useState<Definition[]>([]),
     [editing, setEditing] = useState<Definition>();
-  const [rows, setRows] = useState<Instance[]>([]),
-    [total, setTotal] = useState(0),
+  const [result, setResult] = useState<{ key: string; rows: Instance[]; total: number; failed?: boolean }>(),
     [page, setPage] = useState(1),
     [query, setQuery] = useState(''),
     [refresh, setRefresh] = useState(0),
@@ -135,6 +136,8 @@ export default function VisualApprovals() {
         .then(setAllDefinitions)
         .catch((e) => setError(errorText(e)));
   }, [apply, manage, refresh]);
+  const listKey = JSON.stringify([tab, page, query, refresh]);
+  const currentList = result?.key === listKey ? result : undefined;
   useEffect(() => {
     let active = true;
     if (tab === 'DESIGN' || tab === 'PAYROLL_VOID') return;
@@ -149,16 +152,17 @@ export default function VisualApprovals() {
         `/workflows/instances?role=${tab}&page=${page}&keyword=${encodeURIComponent(query)}`,
       )
         .then((r) => {
-          if (active) {
-            setRows(r.rows);
-            setTotal(r.total);
-          }
+          if (active) setResult({ key: listKey, rows: r.rows, total: r.total });
         })
-        .catch((e) => setError(errorText(e)));
+        .catch((e) => {
+          if (!active) return;
+          setResult({ key: listKey, rows: [], total: 0, failed: true });
+          setError(errorText(e));
+        });
     return () => {
       active = false;
     };
-  }, [tab, page, query, refresh]);
+  }, [tab, page, query, refresh, listKey]);
   const open = async (id: string) => {
     try {
       const d = await get<Instance>(`/workflows/instances/${id}`);
@@ -362,16 +366,25 @@ export default function VisualApprovals() {
   const list = (
     <Table
       rowKey="id"
-      dataSource={rows}
-      pagination={{ current: page, pageSize: 10, showSizeChanger: false, total, onChange: setPage }}
+      className="approval-inbox"
+      loading={!currentList}
+      dataSource={currentList?.rows ?? []}
+      locale={{ emptyText: !currentList ? '正在加载审批记录' : currentList.failed
+        ? '加载失败，请刷新重试' : query ? '未找到匹配的审批，请调整搜索条件'
+        : tab === 'TODO' ? '暂无待你审批的申请' : '暂无审批记录' }}
+      pagination={{ current: page, pageSize: 10, showSizeChanger: false, total: currentList?.total ?? 0, onChange: setPage }}
       columns={[
-        { title: '审批标题', dataIndex: 'title' },
-        { title: '发起人', dataIndex: 'applicantId', render: user },
-        { title: '状态', dataIndex: 'status', render: status },
-        { title: '流程版本', dataIndex: 'definitionVersion' },
-        { title: '表格同步', dataIndex: 'syncStatus', render: status },
-        { title: '发起时间', dataIndex: 'createdAt', render: (v: string) => new Date(v).toLocaleString() },
-        { title: '操作', render: (_, r) => <Button onClick={() => open(r.id)}>详情 / 处理</Button> },
+        { title: '审批标题', dataIndex: 'title', width: 208, render: (title: string, r) =>
+          <button className="approval-title" onClick={() => open(r.id)}>{title}</button> },
+        { title: '发起人', width: 92, dataIndex: 'applicantId', render: user },
+        { title: '状态', width: 92, dataIndex: 'status', render: status },
+        { title: '表格同步', width: 102, dataIndex: 'syncStatus', render: status },
+        { title: '发起时间', width: 170, dataIndex: 'createdAt', render: (v: string) => new Date(v).toLocaleString() },
+        { title: '流程版本', width: 100, dataIndex: 'definitionVersion' },
+        { title: '操作', width: 112, fixed: 'right', render: (_, r) =>
+          <Button type={tab === 'TODO' ? 'primary' : 'default'} onClick={() => open(r.id)}>
+            {tab === 'TODO' ? '去处理' : '查看详情'}
+          </Button> },
       ]}
     />
   );
@@ -405,14 +418,14 @@ export default function VisualApprovals() {
       <header>
         <div>
           <h1>审批中心</h1>
-          <p>设计表单与流程，将审批结果同步到业务工作表。</p>
         </div>
-        <Space>
+        <Space wrap>
           <Button href="/office-operations">物品申领 / 日常报销</Button>
-          <Button onClick={bump}>刷新</Button>
+          <Button icon={<ReloadOutlined aria-hidden="true" />} onClick={bump}>刷新</Button>
           {apply && (
             <Button
               type="primary"
+              icon={<PlusOutlined aria-hidden="true" />}
               onClick={() => {
                 setDefinitionId('');
                 setCorrection(undefined);
@@ -432,6 +445,7 @@ export default function VisualApprovals() {
       </header>
       {error && <Alert type="error" showIcon title={error} closable onClose={() => setError('')} />}
       <Tabs
+        className="approval-tabs"
         activeKey={tab}
         onChange={(t) => {
           setParams((current) => {
@@ -451,17 +465,25 @@ export default function VisualApprovals() {
           ].map(([key, label]) => ({
             key,
             label,
-            children: (
+            children: key === tab && (
               <>
-                <Input.Search
-                  placeholder="按审批标题查询"
-                  allowClear
-                  style={{ maxWidth: 360, marginBottom: 16 }}
-                  onSearch={(q) => {
-                    setQuery(q);
-                    setPage(1);
-                  }}
-                />
+                <div className="approval-query">
+                  <strong aria-live="polite">{query ? '搜索结果' : label}
+                    {currentList && !currentList.failed && <span>共 {currentList.total} 项</span>}
+                  </strong>
+                  <Input.Search
+                    aria-label="按审批标题查询"
+                    placeholder="按审批标题查询"
+                    allowClear
+                    value={searchText}
+                    onChange={e => setSearchText(e.target.value)}
+                    style={{ maxWidth: 340 }}
+                    onSearch={(q) => {
+                      setQuery(q);
+                      setPage(1);
+                    }}
+                  />
+                </div>
                 {list}
               </>
             ),
@@ -667,6 +689,7 @@ export default function VisualApprovals() {
         )}
       </DraggableModal>
       <DraggableModal
+        className="approval-detail"
         title={detail?.title ?? '审批详情'}
         open={!!detail}
         width={1050}
@@ -697,11 +720,11 @@ export default function VisualApprovals() {
                 }
               />
             )}
-            <Space wrap>
+            <Space className="approval-progress" wrap>
               {status(detail.status)}
               <Tag>V{detail.definitionVersion}</Tag>
               <span>发起人：{user(detail.applicantId)}</span>
-              <span>当前节点：{node?.name}</span>
+              {node?.name && <strong>当前节点：{node.name}</strong>}
               <Button
                 onClick={() => {
                   DraggableModal.confirm({
@@ -814,7 +837,10 @@ export default function VisualApprovals() {
                       {detail.contractReview?.canConfirm && <RegistrationContractReview key={detail.id} detail={detail} onSaved={()=>open(detail.id)}/>}
                       {pending && (process || (node?.type === 'START' && apply)) && (
                         <div className="wf-actions">
+                          <label htmlFor="approval-comment">审批意见</label>
                           <Input.TextArea
+                            id="approval-comment"
+                            autoSize={{ minRows: 3, maxRows: 8 }}
                             placeholder={
                               node?.actions?.remarkRequired
                                 ? '审批意见（必填）'

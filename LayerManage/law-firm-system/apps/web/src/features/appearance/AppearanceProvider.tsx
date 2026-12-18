@@ -34,8 +34,13 @@ export default function AppearanceProvider({ children }: PropsWithChildren) {
   const padding = { compact: 4, standard: 8, comfortable: 16 }[preferences.rowHeight];
   const theme = useMemo<ThemeConfig>(() => ({
     algorithm: dark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
-    token: { fontSize, fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei","Noto Sans CJK SC", sans-serif', colorPrimary:'#3370ff', borderRadius:6, controlHeight: 36 + (fontSize - 14) * 2, colorBgLayout: palette.page, colorBgContainer: palette.panel },
-    components: { Table: { cellPaddingBlock: padding, cellPaddingBlockMD: padding, cellPaddingBlockSM: padding,
+    token: { fontSize, fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei","Noto Sans CJK SC", sans-serif', colorPrimary: dark ? '#87b3e6' : '#19385d', colorLink: dark ? '#a7c9f2' : '#23558b',
+      colorPrimaryBg: dark ? '#263c56' : '#eaf1fa', borderRadius:6, controlHeight: 36 + (fontSize - 14) * 2, colorBgLayout: palette.page, colorBgContainer: palette.panel },
+    components: {
+      Button: { primaryShadow: 'none', defaultShadow: 'none',
+        ...(dark ? { colorPrimary: '#295183', colorPrimaryHover: '#376397', colorPrimaryActive: '#19385d' } : {}) },
+      Table: { headerBg: dark ? '#263345' : '#f0f4fa', headerColor: dark ? '#e0eaff' : '#19385d',
+      rowHoverBg: dark ? '#233349' : '#f3f7fb', cellPaddingBlock: padding, cellPaddingBlockMD: padding, cellPaddingBlockSM: padding,
       cellFontSize: fontSize, cellFontSizeMD: fontSize, cellFontSizeSM: fontSize } },
   }), [dark, fontSize, palette, padding]);
   useLayoutEffect(() => {

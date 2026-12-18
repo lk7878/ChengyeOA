@@ -157,3 +157,17 @@ test('homepage moves global navigation to the header and keeps the home director
   const directory = await screen.findByRole('navigation', { name: '当前区域目录' });
   expect(within(directory).getByRole('link', { name: '首页' })).toHaveAttribute('href', '/');
 });
+
+test('searching the local menu keeps authorized groups and hides inaccessible entries', async () => {
+  useAuthStore.setState({ authorization: { ...authorization, permissions: ['approval.read'] } });
+  show('/calendar');
+  const nav = within(screen.getByRole('navigation', { name: '当前区域目录' }));
+  const input = nav.getByRole('textbox', { name: '搜索承业中心菜单' });
+  fireEvent.change(input, { target: { value: '审批' } });
+  expect(nav.getByRole('link', { name: '审批中心' })).toHaveAttribute('href', '/approvals');
+  expect(nav.queryByRole('link', { name: '协同日历' })).not.toBeInTheDocument();
+  fireEvent.change(input, { target: { value: '我的权限' } });
+  expect(nav.getByText('没有匹配的菜单')).toBeInTheDocument();
+  fireEvent.keyDown(input, { key: 'Escape' });
+  expect(nav.getByRole('link', { name: '协同日历' })).toHaveAttribute('aria-current', 'page');
+});
