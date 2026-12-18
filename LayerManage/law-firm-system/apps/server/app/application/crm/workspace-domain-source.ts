@@ -379,15 +379,34 @@ export class WorkspaceDomainSource {
         )),
     );
   }
-  private compile(raw: unknown, alias: 'b' | 'l' | 'c' | 'k' | 'i' | 'ft' = 'b'): Prisma.Sql {
+  private compile(raw: unknown, alias: 'b' | 'l' | 'c' | 'k' | 'i' | 'ft' = 'b', costScope = false): Prisma.Sql {
     const clauses = Object.entries(object(raw)).map(([key, value]): Prisma.Sql => {
       if (key === 'AND' || key === 'OR') {
         const children = Array.isArray(value) ? value : [value];
         if (!children.length) return key === 'AND' ? Prisma.sql`TRUE` : Prisma.sql`FALSE`;
         return Prisma.sql`(${Prisma.join(
-          children.map((child) => this.compile(child, alias)),
+          children.map((child) => this.compile(child, alias, costScope)),
           key === 'AND' ? ' AND ' : ' OR ',
         )})`;
+      }
+      // Only cost scopes use the immutable organization snapshot of an approved reimbursement.
+      if (costScope && alias === 'b') {
+        if (key === 'NOT' && value && typeof value === 'object' && !Array.isArray(value))
+          return Prisma.sql`NOT (${this.compile(value, alias, true)})`;
+        if (key === 'sourceWorkflowId') {
+          if (value === null) return Prisma.sql`b."sourceWorkflowId" IS NULL`;
+          const predicate = object(value);
+          if (Object.keys(predicate).length === 1 && predicate.not === null)
+            return Prisma.sql`b."sourceWorkflowId" IS NOT NULL`;
+          fail('COLLAB_UNSUPPORTED_SCOPE', 403);
+        }
+        if (key === 'organizationPath') {
+          if (typeof value === 'string') return Prisma.sql`b."organizationPath" = ${value}`;
+          const predicate = object(value);
+          if (Object.keys(predicate).length === 1 && typeof predicate.startsWith === 'string' && predicate.startsWith.endsWith('/'))
+            return Prisma.sql`starts_with(b."organizationPath", ${predicate.startsWith})`;
+          fail('COLLAB_UNSUPPORTED_SCOPE', 403);
+        }
       }
       if (key === 'sourceLead' && alias === 'b') return this.compile(value, 'l');
       if (key === 'contract' && alias === 'b') return this.compile(value, 'c');
@@ -427,6 +446,32 @@ export class WorkspaceDomainSource {
     });
     return clauses.length ? Prisma.sql`(${Prisma.join(clauses, ' AND ')})` : Prisma.sql`TRUE`;
   }
+  // A migrated finance ledger may be hosted by one department. Only an explicit
+  // worksheet grant for its own HQ may include reimbursements of sibling departments.
+  private async reimbursementUnits(access: Access, path: string, local: string[]) {
+    const scopes = access.rules?.flatMap(rule =>
+      rule.business?.permissions.includes('cost.read') ? rule.business.scopeIds : []) ?? [];
+    if (!scopes.length) return local;
+    const office = await this.db.organization.findFirst({
+      where: { type: 'BRANCH', id: { in: path.split('/').filter(Boolean) } },
+      orderBy: { path: 'desc' },
+      select: { id: true, path: true, isHeadquarters: true, status: true },
+    });
+    if (!office?.isHeadquarters || office.status !== 'ENABLED') return local;
+    const explicit = await this.db.dataScope.findFirst({
+      where: { id: { in: scopes }, status: 'ENABLED', scopeType: 'ORG', organizationId: office.id, includeDescendants: true },
+      select: { id: true },
+    });
+    if (!explicit) return local;
+    const units = await this.db.organization.findMany({
+      where: { path: { startsWith: office.path.replace(/\/$/, '') + '/' } },
+      select: { id: true, path: true, type: true, status: true },
+    });
+    const branches = new Set(units.filter(unit => unit.type === 'BRANCH').map(unit => unit.id));
+    return [office.id, ...units.filter(unit =>
+      unit.status === 'ENABLED' && !unit.path.split('/').some(id => branches.has(id))).map(unit => unit.id)];
+  }
+
   async scope(source: DomainSource, access: Access, action = 'read') {
     const permission = this.authorize(source, action);
     if(source==='QUALITY_REVIEWS'||source==='QUALITY_ISSUES'||source==='QUALITY_ANALYSES') {
@@ -535,13 +580,14 @@ export class WorkspaceDomainSource {
         : Prisma.sql`FALSE`;
     }
     if (source === 'COSTS') {
+      const reimbursementIds = action === 'read' ? await this.reimbursementUnits(access, root.path, ids) : ids;
       const creators = await costCreatorIds(this.db, ids);
       const workspace = await this.db.collabWorkspace.findUnique({
         where: { id: access.workspaceId }, select: { ownerId: true, owner: { select: { employeeId: true } } },
       });
       if (workspace && !workspace.owner.employeeId && !creators.includes(workspace.ownerId))
         creators.push(workspace.ownerId);
-      organization = Prisma.sql`((b."sourceWorkflowId" IS NOT NULL AND b."organizationId" IN (${Prisma.join(ids)})) OR
+      organization = Prisma.sql`((b."sourceWorkflowId" IS NOT NULL AND b."organizationId" IN (${Prisma.join(reimbursementIds)})) OR
         (b."sourceWorkflowId" IS NULL AND (k."branchId" IN (${Prisma.join(ids)}) OR (b."caseId" IS NULL AND ${creators.length ? Prisma.sql`b."createdBy" IN (${Prisma.join(creators)})` : Prisma.sql`FALSE`})) ))
         AND ${action === 'read' ? Prisma.sql`TRUE` : Prisma.sql`b."sourceWorkflowId" IS NULL`}`;
     }
@@ -580,7 +626,7 @@ export class WorkspaceDomainSource {
         (b."sourceLeadId" IS NULL AND (${creators.length ? Prisma.sql`b."createdBy" IN (${Prisma.join(creators.map((u) => u.id))})` : Prisma.sql`FALSE`}
           OR b."createdBy" = ${this.actor.userId})))`;
     }
-    return Prisma.sql`${this.compile(domain)} AND ${['CHANNELS', 'CASES', 'INVOICES', 'REFUNDS', 'PERFORMANCES', 'INVENTORY_ITEMS', 'INVENTORY_MOVEMENTS', 'INVENTORY_STOCKTAKES'].includes(source) ? Prisma.sql`TRUE` : Prisma.sql`b."deletedAt" IS NULL`} AND ${source === 'PAYMENTS' ? Prisma.sql`((c.id IS NOT NULL AND c."deletedAt" IS NULL) OR (ft.id IS NOT NULL AND k."deletedAt" IS NULL))` : financial ? Prisma.sql`c."deletedAt" IS NULL` : Prisma.sql`TRUE`} AND ${organization}
+    return Prisma.sql`${this.compile(domain, 'b', source === 'COSTS')} AND ${['CHANNELS', 'CASES', 'INVOICES', 'REFUNDS', 'PERFORMANCES', 'INVENTORY_ITEMS', 'INVENTORY_MOVEMENTS', 'INVENTORY_STOCKTAKES'].includes(source) ? Prisma.sql`TRUE` : Prisma.sql`b."deletedAt" IS NULL`} AND ${source === 'PAYMENTS' ? Prisma.sql`((c.id IS NOT NULL AND c."deletedAt" IS NULL) OR (ft.id IS NOT NULL AND k."deletedAt" IS NULL))` : financial ? Prisma.sql`c."deletedAt" IS NULL` : Prisma.sql`TRUE`} AND ${organization}
       AND ${access.selfOnly ? Prisma.sql`b."createdBy" = ${this.actor.userId}` : Prisma.sql`TRUE`}`;
   }
   from(source: DomainSource) {

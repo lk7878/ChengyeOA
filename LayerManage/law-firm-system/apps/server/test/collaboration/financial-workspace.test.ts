@@ -9,7 +9,7 @@ import { ReceivableService } from '../../app/application/contract/receivable-ser
 import { InvoiceService } from '../../app/application/finance/invoice-service';
 import { RefundService } from '../../app/application/finance/refund-service';
 import { CostService } from '../../app/application/finance/cost-service';
-import { domainSources, DomainSource } from '../../app/application/crm/workspace-domain-source';
+import { domainSources, DomainSource, WorkspaceDomainSource } from '../../app/application/crm/workspace-domain-source';
 import { clearTestApplicationData, createTestPrisma } from '../helpers/test-database';
 
 let db: PrismaClient, owner: CollaborationService, staff: CollaborationService;
@@ -505,4 +505,89 @@ test('financial reference labels require each target read scope and keep canonic
     displayValues: Record<string, string>;
   };
   assert.equal(hidden.displayValues?.[field.id], undefined);
+});
+
+async function reimburse(unit: {id: string; path: string}) {
+  const createdBy = owner.actor.userId;
+  const definition = await db.workflowDefinition.create({ data: { name: '报销', draft: {}, createdBy } });
+  const workflow = await db.workflowInstance.create({ data: {
+    definitionId: definition.id, definitionVersion: 1, title: '采购报销', snapshot: {}, content: {}, selections: {},
+    applicantId: createdBy, currentNode: 'end', status: 'APPROVED', requestKey: key(), requestHash: key(),
+  } });
+  return db.costEntry.create({ data: {
+    sourceWorkflowId: workflow.id, organizationId: unit.id, organizationPath: unit.path,
+    category: 'OFFICE', amount: '240.00', occurredAt: new Date(), createdBy,
+  } });
+}
+
+test('cost worksheet matches reimbursement scope by organization snapshot and excludes sibling and branch rows', async () => {
+  const table = (await owner.createTable(base, { name: '成本台账', source: 'COSTS' }, key())).id;
+  const makeOrg = async (parent: { id: string; path: string }, type: string, suffix: string = key()) =>
+    db.organization.create({ data: { code: key(), name: '测试组织', parentId: parent.id, type, path: parent.path + '/' + suffix } });
+  const root = await db.organization.findUniqueOrThrow({ where: { id: org } });
+  const hq = await makeOrg(root, 'HQ_CENTER', 'head');
+  const department = await makeOrg(hq, 'DEPARTMENT');
+  const sibling = await makeOrg(root, 'DEPARTMENT', 'head2');
+  const branch = await makeOrg(hq, 'BRANCH');
+  const branchDept = await makeOrg(branch, 'DEPARTMENT');
+  const direct = await reimburse(hq);
+  const sub = await reimburse(department);
+  const adjacent = await reimburse(sibling);
+  const nested = await reimburse(branch);
+  const remote = await reimburse(branchDept);
+  const manual = await seed('COSTS', owner.actor.userId, hq.id);
+  for (const [scopeType, includeDescendants, expected] of [
+    ['ORG', false, [direct, manual]],
+    ['ORG', true, [direct, sub, nested, remote, manual]],
+    ['HQ_SCOPE', true, [direct, sub, manual]],
+  ] as const) {
+    const scope = await db.dataScope.create({ data: {
+      name: key(), scopeType, includeDescendants, organizationId: scopeType === 'ORG' ? hq.id : null,
+    } });
+    const ctx = { ...owner.actor, grants: owner.actor.grants.map(g =>
+      g.permissionCode === 'cost.read' ? { ...g, scopeIds: [scope.id] } : g) };
+    const ledger = new CollaborationService(db, ctx);
+    const ids = expected.map(row => row.id).sort();
+    assert.deepEqual((await cost(ctx).listCostEntries({})).list.map(row => row.id).sort(), ids);
+    assert.deepEqual((await ledger.query(table, {})).records.map(row => row.id).sort(), ids);
+    await ledger.record(table, direct.id);
+    await assert.rejects(ledger.record(table, adjacent.id), rejects('COLLAB_NOT_FOUND'));
+  }
+});
+
+test('explicit HQ cost grant reads sibling reimbursements only inside the same office', async () => {
+  const id = key();
+  const path = '/' + id;
+  const office = await db.organization.create({ data: {
+    id, code: key(), name: '总所', type: 'BRANCH', isHeadquarters: true, path,
+  } });
+  await db.organization.update({ where: { id: org }, data: { parentId: office.id, path: path + '/' + org, type: 'DEPARTMENT' } });
+  const createUnit = async (type: string) => {
+    const id = key();
+    return db.organization.create({ data: { id, code: id, name: type, type, parentId: office.id, path: path + '/' + id } });
+  };
+  const other = await createUnit('DEPARTMENT');
+  const branch = await createUnit('BRANCH');
+  const table = (await owner.createTable(base, { name: '成本', source: 'COSTS' }, key())).id;
+  const workspaceId = (await db.collabBase.findUniqueOrThrow({ where: { id: base } })).workspaceId;
+  await db.collabMember.updateMany({ where: { workspaceId, principalId: staff.actor.userId }, data: { rowScope: 'ALL' } });
+  const direct = await reimburse(other);
+  const remote = await reimburse(branch);
+  const manual = await seed('COSTS', owner.actor.userId, other.id);
+  const scope = await db.dataScope.create({ data: {
+    name: key(), scopeType: 'ORG', includeDescendants: true, organizationId: office.id,
+  } });
+  const ctx = { ...staff.actor, activeRoleIds: ['fixture'], grants: staff.actor.grants.map(g =>
+    g.permissionCode === 'cost.read' ? { ...g, scopeIds: [scope.id] } : g) };
+  const ledger = new CollaborationService(db, ctx);
+  assert.equal((await ledger.query(table, {})).total, 0);
+  const rule = { level: 'EDITOR', fields: {}, rows: 'ALL', add: true, remove: false, copy: false,
+    analytics: true, automate: false, business: { permissions: ['cost.read'], scopeIds: [scope.id] } };
+  await db.worksheetRolePolicy.create({ data: { tableId: table, rules: { EDITOR: rule }, invitations: {} } });
+  assert.deepEqual((await ledger.query(table, {})).records.map(row => row.id), [direct.id]);
+  await ledger.record(table, direct.id);
+  for (const hidden of [remote, manual])
+    await assert.rejects(ledger.record(table, hidden.id), rejects('COLLAB_NOT_FOUND'));
+  const { access } = await ledger.tableAccess(table, db, 2);
+  await assert.rejects(new WorkspaceDomainSource(db, ctx).target('COSTS', access, direct.id, db), rejects('COLLAB_NOT_FOUND'));
 });
