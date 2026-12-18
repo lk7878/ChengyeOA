@@ -3463,7 +3463,19 @@ model StockDocument {
 }
 
 // Only explicitly enrolled offices use the managed templates.
+model BranchBackup {
+  id String @id
+  organizationId String
+  revision Int
+  createdAt DateTime @default(now())
+  createdBy String
+  ciphertext Bytes
+  @@unique([organizationId,revision])
+  @@map("branch_backup")
+}
+
 model BranchProfile {
+  mode String @default("LIVE")
   organizationId String @id
   revision Int @default(1)
   template Int

@@ -98,6 +98,10 @@ export async function createStructure(tx: Tx, org: Organization) {
       { id: s.self, name: org.name + ' · 仅本人', scopeType: 'SELF' },
     ],
   });
+  await ensurePosts(tx, org, s);
+  return s;
+}
+export async function ensurePosts(tx: Tx, org: Organization, s: Structure) {
   for (const [key, [name, title]] of Object.entries(posts)) {
     if (!s.departments[name]) {
       const same = await tx.organization.findMany({ where: { parentId: org.id, name } });
@@ -123,9 +127,11 @@ export async function createStructure(tx: Tx, org: Organization) {
       s.departments[name] = id;
     }
     const orgId = s.departments[name];
-    const positions = await tx.position.findMany({
+    const candidates = await tx.position.findMany({
       where: { organizationId: orgId, deletedAt: null, name: title },
     });
+    const standard = candidates.find((p) => p.code === 'STD_' + key.toUpperCase());
+    const positions = standard ? [standard] : candidates;
     check(
       positions.length <= 1 && positions.every((p) => p.status === 'ENABLED'),
       title + '岗位冲突，请核对',
@@ -148,6 +154,31 @@ export async function createStructure(tx: Tx, org: Organization) {
       409,
     );
     const dataScopeId = ['lawyer', 'sales'].includes(key) ? s.self : s.scope;
+    const existing = await tx.role.findUnique({
+      where: { id: roleId(org.id, key) },
+      include: { permissions: true, dataScopes: true },
+    });
+    if (existing) {
+      check(
+        s.roles[key] === existing.id && existing.status === 'ENABLED' && existing.type === 'BUSINESS',
+        '岗位角色异常，请核对',
+        409,
+      );
+      const missing = catalog.filter((p) => !existing.permissions.some((g) => g.permissionId === p.id));
+      const scopes = [...new Set(catalog.map((p) => p.resource))].filter(
+        (r) => !existing.dataScopes.some((d) => d.resource === r),
+      );
+      if (missing.length || scopes.length)
+        await tx.role.update({
+          where: { id: existing.id },
+          data: {
+            version: { increment: 1 },
+            permissions: { create: missing.map((p) => ({ permissionId: p.id })) },
+            dataScopes: { create: scopes.map((resource) => ({ resource, dataScopeId })) },
+          },
+        });
+      continue;
+    }
     const role = await tx.role.create({
       data: {
         id: roleId(org.id, key),
@@ -181,37 +212,56 @@ class TemplateDrive extends DriveService {
     return callback(this.tx);
   }
 }
-export async function createLedgers(tx: Tx, actor: AuthorizationContext, org: Organization, s: Structure) {
-  check(!s.root, '工作区已存在，请刷新', 409);
+export async function createLedgers(
+  tx: Tx,
+  actor: AuthorizationContext,
+  org: Organization,
+  s: Structure,
+  missingTables: string[] = [],
+) {
   const drive = new TemplateDrive(tx, actor);
-  const root = await drive.createWorkspace(
-    { organizationId: org.id, name: org.name + ' · 业务协作' },
-    randomUUID(),
-  );
+  const root = s.root
+    ? { id: s.root }
+    : await drive.createWorkspace({ organizationId: org.id, name: org.name + ' · 业务协作' }, randomUUID());
   s.root = root.id;
   for (const [source, [name, writers, readers]] of Object.entries(modules)) {
-    const w = await drive.provisionModuleWorkspace(root.id, { source }, randomUUID());
-    const base = await drive.createDriveBase(
-      w.id,
-      { name, moduleSource: source, connectBusiness: source !== 'INVENTORY_ITEMS' },
-      randomUUID(),
-    );
-    s.bases[source] = base.id;
-    if (source === 'INVENTORY_MOVEMENTS') s.expense = base.tableId;
-    if (source === 'INVENTORY_ITEMS') {
-      for (const [kind, label] of Object.entries({
-        INBOUND: '采购入库',
-        OUTBOUND: '发放出库',
-        REGISTER: '领用登记',
-        STOCK: '库存',
-        STOCKTAKE: '库存盘点',
-        SUMMARY: '领用统计',
-      })) {
-        await drive.createTable(base.id, { name: label, template: 'OFFICE_' + kind }, randomUUID());
+    if (s.bases[source] && !missingTables.includes(source)) continue;
+    let added: string | undefined;
+    if (s.bases[source]) {
+      check(!source.startsWith('INVENTORY_'), '请先核对库存与行政台账', 409);
+      const table = await drive.createTable(s.bases[source], { name: '业务记录', source }, randomUUID());
+      added = table.id;
+    } else {
+      const w = await drive.provisionModuleWorkspace(root.id, { source }, randomUUID());
+      check(
+        await tx.collabWorkspace.count({ where: { id: w.id, organizationId: org.id, moduleParentId: root.id } }),
+        '工作区归属异常',
+        409,
+      );
+      const base = await drive.createDriveBase(
+        w.id,
+        { name, moduleSource: source, connectBusiness: source !== 'INVENTORY_ITEMS' },
+        randomUUID(),
+      );
+      s.bases[source] = base.id;
+      if (source === 'INVENTORY_MOVEMENTS') s.expense = base.tableId;
+      if (source === 'INVENTORY_ITEMS') {
+        for (const [kind, label] of Object.entries({
+          INBOUND: '采购入库',
+          OUTBOUND: '发放出库',
+          REGISTER: '领用登记',
+          STOCK: '库存',
+          STOCKTAKE: '库存盘点',
+          SUMMARY: '领用统计',
+        })) {
+          await drive.createTable(base.id, { name: label, template: 'OFFICE_' + kind }, randomUUID());
+        }
+        await enableStockLedgerTx(tx, base.id, actor.userId);
       }
-      await enableStockLedgerTx(tx, base.id, actor.userId);
     }
-    const tables = await tx.collabTable.findMany({ where: { baseId: base.id, archived: false } });
+    const tables = await tx.collabTable.findMany({
+      where: { baseId: s.bases[source], ...(added ? { id: added } : {}), archived: false },
+    });
     for (const table of tables) {
       const rules: Record<string, TableRule> = {};
       const caps = tableBusinessCapabilities(table);

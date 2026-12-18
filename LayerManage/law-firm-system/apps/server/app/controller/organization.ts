@@ -23,6 +23,11 @@ export default class OrganizationController extends Controller {
   async branchList(){this.respond(await this.branches().list());}
   async branchPreview(){this.respond(await this.branches().preview(this.ctx.params.id));}
   async branchInstall(){this.respond(await this.branches().install(this.ctx.params.id,this.ctx.request.body));}
+  async branchUpdates(){this.respond(await this.branches().updates(this.ctx.params.id));}
+  async branchResetPreview(){this.respond(await this.branches().resetPreview(this.ctx.params.id));}
+  async branchUpgrade(){this.respond(await this.branches().maintain(this.ctx.params.id,'upgrade',this.ctx.request.body));}
+  async branchReset(){this.respond(await this.branches().maintain(this.ctx.params.id,'reset',this.ctx.request.body));}
+  async branchActivate(){this.respond(await this.branches().maintain(this.ctx.params.id,'activate',this.ctx.request.body));}
   async branchConfigure(){this.respond(await this.branches().configure(this.ctx.params.id,this.ctx.request.body));}
   async branchIngest(){this.respond(await this.reports().ingest(this.ctx.request.body));}
   async branchReport(){this.respond(await this.reports().report(String(this.ctx.query.month)));}

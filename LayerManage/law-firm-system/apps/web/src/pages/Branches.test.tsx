@@ -102,3 +102,100 @@ test('本所财务核对月报、预算提醒和确认入账，刷新后不再�
   await screen.findByText('已入账');
   expect(screen.queryByText('核对入账')).toBeNull();
 });
+
+async function openOffice(mode: 'LIVE' | 'TRIAL') {
+  const office = { id: 'test', name: '模拟试点', code: 'TEST06', configured: true, template: 2 };
+  vi.mocked(request.get)
+    .mockResolvedValueOnce({ data: { branches: [office], posts: [], modules: [], latest: 2 } })
+    .mockResolvedValueOnce({
+      data: {
+        ...office,
+        mode,
+        revision: 9,
+        settings: { members: {} },
+        departments: [],
+        people: [],
+        headOffice: [],
+        warnings: [],
+        pending: [],
+      },
+    });
+  render(
+    <MemoryRouter>
+      <BranchPage />
+    </MemoryRouter>,
+  );
+  fireEvent.mouseDown(screen.getByRole('combobox'));
+  fireEvent.click(await screen.findByText('模拟试点 · 已配置'));
+  await screen.findByText('检查更新');
+}
+test('正式运营仅提供差异检查和增量升级，查看差异不写入数据', async () => {
+  await openOffice('LIVE');
+  expect(screen.queryByText('重新初始化')).toBeNull();
+  expect(screen.queryByText('转为正式运营')).toBeNull();
+  vi.mocked(request.get).mockResolvedValueOnce({
+    data: { revision: 9, latest: 2, changes: ['财务 新增权限 cost.read'], blockers: [], digest: 'signed' },
+  });
+  fireEvent.click(screen.getByText('检查更新'));
+  await screen.findByText('财务 新增权限 cost.read');
+  expect(request.post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('增量升级'));
+  vi.mocked(request.post).mockResolvedValueOnce({ data: { revision: 10 } });
+  fireEvent.click(await screen.findByRole('button', { name: /OK|确\s*定/ }));
+  await waitFor(() =>
+    expect(request.post).toHaveBeenCalledWith('/v1/branches/test/upgrade', {
+      revision: 9,
+      confirmed: true,
+      digest: 'signed',
+    }),
+  );
+});
+test('试运行显示影响范围，确认编码不符或存在关联业务时不能重置', async () => {
+  await openOffice('TRIAL');
+  const plan = {
+    revision: 9,
+    code: 'TEST06',
+    token: 'one',
+    expires: 123,
+    summary: { tables: 10, records: 21, items: 5, documents: 2, grants: 3 },
+    blockers: ['存在案件'],
+  };
+  vi.mocked(request.post).mockResolvedValueOnce({ data: plan });
+  fireEvent.click(screen.getByText('重新初始化'));
+  await screen.findByText('存在案件');
+  expect(screen.getByText(/21 条记录/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('确认分所编码'), { target: { value: 'TEST06' } });
+  expect(screen.getByRole('button', { name: '备份并重新初始化' })).toBeDisabled();
+  expect(request.post).toHaveBeenCalledTimes(1);
+});
+test('手动输入匹配的分所编码后才可用本次预览凭证重置', async () => {
+  await openOffice('TRIAL');
+  const plan = {
+    revision: 9,
+    code: 'TEST06',
+    token: 'test-token',
+    expires: 123,
+    summary: { tables: 10, records: 2, items: 5, documents: 2, grants: 3 },
+    blockers: [],
+  };
+  vi.mocked(request.post)
+    .mockResolvedValueOnce({ data: plan })
+    .mockResolvedValueOnce({ data: { revision: 10 } });
+  fireEvent.click(screen.getByText('重新初始化'));
+  const input = await screen.findByLabelText('确认分所编码');
+  const submit = screen.getByRole('button', { name: '备份并重新初始化' });
+  fireEvent.change(input, { target: { value: 'OTHER' } });
+  expect(submit).toBeDisabled();
+  fireEvent.change(input, { target: { value: 'TEST06' } });
+  expect(submit).toBeEnabled();
+  fireEvent.click(submit);
+  await waitFor(() =>
+    expect(request.post).toHaveBeenCalledWith('/v1/branches/test/reset', {
+      revision: 9,
+      confirmed: true,
+      code: 'TEST06',
+      token: 'test-token',
+      expires: 123,
+    }),
+  );
+});

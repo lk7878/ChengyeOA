@@ -333,6 +333,11 @@ export default (app: Application) => {
   router.get('/api/v1/branches', requireOrganizationSuperAdmin, controller.organization.branchList);
   router.get('/api/v1/branches/:id/preview', requireOrganizationSuperAdmin, controller.organization.branchPreview);
   router.post('/api/v1/branches/:id/install', requireOrganizationSuperAdmin, requirePermission('organization.create'), controller.organization.branchInstall);
+  router.get('/api/v1/branches/:id/updates', requireOrganizationSuperAdmin, requirePermission('organization.create'), controller.organization.branchUpdates);
+  router.post('/api/v1/branches/:id/reset-preview', requireOrganizationSuperAdmin, requirePermission('organization.create'), controller.organization.branchResetPreview);
+  router.post('/api/v1/branches/:id/upgrade', requireOrganizationSuperAdmin, requirePermission('organization.create'), controller.organization.branchUpgrade);
+  router.post('/api/v1/branches/:id/reset', requireOrganizationSuperAdmin, requirePermission('organization.create'), controller.organization.branchReset);
+  router.post('/api/v1/branches/:id/activate', requireOrganizationSuperAdmin, requirePermission('organization.create'), controller.organization.branchActivate);
   router.post('/api/v1/branches/:id/configure', requireOrganizationSuperAdmin, controller.organization.branchConfigure);
   router.post('/api/v1/branches/statement', requireOrganizationSuperAdmin, controller.organization.branchIngest);
   router.get('/api/v1/branches/report', requirePermission('cost.read'), controller.organization.branchReport);

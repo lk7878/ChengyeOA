@@ -5,7 +5,8 @@ import { requireCaseAccess } from '../../app/application/case/case-scope';
 import { localApprovers } from '../../app/application/branches/route';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID as key, createHmac } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
+import { randomUUID as key, createHmac, createDecipheriv, randomBytes } from 'node:crypto';
 import { clearTestApplicationData, createTestPrisma } from '../helpers/test-database';
 import { AuthorizationContextLoader } from '../../app/application/authorization/authorization-context-loader';
 import { BranchService } from '../../app/application/branches/service';
@@ -54,9 +55,13 @@ async function user(organizationId: string, name: string, type = 'ADMIN') {
   ).id;
 }
 test('分所开通、分岗、库存、审批、付款、智慧办案月结与调离', async (t) => {
+  const oldKey = process.env.MFA_ENCRYPTION_KEY_V1;
+  process.env.MFA_ENCRYPTION_KEY_V1 = randomBytes(32).toString('base64');
   const old = process.env.SMART_CASE_CLIENT_SECRET;
   process.env.SMART_CASE_CLIENT_SECRET = key();
   t.after(async () => {
+    if (oldKey === undefined) delete process.env.MFA_ENCRYPTION_KEY_V1;
+    else process.env.MFA_ENCRYPTION_KEY_V1 = oldKey;
     if (old === undefined) delete process.env.SMART_CASE_CLIENT_SECRET;
     else process.env.SMART_CASE_CLIENT_SECRET = old;
     await clearTestApplicationData(db);
@@ -177,6 +182,7 @@ test('分所开通、分岗、库存、审批、付款、智慧办案月结与�
       input,
     };
   }
+  const trial = await office('模拟试运行分所');
   await new CaseNumberingService(db, admin).save({
     version: 0,
     prefix: 'CY',
@@ -185,6 +191,7 @@ test('分所开通、分岗、库存、审批、付款、智慧办案月结与�
     branches: [
       { organizationId: a.id, code: 'AA' },
       { organizationId: b.id, code: 'BB' },
+      { organizationId: trial.id, code: 'TT' },
     ],
   });
   const A = await setup(a.id, dept),
@@ -438,4 +445,116 @@ test('分所开通、分岗、库存、审批、付款、智慧办案月结与�
   const former = await auth(A.lawyer);
   assert.equal(former.permissionCodes.includes('menu.smart_case'), false);
   assert.equal(former.permissionCodes.includes('case.read'), false);
+  await t.test('已有案件、财务记录或账单禁止重置，不能操作总所', async () => {
+    await assert.rejects(svc.resetPreview(hq.id));
+    const plan = await svc.resetPreview(a.id);
+    assert.ok(plan.blockers.includes('存在案件') && plan.blockers.includes('存在财务成本'));
+    await assert.rejects(svc.maintain(a.id, 'reset', { ...plan, confirmed: true }), /案件/);
+  });
+  await install(trial.id, 2, 0);
+  const T = await setup(trial.id, '');
+  const read = () => svc.preview(trial.id);
+  const initial = await read();
+  const branchA = await db.branchProfile.findUniqueOrThrow({ where: { organizationId: a.id } });
+  const ts = initial.structure as any;
+  const ct = await db.collabTable.findFirstOrThrow({ where: { baseId: T.cases, source: 'CASES' } });
+  const data = await db.collabRecord.create({
+    data: { tableId: ts.expense, createdBy: root, updatedBy: root, ownerId: root, values: { note: '测试费用' } },
+  });
+  await t.test('检查与增量更新保留自定义列、业务记录和人员，重复执行无变化', async () => {
+    const clean = await svc.updates(trial.id);
+    assert.deepEqual(clean.blockers, []);
+    assert.deepEqual(clean.changes, []);
+    const untouched = await db.collabTable.findFirstOrThrow({ where: { baseId: ts.bases.CUSTOMERS } });
+    await db.collabTable.update({ where: { id: untouched.id }, data: { name: '留存工作表', source: 'CUSTOM' } });
+    const f = await db.collabField.findFirstOrThrow({ where: { tableId: ct.id } });
+    await db.collabField.delete({ where: { id: f.id } });
+    const custom = await db.collabField.create({ data: { tableId: ct.id, name: '本所自定义', type: 'TEXT' } });
+    await db.rolePermission.deleteMany({
+      where: { roleId: ts.roles.finance, permission: { code: 'cost.read' } },
+    });
+    const plan = await svc.updates(trial.id);
+    assert.ok(plan.changes.some((v) => v.includes('新增业务记录表')));
+    assert.ok(plan.changes.some((v) => v.includes(f.name)));
+    assert.ok(plan.changes.some((v) => v.includes('cost.read')));
+    await assert.rejects(svc.maintain(trial.id, 'upgrade', { ...clean, confirmed: true }), /差异/);
+    await svc.maintain(trial.id, 'upgrade', { ...plan, confirmed: true });
+    assert.equal(await db.collabTable.count({ where: { baseId: ts.bases.CUSTOMERS, source: 'CUSTOMERS' } }), 1);
+    assert.equal((await db.collabTable.findUniqueOrThrow({ where: { id: untouched.id } })).name, '留存工作表');
+    assert.deepEqual((await read()).settings, initial.settings);
+    assert.deepEqual(await db.collabRecord.findUnique({ where: { id: data.id } }), data);
+    assert.deepEqual(await db.collabField.findUnique({ where: { id: custom.id } }), custom);
+    const again = await svc.updates(trial.id);
+    assert.deepEqual(again.changes, []);
+    assert.equal((await svc.maintain(trial.id, 'upgrade', { ...again, confirmed: true })).repeated, true);
+  });
+  await t.test('重置需二次确认、影响范围稳定，先备份、再重建，保留人员与其他分所', async () => {
+    assert.equal(initial.mode, 'TRIAL');
+    const stock = new StockService(db, await auth(T.front));
+    await stock.createItem(T.base, { name: '虚拟固体胶', specification: '10g', unit: '支' });
+    const plan = await svc.resetPreview(trial.id);
+    assert.deepEqual(plan.blockers, []);
+    assert.equal(plan.summary.items, 1);
+    await assert.rejects(svc.maintain(trial.id, 'reset', { ...plan, confirmed: true, code: 'wrong' }), /编码/);
+    await assert.rejects(svc.maintain(trial.id, 'reset', { ...plan, confirmed: true, expires: 1 }), /过期/);
+    await db.collabRecord.update({ where: { id: data.id }, data: { values: { note: '新测试费用' } } });
+    await assert.rejects(svc.maintain(trial.id, 'reset', { ...plan, confirmed: true }), /影响范围/);
+    assert.equal(await db.branchBackup.count(), 0);
+    const original = await db.collabBase.findUniqueOrThrow({ where: { id: T.base } });
+    const conflict = await db.collabBase.create({
+      data: { workspaceId: original.workspaceId, name: '试运行归档-' + original.id },
+    });
+    const fail = { ...(await svc.resetPreview(trial.id)), confirmed: true };
+    await assert.rejects(svc.maintain(trial.id, 'reset', fail), { code: 'P2002' });
+    assert.equal(await db.branchBackup.count(), 0);
+    assert.equal((await db.collabRecord.findUniqueOrThrow({ where: { id: data.id } })).archived, false);
+    assert.deepEqual((await read()).settings, initial.settings);
+    await db.collabBase.delete({ where: { id: conflict.id } });
+    const execute = { ...(await svc.resetPreview(trial.id)), confirmed: true };
+    const result = await svc.maintain(trial.id, 'reset', execute);
+    const backup = await db.branchBackup.findUniqueOrThrow({ where: { id: result.backupId } });
+    assert.equal(backup.organizationId, trial.id);
+    assert.ok(!Buffer.from(backup.ciphertext).includes('新测试费用'));
+    const packed = Buffer.from(backup.ciphertext);
+    const k = createHmac('sha256', Buffer.from(process.env.MFA_ENCRYPTION_KEY_V1!, 'base64'))
+      .update('chengye-oa:branch:backup:v1')
+      .digest();
+    const dec = createDecipheriv('aes-256-gcm', k, packed.subarray(0, 12));
+    dec.setAAD(Buffer.from(backup.id));
+    dec.setAuthTag(packed.subarray(12, 28));
+    const before = JSON.parse(
+      gunzipSync(Buffer.concat([dec.update(packed.subarray(28)), dec.final()])).toString(),
+    );
+    assert.equal(before.records.find((r: { id: string }) => r.id === data.id).values.note, '新测试费用');
+    assert.deepEqual(before.profile.settings, initial.settings);
+    assert.equal(before.inventory[0].name, '虚拟固体胶');
+    await assert.rejects(svc.maintain(trial.id, 'reset', execute), /刷新/);
+    const fresh = await read();
+    assert.equal(fresh.people.length, initial.people.length);
+    assert.deepEqual(fresh.settings, {});
+    assert.notEqual((fresh.structure as any).bases.INVENTORY_ITEMS, T.base);
+    assert.equal(
+      await db.inventoryItem.count({ where: { baseId: (fresh.structure as any).bases.INVENTORY_ITEMS } }),
+      0,
+    );
+    assert.equal((await db.collabRecord.findUniqueOrThrow({ where: { id: data.id } })).archived, true);
+    assert.equal((await auth(T.front)).permissionCodes.includes('inventory.manage'), false);
+    await assert.rejects(stock.list(T.base));
+    assert.deepEqual(await db.branchProfile.findUnique({ where: { organizationId: a.id } }), branchA);
+    assert.deepEqual((await svc.updates(trial.id)).changes, []);
+  });
+  await t.test('正式运营只允许增量维护，禁止重置', async () => {
+    const fresh = await read();
+    await svc.configure(trial.id, { ...T.input, revision: fresh.revision });
+    const plan = await svc.resetPreview(trial.id);
+    await svc.maintain(trial.id, 'activate', { confirmed: true, revision: plan.revision, code: trial.code });
+    const live = await read();
+    assert.equal(live.mode, 'LIVE');
+    await assert.rejects(svc.resetPreview(trial.id), /正式运营/);
+    await assert.rejects(
+      svc.maintain(trial.id, 'reset', { ...plan, confirmed: true, revision: live.revision }),
+      /正式运营/,
+    );
+    assert.deepEqual((await svc.updates(trial.id)).changes, []);
+  });
 });

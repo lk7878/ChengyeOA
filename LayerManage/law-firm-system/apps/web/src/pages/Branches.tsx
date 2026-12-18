@@ -7,6 +7,8 @@ import {
   Col,
   Form,
   InputNumber,
+  Input,
+  Modal,
   Popconfirm,
   Row,
   Select,
@@ -32,6 +34,9 @@ type Info = {
   statementUrl?: string;
 };
 type Preview = {
+  mode: 'TRIAL' | 'LIVE' | null;
+  name: string;
+  code: string;
   id: string;
   revision: number;
   template: number;
@@ -48,6 +53,194 @@ const get = async <T,>(path: string) => (await request.get<ApiResponse<T>>(api +
 const post = async <T,>(path: string, data: unknown) =>
   (await request.post<ApiResponse<T>>(api + path, data)).data;
 
+type UpdatePlan = { revision: number; changes: string[]; blockers: string[]; digest: string; latest: number };
+type ResetPlan = {
+  changes: string[];
+  revision: number;
+  name: string;
+  code: string;
+  blockers: string[];
+  token: string;
+  expires: number;
+  summary: { tables: number; records: number; items: number; documents: number; grants: number };
+};
+function Maintenance({
+  preview,
+  busy,
+  spin,
+  reload,
+}: {
+  preview: Preview;
+  busy: boolean;
+  spin: (value: boolean) => void;
+  reload: () => void;
+}) {
+  const [plan, setPlan] = useState<UpdatePlan>();
+  const [reset, setReset] = useState<ResetPlan>();
+  const [dialog, show] = useState<'reset' | 'activate'>();
+  const [code, type] = useState('');
+
+  const trial = preview.mode === 'TRIAL';
+  const path = '/' + preview.id + '/';
+  async function run(action: 'updates' | 'upgrade' | 'reset-preview' | 'reset' | 'activate') {
+    if (busy) return;
+    spin(true);
+    try {
+      if (action === 'updates') {
+        setPlan(undefined);
+        const result = await get<UpdatePlan>(path + action);
+        if (result.revision !== preview.revision) {
+          message.warning('分所配置已变化，请刷新配置');
+          return;
+        }
+        setPlan(result);
+        return;
+      }
+      if (action === 'reset-preview') {
+        const result = await post<ResetPlan>(path + action, {});
+        if (result.revision !== preview.revision || result.code !== preview.code) {
+          message.warning('分所配置已变化，请刷新配置');
+          return;
+        }
+        type('');
+        setReset(result);
+        show('reset');
+        return;
+      }
+      const result = await post<{ backupId?: string }>(path + action, {
+        revision: preview.revision,
+        confirmed: true,
+        ...(action === 'upgrade'
+          ? { digest: plan?.digest }
+          : action === 'reset'
+            ? { code, token: reset?.token, expires: reset?.expires }
+            : { code }),
+      });
+      if (result.backupId) {
+        Modal.success({
+          title: '已重新初始化，请重新配置岗位和审批人',
+          content: '加密备份编号 ' + result.backupId,
+        });
+      } else message.success(action === 'upgrade' ? '增量升级完成' : '已转正式运营，重新初始化已锁定');
+      show(undefined);
+      reload();
+    } catch {
+      if (action === 'reset') show(undefined);
+      if (action === 'upgrade') setPlan(undefined);
+    } finally {
+      spin(false);
+    }
+  }
+  return (
+    <div style={{ marginBottom: 16 }}>
+      <Space wrap>
+        <Tag color={trial ? 'orange' : 'green'}>{trial ? '试运行' : '正式运营'}</Tag>
+        <Button disabled={busy} onClick={() => run('updates')}>
+          检查更新
+        </Button>
+        {trial && (
+          <>
+            <Button
+              disabled={busy || !preview.settings.members}
+              onClick={() => {
+                type('');
+                show('activate');
+              }}
+            >
+              转为正式运营
+            </Button>
+            <Button danger disabled={busy} onClick={() => run('reset-preview')}>
+              重新初始化
+            </Button>
+          </>
+        )}
+      </Space>
+      {plan && (
+        <Alert
+          style={{ marginTop: 12 }}
+          type={plan.blockers.length ? 'warning' : 'info'}
+          showIcon
+          message={
+            plan.changes.length || plan.latest > preview.template
+              ? '待升级至第 ' + plan.latest + ' 版'
+              : plan.blockers.length
+                ? '请先核对配置'
+                : '已是最新版本，无需升级'
+          }
+          description={
+            <>
+              {plan.blockers.map((x) => (
+                <div key={x}>{x}</div>
+              ))}
+              {plan.changes.map((x) => (
+                <div key={x}>{x}</div>
+              ))}
+              {!plan.blockers.length && (plan.changes.length > 0 || plan.latest > preview.template) && (
+                <Popconfirm
+                  title="确认补齐以上配置？新增权限对已有岗位成员生效。"
+                  onConfirm={() => run('upgrade')}
+                >
+                  <Button disabled={busy} type="primary">
+                    增量升级
+                  </Button>
+                </Popconfirm>
+              )}
+            </>
+          }
+        />
+      )}
+
+      <Modal
+        open={!!dialog}
+        title={(dialog === 'reset' ? '重新初始化' : '转为正式运营') + ' · ' + preview.name}
+        onCancel={() => show(undefined)}
+        closable={!busy}
+        maskClosable={false}
+        cancelButtonProps={{ disabled: busy }}
+        cancelText="取消"
+        confirmLoading={busy}
+        okText={dialog === 'reset' ? '备份并重新初始化' : '确认转为正式运营'}
+        okButtonProps={{
+          danger: dialog === 'reset',
+          disabled:
+            !code || code !== preview.code || (dialog === 'reset' && (!reset || reset.blockers.length > 0)),
+        }}
+        onOk={() => dialog && run(dialog)}
+      >
+        {dialog === 'reset' && reset ? (
+          <>
+            <Alert
+              type="warning"
+              message="仅用于试运行。先加密备份，再归档标准台账及其中的自定义内容，重建最新模板。"
+            />
+            <p>
+              涉及 {reset.summary.tables} 张在用表、{reset.summary.records} 条记录（含归档）、
+              {reset.summary.items} 个物品、{reset.summary.documents} 张库存单据。将撤销本次开通的{' '}
+              {reset.summary.grants} 项授权，清空审批与智慧办案配置。
+            </p>
+            <p>保留组织、岗位、员工、账号、编号规则及独立业务数据。预览有效期为 5 分钟。</p>
+            {reset.changes?.map((x) => <div key={x}>{x}</div>)}
+            {reset.blockers.map((x) => (
+              <Alert key={x} type="error" message={x} />
+            ))}
+          </>
+        ) : (
+          <p>正式运营后只能增量升级，不能恢复试运行或重新初始化。请先完成业务验收。</p>
+        )}
+        <p>
+          请输入分所编码 <strong>{preview.code}</strong> 确认
+        </p>
+        <Input
+          aria-label="确认分所编码"
+          disabled={busy}
+          autoComplete="off"
+          value={code}
+          onChange={(e) => type(e.target.value)}
+        />
+      </Modal>
+    </div>
+  );
+}
 export function BranchPage() {
   const [info, setInfo] = useState<Info>(),
     [id, choose] = useState(''),
@@ -132,6 +325,15 @@ export function BranchPage() {
       </Space>
       {info && preview && preview.id === id && (
         <Card style={{ marginTop: 16 }} title={'模板版本 ' + preview.template + ' / ' + info.latest}>
+          {preview.mode && (
+            <Maintenance
+              key={id + '-' + preview.revision}
+              preview={preview}
+              busy={busy}
+              spin={spin}
+              reload={() => refresh((v) => v + 1)}
+            />
+          )}
           {preview.warnings.map((w) => (
             <Alert key={w} type="warning" showIcon message={w} />
           ))}
@@ -151,11 +353,15 @@ export function BranchPage() {
                 </p>
               ))}
               <p>{info.modules.join('、')}</p>
-              <Popconfirm title="确认应用以上变更？" onConfirm={() => save('install')}>
-                <Button type="primary" loading={busy} disabled={preview.blocked}>
-                  应用模板至第 {info.latest} 版
-                </Button>
-              </Popconfirm>
+              {preview.template > 0 ? (
+                <p>请点击“检查更新”，核对差异后增量升级。</p>
+              ) : (
+                <Popconfirm title="确认应用以上变更？" onConfirm={() => save('install')}>
+                  <Button type="primary" loading={busy} disabled={preview.blocked}>
+                    应用模板至第 {info.latest} 版
+                  </Button>
+                </Popconfirm>
+              )}
             </>
           ) : (
             <Form layout="vertical" form={form} disabled={busy}>

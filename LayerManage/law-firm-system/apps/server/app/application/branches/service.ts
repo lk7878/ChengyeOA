@@ -5,6 +5,7 @@ import { check } from '../../domain/workflow/schema';
 import { SMART_CASE_ROLE_CODE, SMART_CASE_PERMISSION } from '../../domain/smart-case/access-role';
 import {
   createLedgers,
+  ensurePosts,
   createStructure,
   json,
   latest,
@@ -16,6 +17,7 @@ import {
   templates,
   Tx,
 } from './template';
+import { inspect, impact, retire } from './maintenance';
 import { primaryOffice } from './scope';
 import { effectiveUserRoleWhere } from '../authorization/effective-user-role';
 
@@ -183,6 +185,9 @@ export class BranchService {
       revision: p?.revision ?? 0,
       template: p?.template ?? 0,
       settings,
+      mode: p?.mode ?? null,
+      code: org.code,
+      name: org.name,
       people,
       headOffice,
       warnings,
@@ -216,7 +221,13 @@ export class BranchService {
             409,
           );
         const structure = old ? (old.structure as unknown as Structure) : await createStructure(tx, org);
-        if (input.target >= 2) {
+        if (old) {
+          const plan = await inspect(tx, org, old);
+          check(!plan.blockers.length, plan.blockers.join('、'), 409);
+          check(old.template === 1 && input.target === 2, '请先检查更新并确认增量升级', 409);
+          await ensurePosts(tx, org, structure);
+        }
+        if (input.target >= 2 && !structure.root) {
           check(
             !(await tx.collabWorkspace.count({ where: { organizationId: id, moduleParentId: null } })),
             '已存在独立工作区，请先核对',
@@ -227,7 +238,7 @@ export class BranchService {
         const data = { template: input.target, structure: json(structure), updatedBy: this.actor.userId };
         const saved = await tx.branchProfile.upsert({
           where: { organizationId: id },
-          create: { ...data, organizationId: id, settings: {} },
+          create: { ...data, organizationId: id, settings: {}, mode: 'TRIAL' },
           update: { ...data, revision: { increment: 1 } },
         });
         await audit(tx, this.actor.userId, id, 'BRANCH_INSTALL', {
@@ -237,6 +248,113 @@ export class BranchService {
           structure,
         });
         return { revision: saved.revision, repeated: false };
+      },
+      { isolationLevel: 'Serializable', timeout: 60000 },
+    );
+  }
+  async updates(id: string) {
+    return this.db.$transaction(
+      async (tx) => {
+        const org = await organization(tx, id);
+        const p = await tx.branchProfile.findUnique({ where: { organizationId: id } });
+        check(p, '请先初始化分所', 409);
+        const { changes, blockers, digest } = await inspect(tx, org, p);
+        return { changes, blockers, digest, revision: p.revision, latest };
+      },
+      { isolationLevel: 'RepeatableRead', timeout: 30000 },
+    );
+  }
+  async resetPreview(id: string) {
+    return this.db.$transaction(
+      async (tx) => {
+        const org = await organization(tx, id);
+        const p = await tx.branchProfile.findUnique({ where: { organizationId: id } });
+        check(p, '请先初始化分所', 409);
+        return { ...(await impact(tx, org, p, this.actor.userId)).preview, revision: p.revision };
+      },
+      { isolationLevel: 'RepeatableRead', timeout: 30000 },
+    );
+  }
+  async maintain(
+    id: string,
+    action: 'upgrade' | 'reset' | 'activate',
+    input: {
+      confirmed: boolean;
+      revision: number;
+      code?: string;
+      expires?: number;
+      token?: string;
+      digest?: string;
+    },
+  ) {
+    check(input?.confirmed === true, '请确认本次操作');
+    return this.db.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM organization WHERE id=${id} FOR UPDATE`;
+        const org = await organization(tx, id);
+        const p = await tx.branchProfile.findUnique({ where: { organizationId: id } });
+        check(p && p.revision === input.revision, '分所配置已更新，请刷新', 409);
+        const actor = this.actor.userId;
+        const data: Prisma.BranchProfileUpdateInput = { revision: { increment: 1 }, updatedBy: actor };
+        let backupId: string | undefined;
+        let changes: string[] = [];
+        if (action === 'reset') {
+          check(
+            !!org.code && input.code === org.code && Number.isSafeInteger(input.expires),
+            '请核对分所编码与重置确认',
+          );
+          const { backup, preview } = await impact(tx, org, p, actor, input.expires);
+          check(!preview.blockers.length, preview.blockers.join('、'), 409);
+          check(input.token === preview.token, '影响范围已变化，请重新预览', 409);
+          changes = preview.changes;
+          backupId = await retire(tx, actor, backup);
+          const s = p.structure as unknown as Structure;
+          s.bases = {};
+          delete s.expense;
+          await ensurePosts(tx, org, s);
+          await createLedgers(tx, this.actor, org, s);
+          data.structure = json(s);
+          data.settings = {};
+          data.template = latest;
+        } else {
+          const plan = await inspect(tx, org, p);
+          check(!plan.blockers.length, plan.blockers.join('、'), 409);
+          changes = plan.changes;
+          if (action === 'activate') {
+            check(p.mode === 'TRIAL' && !!org.code && input.code === org.code, '请核对分所状态和编码', 409);
+            check(
+              (p.settings as unknown as Settings).members && p.template === latest && !changes.length,
+              '请先完成升级和岗位配置',
+              409,
+            );
+            data.mode = 'LIVE';
+          } else {
+            check(action === 'upgrade' && input.digest === plan.digest, '差异已变化，请重新检查更新', 409);
+            if (!changes.length && p.template === latest) return { revision: p.revision, repeated: true };
+            const { s, fields } = plan;
+            await ensurePosts(tx, org, s);
+            await createLedgers(tx, this.actor, org, s, plan.missingTables);
+            if (fields.length) {
+              await tx.collabField.createMany({ data: fields });
+              await tx.collabTable.updateMany({
+                where: { id: { in: fields.map((f) => f.tableId) } },
+                data: { schemaVersion: { increment: 1 } },
+              });
+            }
+            data.structure = json(s);
+            data.template = latest;
+          }
+        }
+        const saved = await tx.branchProfile.update({ where: { organizationId: id }, data });
+        await audit(tx, actor, id, 'BRANCH_' + action.toUpperCase(), {
+          backupId,
+          changes,
+          revision: saved.revision,
+          from: p.template,
+          to: saved.template,
+          mode: saved.mode,
+        });
+        return { revision: saved.revision, backupId, repeated: false };
       },
       { isolationLevel: 'Serializable', timeout: 60000 },
     );
