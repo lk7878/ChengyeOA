@@ -1,3 +1,4 @@
+import { approvalOverview } from './employee-approval-handover';
 import { Prisma } from '@prisma/client';
 
 export async function employeeHandoverBlockers(tx: Prisma.TransactionClient, employeeId: string) {
@@ -28,7 +29,10 @@ export async function employeeOffboardingOverview(tx: Prisma.TransactionClient, 
     tx.collabAttachment.count({ where: { ownerId: account.id } }), tx.collabRule.count({ where: { ownerId: account.id } }),
     tx.approvalAttachment.count({ where: { ownerUserId: account.id } }), tx.payrollBatch.count({ where: { ownerUserId: account.id } }),
   ]) : Array<number>(8).fill(0);
-  return { blockers, counts: blockerCounts(blockers), account, suggestedRecipient,
+  const approvals = account ? await approvalOverview(tx, account.id) : null;
+  const counts = blockerCounts(blockers);
+  if (approvals && (approvals.items.length || approvals.manual.length)) counts.approvals = approvals.items.length + approvals.manual.length;
+  return { blockers, counts, approvals, account, suggestedRecipient,
     recipientHint: suggestedRecipient ? '已默认选择主职部门负责人，请确认接收人。' : '主职部门未配置可接收材料的负责人账号，请指定接收人或先完善部门负责人。',
     resources: Object.fromEntries(['documents', 'workspaces', 'views', 'records', 'attachments', 'rules', 'approvalAttachments', 'payrollBatches'].map((key, index) => [key, resources[index]])),
   };

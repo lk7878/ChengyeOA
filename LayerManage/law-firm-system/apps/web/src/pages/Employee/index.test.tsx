@@ -9,7 +9,7 @@ import EmployeePage from './index';
 
 vi.mock('@/features/master-data/api', () => ({ masterDataApi: {
   organizations: { options: vi.fn() }, positions: { list: vi.fn() },
-  employees: { offboarding: vi.fn(), suspendAccount: vi.fn(), list: vi.fn(), detail: vi.fn(), create: vi.fn(), update: vi.fn(), formalize: vi.fn(), leave: vi.fn(), transferPrimary: vi.fn(), addAssignment: vi.fn(), endAssignment: vi.fn(), bindAccount: vi.fn(), unbindAccount: vi.fn(), remove: vi.fn() },
+  employees: { offboarding: vi.fn(), handoverApprovals: vi.fn(), suspendAccount: vi.fn(), list: vi.fn(), detail: vi.fn(), create: vi.fn(), update: vi.fn(), formalize: vi.fn(), leave: vi.fn(), transferPrimary: vi.fn(), addAssignment: vi.fn(), endAssignment: vi.fn(), bindAccount: vi.fn(), unbindAccount: vi.fn(), remove: vi.fn() },
   professionalTeams: { list: vi.fn() },
 } }));
 vi.mock('@/api/user', () => ({ userApi: { list: vi.fn() } }));
@@ -65,6 +65,16 @@ test('opens employee details and exposes protected lifecycle commands', async ()
   fireEvent.click(screen.getByRole('button', { name: '办理离职' }));
   expect(screen.getByText('确认交接完成后才能提交离职')).toBeInTheDocument();
   expect(screen.getAllByRole('button', { name: 'OK' }).some(button => button.hasAttribute('disabled'))).toBe(true);
+});
+
+test('changing the primary post prompts the operator to review retained access before submission', async () => {
+  render(<MemoryRouter><EmployeePage /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: '查看张律师' }));
+  fireEvent.click(await screen.findByRole('tab', { name: '任职关系' }));
+  fireEvent.click(await screen.findByRole('button', { name: '调动主职' }));
+  const warning = await screen.findByText('调岗后请复核账号权限');
+  expect(warning.closest('[role="alert"]')).toHaveTextContent('原角色和单独授权会保留');
+  expect(masterDataApi.employees.transferPrimary).not.toHaveBeenCalled();
 });
 
 test('unbinds the selected account using the current employee version', async () => {
@@ -155,6 +165,27 @@ test('handover checklist displays the exact blocking case and prevents deletion'
   expect(await screen.findByRole('link', { name: /CA-001.*待移交案件.*待处理/ })).toHaveAttribute('href', '/cases/case-1');
   expect(screen.getByRole('button', { name: '确认删除' })).toBeDisabled();
   expect(masterDataApi.employees.remove).not.toHaveBeenCalled();
+});
+
+test('approval handover requires a separate explicit choice before suspending the account', async () => {
+  useAuthStore.setState({ authorization: { ...useAuthStore.getState().authorization!, isSystemSuperAdmin: true } });
+  const overview = { account: { id: 'old', username: 'zhang', status: 'ENABLED' }, counts: {}, resources: {},
+    suggestedRecipient: { userId: 'manager-user', employeeId: 'manager', name: '部门负责人', username: 'manager', organizationName: '总所' },
+    recipientHint: '请核对', blockers: { cases: [], leads: [], subordinates: [], organizations: [], teams: [] } };
+  vi.mocked(masterDataApi.employees.offboarding).mockResolvedValueOnce({ code: 200, message: 'success', data: { ...overview,
+    counts: { approvals: 1 }, approvals: { items: ['盘点审核 · PD-01'], manual: [], revision: 'first', excluded: ['old'] } } });
+  vi.mocked(masterDataApi.employees.handoverApprovals).mockResolvedValue({ code: 200, message: 'success', data: overview });
+  render(<MemoryRouter><EmployeePage /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: '删除张律师' }));
+  await screen.findByText('盘点审核 · PD-01');
+  expect(screen.getByRole('button', { name: '暂停账号使用' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '确认交接审批职责' })).toBeDisabled();
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: '审批接手人' }));
+  fireEvent.click((await screen.findAllByText('部门负责人 · manager')).at(-1)!);
+  fireEvent.click(screen.getByRole('button', { name: '确认交接审批职责' }));
+  await waitFor(() => expect(masterDataApi.employees.handoverApprovals).toHaveBeenCalledWith(expect.any(String),
+    expect.objectContaining({ recipientUserId: 'manager-user', revision: 'first', confirmed: true })));
+  await waitFor(() => expect(screen.getByRole('button', { name: '暂停账号使用' })).toBeEnabled());
 });
 
 test('offboarding pauses the account before allowing departure and defaults the material recipient to the department manager', async () => {

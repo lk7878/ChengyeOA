@@ -194,7 +194,7 @@ export class StockService {
       if(input.kind==='RECEIPT'){claimantId=String(input.claimantId??this.actor.userId);check((await this.buyers(baseId,tx)).some(u=>u.id===claimantId),'请选择已任职且可申请报销的采购经办人');}
       let reviewerId:string|null=null;
       if(input.kind==='COUNT') {
-        const policies=await tx.officePolicy.findMany({where:{enabled:true,suppliesBaseId:baseId}});
+        const policies=await tx.$queryRaw<{ reviewerId: string }[]>`SELECT "reviewerId" FROM office_policy WHERE enabled AND "suppliesBaseId"=${baseId} FOR SHARE`;
         const reviewers=[...new Set(policies.map(p=>p.reviewerId))];check(reviewers.length===1,'请先为该库存设置唯一的行政审核人');reviewerId=reviewers[0];
         const reviewer=await new AuthorizationContextLoader(tx).load(reviewerId);new AuthorizationService().requireAction(reviewer,'approval.process');
         check(reviewerId!==this.actor.userId,'盘点人不能审核自己的盘点，请其他库存人员发起');
@@ -216,6 +216,7 @@ export class StockService {
     return this.db.$transaction(async tx=>{
       const initial=await tx.stockDocument.findUnique({where:{id}});check(initial,'盘点不存在',404);
       const base=await lockStock(tx,initial.baseId);check(base.inventoryManaged,'库存台账已停用');
+      await tx.$queryRaw`SELECT id FROM stock_document WHERE id=${id} FOR UPDATE`;
       const d=await tx.stockDocument.findUniqueOrThrow({where:{id}});
       check(d.kind==='COUNT'&&d.reviewerId===this.actor.userId&&d.createdBy!==this.actor.userId,'没有审核该盘点的权限',403);
       if(d.status=== (input.action==='APPROVE'?'APPROVED':'REJECTED'))return d;

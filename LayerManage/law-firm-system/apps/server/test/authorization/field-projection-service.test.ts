@@ -40,7 +40,7 @@ const employee = {
   idCard: '500000199001010000',
 };
 
-test('reads complete L2 and L3 values omits L4 and removes forbidden fields by default', async () => {
+test('masks employee identifiers by default and omits L4 and forbidden fields', async () => {
   const service = new FieldProjectionService();
   const audits: unknown[] = [];
   const [projected] = await service.projectRecords({
@@ -53,8 +53,10 @@ test('reads complete L2 and L3 values omits L4 and removes forbidden fields by d
 
   assert.equal(projected.id, employee.id);
   assert.equal(projected.name, employee.name);
-  assert.equal(projected.phone, employee.phone);
-  assert.equal(projected.email, employee.email);
+  assert.equal(projected.phone, '138****0000');
+  assert.equal(projected.email, 'a***@example.com');
+  assert.equal(projected.licenseNo, 'LIC***1234');
+  assert.deepEqual(projected.professionalDirections, employee.professionalDirections);
   assert.equal('idCard' in projected, false);
   assert.equal(audits.length, 1);
 

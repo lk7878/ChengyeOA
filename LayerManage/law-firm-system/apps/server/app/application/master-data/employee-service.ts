@@ -1,3 +1,4 @@
+import { requireApprovalsCleared, transferApprovals } from './employee-approval-handover';
 import { deletedUsername } from '../system/deleted-username';
 import { Employee, Prisma, PrismaClient } from '@prisma/client';
 import { transferEmployeeResources } from './employee-resource-transfer';
@@ -85,6 +86,7 @@ export class EmployeeService {
     const version = normalizeVersion(input.version);
     const data: Prisma.EmployeeUpdateManyMutationInput = { version: { increment: 1 } };
     if (input.name !== undefined) data.name = normalizeName(input.name);
+    if ([input.phone, input.email, input.licenseNo].some(v => typeof v === 'string' && v.includes('***'))) validationFailed();
     if (input.phone !== undefined) data.phone = normalizeRequiredText(input.phone, 5, 30);
     if (input.email !== undefined) data.email = normalizeEmail(input.email);
     if (input.idCard !== undefined) data.idCard = normalizeOptionalText(input.idCard, 100);
@@ -156,6 +158,22 @@ export class EmployeeService {
     return employeeOffboardingOverview(this.prisma, id);
   }
 
+  async handoverApprovals(id: string, input: { version: number; recipientUserId: string; revision: string; confirmed: true }) {
+    if (!this.authorizationContext.isSystemSuperAdmin) throw new MasterDataError('SUPER_ADMIN_REQUIRED', 403);
+    assertExactKeys(input, ['version', 'recipientUserId', 'revision', 'confirmed']);
+    if (input.confirmed !== true) validationFailed();
+    const version = normalizeVersion(input.version);
+    const recipient = normalizeRequiredText(input.recipientUserId, 1, 100);
+    const revision = normalizeRequiredText(input.revision, 64, 64);
+    await this.authorization.requireRecord(this.authorizationContext, 'employee', 'employee.leave', id);
+    await this.prisma.$transaction(async tx => {
+      const employee = await lockEmployee(tx, id);
+      if (employee.version !== version) versionConflict();
+      await transferApprovals(tx, id, this.actor.actorUserId, recipient, revision);
+    });
+    return this.offboarding(id);
+  }
+
   async suspendAccount(id: string, input: { version: number; confirmed: true }) {
     if (!this.authorizationContext.isSystemSuperAdmin) throw new MasterDataError('SUPER_ADMIN_REQUIRED', 403);
     assertExactKeys(input, ['version', 'confirmed']);
@@ -170,6 +188,7 @@ export class EmployeeService {
       if (account.id === this.actor.actorUserId) throw new MasterDataError('EMPLOYEE_DELETE_SELF', 409);
       await assertMutableUser(tx, account.id);
       if (account.status === 'DELETED') notFound();
+      await requireApprovalsCleared(tx, id);
       await tx.user.update({ where: { id: account.id }, data: { status: 'DISABLED', credentialVersion: { increment: 1 } } });
       await tx.authSession.updateMany({ where: { userId: account.id, revokedAt: null }, data: { revokedAt: new Date(), revokedReason: 'EMPLOYEE_OFFBOARDING_SUSPEND' } });
       await tx.employee.update({ where: { id }, data: { version: { increment: 1 } } });
@@ -326,6 +345,7 @@ async function endEmploymentTx(tx: Prisma.TransactionClient, before: Employee, l
   if (initialization?.superAdminUser.employeeId === id) throw new MasterDataError('TRUST_ROOT_PROTECTED', 409);
   const counts = blockerCounts(await employeeHandoverBlockers(tx, id));
   if (Object.values(counts).some(count => count > 0)) throw new MasterDataError('MASTER_DATA_IN_USE', 409, { employeeHandoverBlockers: counts });
+  await requireApprovalsCleared(tx, id);
   const now = deletedAt ?? new Date();
   await tx.employeeAssignment.updateMany({ where: { employeeId: id, endedAt: null }, data: { endedAt: now, version: { increment: 1 } } });
   await tx.professionalTeamMember.updateMany({ where: { employeeId: id, endedAt: null }, data: { endedAt: now, version: { increment: 1 } } });

@@ -16,6 +16,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Prisma, PrismaClient, WorkflowInstance } from '@prisma/client';
 import { AuthorizationContext, AuthorizationService } from '../authorization/authorization-service';
+import { routedIds } from '../master-data/employee-approval-handover';
 import { AuthorizationContextLoader } from '../authorization/authorization-context-loader';
 import { worksheetContext } from '../collaboration/worksheet-business-grants';
 import { CollaborationService } from '../collaboration/collaboration-service';
@@ -49,6 +50,22 @@ import {
 } from '../../domain/workflow/schema';
 
 type Tx = Prisma.TransactionClient;
+
+// A departure takes the opposite lock before checking the queue. Cover later nodes too.
+async function lockParticipants(tx: Tx, schema: WorkflowSchema, applicant?: string, selections: Values = {}, content: Values = {}) {
+  const ids = new Set<string>(applicant ? [applicant] : []);
+  for (const node of schema.nodes) {
+    for (const rule of recipientRules(node)) {
+      const values = rule.type === 'USER' ? rule.ids : rule.type === 'SELECT' ? selections[node.id]
+        : rule.type === 'FIELD' ? [content[rule.field!]] : [];
+      if (Array.isArray(values)) for (const id of values) if (typeof id === 'string' && id) ids.add(id);
+    }
+  }
+  if (!ids.size) return;
+  const active = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "user" WHERE id IN (${Prisma.join([...ids])})
+    AND status='ENABLED' ORDER BY id FOR SHARE`;
+  check(active.length === ids.size, '流程包含已停用或离职账号，请重新选择处理人');
+}
 const json = (x: unknown) => JSON.parse(JSON.stringify(x)) as Prisma.InputJsonValue;
 const str = (x: unknown, max = 100) => {
   check(typeof x === 'string' && x.trim().length > 0 && x.length <= max, '输入内容为空或过长');
@@ -107,6 +124,8 @@ export class WorkflowService {
       let old = id ? await tx.workflowDefinition.findUnique({ where: { id } }) : null;
       check(!old?.managedType, '业务审核流程由原业务规则生成，不允许修改', 403);
       if (id) check(old && old.revision === input.revision, '流程已被修改，请刷新后重试', 409);
+      if (input.publish) await lockParticipants(tx, input.schema);
+      else if (input.enabled && old?.published) await lockParticipants(tx, validateSchema(old.published));
       if (input.publish && old?.published) {
         const prior = await caseRefundField(tx, old.published as unknown as WorkflowSchema);
         if (prior) check((await caseRefundField(tx, input.schema))?.tableId === prior.tableId,
@@ -241,6 +260,7 @@ export class WorkflowService {
             check(old.requestHash === requestHash, '同一请求编号不能提交不同内容', 409);
             return old.id;
           }
+          await tx.$queryRaw`SELECT id FROM workflow_definition WHERE id=${input.definitionId} FOR SHARE`;
           const d = await tx.workflowDefinition.findFirst({
             where: { id: input.definitionId, enabled: true, version: { gt: 0 } },
           });
@@ -319,7 +339,7 @@ export class WorkflowService {
           if (original) selections._corrects = original.id;
           for (const [node, ids] of Object.entries(input.selections ?? {})) {
             check(
-              s.nodes.some((n) => n.id === node && recipientRules(n).some((r) => r.type === 'SELECT')) &&
+              node !== '_employeeHandover' && s.nodes.some((n) => n.id === node && recipientRules(n).some((r) => r.type === 'SELECT')) &&
                 Array.isArray(ids) &&
                 ids.length > 0 &&
                 ids.length <= 50,
@@ -341,6 +361,7 @@ export class WorkflowService {
             // Capture the schema version too; a later schema change needs explicit reconciliation.
             selections._schemaVersion = (await c.describe(s.binding.tableId)).table.schemaVersion;
           }
+          await lockParticipants(tx, s, this.actor.userId, selections, content);
           const i = await tx.workflowInstance.create({
             data: {
               definitionId: d.id,
@@ -384,6 +405,7 @@ export class WorkflowService {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${requestKey},0))`;
       const old = await tx.workflowInstance.findUnique({ where: { requestKey } });
       if (old) { check(old.requestHash === requestHash, '同一请求编号不能提交不同内容', 409); return old.id; }
+      await tx.$queryRaw`SELECT id FROM "user" WHERE id=${this.actor.userId} FOR SHARE`;
       const { org, applicant, policy, values, receiptNumbers, schema } = await new OfficeService(this.db, this.actor).prepare(tx, input.kind, input.organizationId, input.content);
       validateSchema(schema);
       // Seed read-only receipt details exclusively from the validated stock documents.
@@ -459,6 +481,7 @@ export class WorkflowService {
         createdBy: this.actor.userId,
       },
     });
+    await lockParticipants(tx, schema, this.actor.userId);
     const instance = await tx.workflowInstance.create({
       data: {
         definitionId: definition.id,
@@ -506,7 +529,7 @@ export class WorkflowService {
     check(e, '没有可用的后续节点');
     return e.to;
   }
-  private async recipients(tx: Tx, n: FlowNode, i: WorkflowInstance) {
+  private async recipients(tx: Tx, n: FlowNode, i: WorkflowInstance, advancing = false) {
     if (n.type === 'CC' && n.ccRules !== undefined) {
       const all: string[] = [];
       for (const [index, rule] of n.ccRules.entries()) {
@@ -532,6 +555,7 @@ export class WorkflowService {
         await tx.userRole.findMany({
           where: {
             roleId: { in: rule.ids },
+            user: { status: 'ENABLED', OR: [{ employeeId: null }, { employee: { deletedAt: null, status: { not: 'LEAVED' } } }] },
             role: { status: 'ENABLED' },
             revokedAt: null,
             validFrom: { lte: now },
@@ -579,10 +603,13 @@ export class WorkflowService {
           ids.push(manager.id);
         }
     }
+    if (advancing && n.type === 'APPROVAL' && ['USER', 'SELECT', 'FIELD'].includes(rule.type))
+      ids = routedIds(i.selections as Values, n.id, ids);
     ids = [...new Set(ids)];
     if ((i.caseRefundRecordId || i.businessType === 'PAYROLL' || isOffice(i.businessType)) && n.type === 'APPROVAL')
       check(!ids.includes(i.applicantId), '不能由提交人本人审批', 403);
     check(ids.length > 0 && ids.length <= 100, `${n.name}没有可用处理人`);
+    await tx.$queryRaw`SELECT id FROM "user" WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR SHARE`;
     const users = await tx.user.findMany({
       where: {
         id: { in: ids },
@@ -777,7 +804,7 @@ export class WorkflowService {
         id = this.next(s, id, i.content as Values);
         continue;
       }
-      const ids = await this.recipients(tx, n, i);
+      const ids = await this.recipients(tx, n, i, true);
       if (n.type === 'CC') {
         await tx.workflowTask.createMany({
           data: ids.map((assigneeId) => ({
@@ -1496,7 +1523,8 @@ export class WorkflowService {
         where: { batch: { workflowInstanceId: i.id }, status: { in: ['PENDING', 'APPROVED'] } },
         select: { status: true },
       }))?.status : undefined,
-      nextApproverIds: isOffice(i.businessType) ? (i.selections as Values).followup ?? [] : undefined,
+      nextApproverIds: isOffice(i.businessType)
+        ? routedIds(i.selections as Values, 'followup', (i.selections as Record<string, string[]>).followup ?? []) : undefined,
       businessLink:
         isOffice(i.businessType) ? '/office-operations' :
         i.businessType === 'CASE_REGISTRATION'

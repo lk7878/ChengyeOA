@@ -69,6 +69,7 @@ export class OfficeService {
     return this.db.$transaction(async tx => {
       const org = await tx.organization.findFirst({ where: { id: text(input.organizationId), status: 'ENABLED' } });
       check(org, '组织不可用');
+      await tx.$queryRaw`SELECT id FROM "user" WHERE id=${text(input.reviewerId)} FOR SHARE`;
       const reviewer = await tx.user.findFirst({ where: { id: text(input.reviewerId), status: 'ENABLED' } });
       check(reviewer, '审批账号不可用');
       const context = await new AuthorizationContextLoader(tx).load(reviewer.id);
@@ -99,6 +100,8 @@ export class OfficeService {
     const root = roots.filter(r => inPath(org.path, r.path)).sort((a,b) => b.path.length - a.path.length)[0];
     const policy = root && policies.find(p => p.organizationId === root.id);
     check(policy, '该组织尚未配置申领 / 报销审批规则');
+    const current = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM office_policy WHERE id=${policy.id} AND version=${policy.version} FOR SHARE`;
+    check(current.length, '审核人配置已变更，请刷新后重新申请', 409);
     check(policy.reviewerId !== this.actor.userId, '不能审批本人的申请，请管理员配置其他行政审核人');
     check(kind !== 'OFFICE_SUPPLIES' || policy.suppliesBaseId, '该组织尚未关联办公用品台账');
     check(kind !== 'REIMBURSEMENT' || policy.expenseTableId, '该组织尚未关联费用台账');

@@ -169,6 +169,7 @@ export const labels: Record<string, string> = {
   REJECT: '驳回',
   RETURN: '退回',
   FORWARD: '转办',
+  HANDOVER: '离职交接',
   ADD: '加签',
   RESUBMIT: '重新提交',
   WITHDRAW: '撤回',

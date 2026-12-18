@@ -61,6 +61,7 @@ export default class EmployeeController extends Controller {
   }
 
   async offboarding() { this.respond(await employeeService(this.ctx).offboarding(this.ctx.params.id)); }
+  async handoverApprovals() { this.respond(await employeeService(this.ctx).handoverApprovals(this.ctx.params.id, this.ctx.request.body)); }
   async suspendAccount() { this.respond(await employeeService(this.ctx).suspendAccount(this.ctx.params.id, this.ctx.request.body)); }
 
   private respond(data: unknown): void {

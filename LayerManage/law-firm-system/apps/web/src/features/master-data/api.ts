@@ -28,6 +28,7 @@ export const masterDataApi = {
   },
   employees: {
     offboarding: (id: string) => request.get<ApiResponse<EmployeeOffboarding>>(`/v1/employees/${id}/offboarding`),
+    handoverApprovals: (id: string, data: VersionedMutation & { confirmed: true; recipientUserId: string; revision: string }) => request.post<ApiResponse<EmployeeOffboarding>>(`/v1/employees/${id}/approval-handover`, data),
     suspendAccount: (id: string, data: VersionedMutation & { confirmed: true }) => request.post<ApiResponse<EmployeeDetail>>(`/v1/employees/${id}/suspend-account`, data),
     remove: (id: string, data: VersionedMutation & { confirmed: true; recipientUserId?: string; deleteAccount?: boolean }) => request.delete<ApiResponse<null>>(`/v1/employees/${id}`, { data }),
     list: (params?: EmployeeListQuery) => request.get<ApiResponse<EmployeePage>>('/v1/employees', { params }),

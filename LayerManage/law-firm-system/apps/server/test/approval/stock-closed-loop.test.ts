@@ -1,3 +1,4 @@
+import { EmployeeService } from '../../app/application/master-data/employee-service';
 import { StockService } from '../../app/application/inventory/stock-service';
 import { enableStockLedger } from '../../scripts/maintenance/enable-stock-ledger';
 import { stockStatistics } from '../../app/application/inventory/stock-statistics';
@@ -280,4 +281,100 @@ test('managed inventory splits adjustments, distinguishes namesakes and filters 
     const dash = (await stats({view:'dashboard',...filter})).dashboard;
     assert.deepEqual([dash.itemCount,dash.lowStockCount,dash.inboundCount,dash.outboundCount,dash.top.length],[0,0,0,0,0]);
   }
+});
+
+test('offboarding transfers current reviews, stock counts and office policy together with fresh permissions and notices', async () => {
+  const employees = new EmployeeService(db, { actorUserId: admin.actor.userId }, admin.actor);
+  const id = reviewer.actor.employeeId!;
+  const version = (await db.employee.findUniqueOrThrow({ where: { id } })).version;
+  const service = await enable();
+  const item = await service.createItem(stockBase, { name: '交接测试纸', specification: 'A4', unit: '包' });
+  const count = await service.create(stockBase, { kind: 'COUNT', occurredAt: new Date().toISOString(),
+    reason: '验证审核交接', lines: [{ itemId: item.id, actual: 2 }] }, key());
+  const stale = (await employees.offboarding(id)).approvals!.revision;
+  const claim = await reimb();
+  const plan = (await employees.offboarding(id)).approvals!;
+  assert.equal(plan.items.length, 3);
+  const hand = (recipientUserId: string, revision = plan.revision) =>
+    employees.handoverApprovals(id, { confirmed: true, version, recipientUserId, revision });
+  await assert.rejects(employees.suspendAccount(id, { version, confirmed: true }), { code: 'APPROVAL_HANDOVER_REQUIRED' });
+  await assert.rejects(employees.leave(id, { version, leaveDate: '2026-12-18', handoverConfirmed: true }), { code: 'APPROVAL_HANDOVER_REQUIRED' });
+  await assert.rejects(employees.remove(id, { version, confirmed: true }), { code: 'APPROVAL_HANDOVER_REQUIRED' });
+  await assert.rejects(hand(partner.actor.userId, stale), { code: 'APPROVAL_HANDOVER_CHANGED' });
+  await assert.rejects(hand(applicant.actor.userId), { code: 'APPROVAL_RECIPIENT_INVALID' });
+  await assert.rejects(hand(admin.actor.userId), { code: 'APPROVAL_RECIPIENT_INVALID' });
+  await db.userRole.updateMany({ where: { userId: outsider.actor.userId }, data: { revokedAt: new Date() } });
+  await assert.rejects(hand(outsider.actor.userId), { code: 'APPROVAL_RECIPIENT_INVALID' });
+  assert.equal((await db.user.findUniqueOrThrow({ where: { id: reviewer.actor.userId } })).status, 'ENABLED');
+  assert.equal((await db.stockDocument.findUniqueOrThrow({ where: { id: count.id } })).reviewerId, reviewer.actor.userId);
+  // Force a failure at the last write. Every prior reassignment and notice must roll back.
+  await db.$executeRawUnsafe(`CREATE FUNCTION fail_handover() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'handover audit failed'; END; $$ LANGUAGE plpgsql`);
+  try {
+    await db.$executeRawUnsafe(`CREATE TRIGGER fail_handover_log BEFORE INSERT ON operation_log FOR EACH ROW WHEN (NEW.action = 'EMPLOYEE_APPROVAL_HANDOVER') EXECUTE FUNCTION fail_handover()`);
+    await assert.rejects(hand(partner.actor.userId), /handover audit failed/);
+    assert.equal((await employees.offboarding(id)).approvals!.revision, plan.revision);
+    assert.equal(await db.notification.count({ where: { userId: partner.actor.userId, relatedId: { in: [count.id, claim.id] } } }), 0);
+  } finally {
+    await db.$executeRawUnsafe('DROP TRIGGER IF EXISTS fail_handover_log ON operation_log');
+    await db.$executeRawUnsafe('DROP FUNCTION IF EXISTS fail_handover()');
+  }
+  const result = await hand(partner.actor.userId);
+  assert.equal(result.approvals!.items.length, 0);
+  await assert.rejects(hand(partner.actor.userId), { code: 'APPROVAL_HANDOVER_CHANGED' });
+  await assert.rejects(act(reviewer, claim.id, 'APPROVE', { values: { approvedAmount: 100 } }));
+  assert.equal(await db.notification.count({ where: { userId: reviewer.actor.userId, relatedId: { in: [count.id, claim.id] }, isRead: false } }), 0);
+  assert.equal(await db.notification.count({ where: { userId: partner.actor.userId, relatedId: { in: [count.id, claim.id] }, isRead: false } }), 2);
+  await employees.suspendAccount(id, { version, confirmed: true });
+  const checker = new StockService(db, partner.actor);
+  const [pending] = await checker.inbox();
+  assert.equal(pending.id, count.id);
+  await checker.review(count.id, { action: 'APPROVE', version: pending.version, note: '复核盘盈' });
+  assert.equal(String((await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } })).stock), '2');
+  await act(partner, claim.id, 'APPROVE', { values: { approvedAmount: 80 } });
+  assert.equal((await request(claim.id)).status, 'APPROVED');
+  assert.equal(await db.costEntry.count(), 1);
+  const next = await reimb();
+  assert.equal(next.tasks[0].assigneeId, partner.actor.userId);
+  assert.equal(await db.operationLog.count({ where: { targetId: id, action: 'EMPLOYEE_APPROVAL_HANDOVER' } }), 1);
+});
+
+test('sequential handover preserves previous votes, queued order and immutable schemas for subsequent visits', async () => {
+  const employees = new EmployeeService(db, { actorUserId: admin.actor.userId }, admin.actor);
+  const id = director.actor.employeeId!;
+  const version = (await db.employee.findUniqueOrThrow({ where: { id } })).version;
+  const d = await admin.saveDefinition(undefined, { name: '交接顺序审核', publish: true, schema: {
+    fields: [{ key: 'title', label: '标题', type: 'text', required: true }],
+    nodes: [
+      { id: 'start', name: '发起', type: 'START', x: 0, y: 0 },
+      { id: 'review', name: '审核', type: 'APPROVAL', x: 200, y: 0, mode: 'SEQUENTIAL',
+        rule: { type: 'USER', ids: [reviewer.actor.userId, director.actor.userId] } },
+      { id: 'end', name: '结束', type: 'END', x: 400, y: 0 },
+    ], edges: [{ id: 'a', from: 'start', to: 'review' }, { id: 'b', from: 'review', to: 'end' }],
+  } });
+  const start = () => applicant.start({ definitionId: d.id, title: '虚拟申请', content: { title: '虚拟申请' } }, key());
+  const first = await start();
+  const existing = await reimb();
+  await act(reviewer, existing.id, 'APPROVE', { values: { approvedAmount: 60 }, nextApproverIds: [director.actor.userId, outsider.actor.userId] });
+  await act(outsider, existing.id, 'APPROVE');
+  const original = await db.workflowInstance.findUniqueOrThrow({ where: { id: first.id } });
+  const plan = (await employees.offboarding(id)).approvals!;
+  const input = { version, confirmed: true as const, recipientUserId: partner.actor.userId, revision: plan.revision };
+  await assert.rejects(employees.handoverApprovals(id, { ...input, recipientUserId: outsider.actor.userId }), { code: 'APPROVAL_RECIPIENT_INVALID' });
+  await assert.rejects(employees.handoverApprovals(id, { ...input, recipientUserId: reviewer.actor.userId }), { code: 'APPROVAL_RECIPIENT_INVALID' });
+  const unprivileged = new EmployeeService(db, { actorUserId: partner.actor.userId }, partner.actor);
+  await assert.rejects(unprivileged.handoverApprovals(id, input), { code: 'SUPER_ADMIN_REQUIRED' });
+  await employees.handoverApprovals(id, input);
+  assert.deepEqual((await db.workflowInstance.findUniqueOrThrow({ where: { id: first.id } })).snapshot, original.snapshot);
+  assert.equal(await db.notification.count({ where: { userId: partner.actor.userId, relatedId: first.id } }), 0);
+  await act(partner, existing.id, 'APPROVE');
+  assert.equal((await request(existing.id)).status, 'APPROVED');
+  assert.equal(await db.workflowTask.count({ where: { instanceId: existing.id, assigneeId: outsider.actor.userId, status: 'APPROVED' } }), 1);
+  await employees.suspendAccount(id, { version, confirmed: true });
+  await act(reviewer, first.id, 'APPROVE');
+  assert.equal(await db.notification.count({ where: { userId: partner.actor.userId, relatedId: first.id, isRead: false } }), 1);
+  await act(partner, first.id, 'RETURN', { returnNode: 'start', remark: '退回重审' });
+  await act(applicant, first.id, 'RESUBMIT', { values: { title: '虚拟申请补正' } });
+  await act(reviewer, first.id, 'APPROVE');
+  assert.equal((await act(partner, first.id, 'APPROVE')).status, 'APPROVED');
+  assert.equal((await start()).tasks[1].assigneeId, partner.actor.userId);
 });

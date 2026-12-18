@@ -14,6 +14,8 @@ export interface FieldCapabilityRule {
   readonly canExport: boolean;
 }
 
+const maskedEmployeeFields = new Set(['employee.phone', 'employee.email', 'employee.licenseNo']);
+
 const definitions: ReadonlyArray<readonly [string, string, DataClassification]> = [
   ['organization', 'id', 'L2'],
   ['organization', 'code', 'L2'],
@@ -66,7 +68,7 @@ export const FIELD_CATALOG = Object.freeze(definitions.map(([resource, field, cl
   resource,
   field,
   classification,
-  defaultReadLevel: defaultReadLevel(classification),
+  defaultReadLevel: maskedEmployeeFields.has(resource + '.' + field) ? 'MASKED' as const : defaultReadLevel(classification),
 })));
 
 const FIELD_BY_CODE: ReadonlyMap<string, FieldPolicy> = new Map(
@@ -87,22 +89,29 @@ export function fieldPolicy(resource: string, field: string): FieldPolicy {
 export function maskField(fieldCode: string, value: unknown): unknown {
   const policy = FIELD_BY_CODE.get(fieldCode);
   if (policy?.classification === 'L4' || policy?.classification === 'FORBIDDEN') return null;
-  return value;
+  if (value == null || !maskedEmployeeFields.has(fieldCode)) return value;
+  if (typeof value !== 'string') return '***';
+  if (fieldCode === 'employee.email') {
+    const separator = value.indexOf('@');
+    return separator > 0 ? value[0] + '***' + value.slice(separator) : '***';
+  }
+  if (fieldCode === 'employee.phone') return /^\d{11}$/.test(value) ? value.slice(0, 3) + '****' + value.slice(-4) : '***';
+  return value.length > 7 ? value.slice(0, 3) + '***' + value.slice(-4) : '***';
 }
 
 export function resolveFieldCapability(
   classification: DataClassification,
   rules: readonly FieldCapabilityRule[],
+  baseline: FieldReadLevel = defaultReadLevel(classification),
 ): FieldCapabilityRule {
   if (classification === 'FORBIDDEN' || (rules.length > 0 && rules.every(rule => rule.readLevel === 'NONE'))) {
     return { readLevel: 'NONE', canWrite: false, canExport: false };
   }
 
-  const baseline = defaultReadLevel(classification);
   const readLevel = rules.some(rule => rule.readLevel === 'READ')
     ? 'READ'
     : rules.some(rule => rule.readLevel === 'MASKED')
-      ? 'READ'
+      ? baseline === 'MASKED' ? 'MASKED' : 'READ'
       : baseline;
   return {
     readLevel,

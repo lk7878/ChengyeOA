@@ -55,6 +55,7 @@ export default function EmployeePage() {
 
   const canDelete = useAuthStore((state) => Boolean(state.authorization?.isSystemSuperAdmin));
   const [deleteTarget, setDeleteTarget] = useState<EmployeeListItem | null>(null);
+  const [approvalRecipient, setApprovalRecipient] = useState<string>();
   const [recipientUserId, setRecipientUserId] = useState<string>();
   const [recipientOptions, setRecipientOptions] = useState<SelectOption[]>([]);
   const [offboarding, setOffboarding] = useState<EmployeeOffboarding | null>(null);
@@ -288,6 +289,7 @@ export default function EmployeePage() {
 
   async function loadOffboarding(id: string, defaults = false) {
     const sequence = ++offboardingRequest.current;
+    setApprovalRecipient(undefined);
     setOffboardingLoading(true); setOffboardingError(false);
     try {
       const response = await masterDataApi.employees.offboarding(id);
@@ -306,6 +308,24 @@ export default function EmployeePage() {
     setDeleteTarget(row); setOffboarding(null); setRecipientUserId(undefined); setDeleteAccount(false); setOffboardingConfirmed(false);
     setOffboardingDate(new Date().toLocaleDateString('sv-SE'));
     void searchRecipients('', row.id); void loadOffboarding(row.id, true);
+  }
+  async function handoverApprovals() {
+    if (!deleteTarget || !offboarding?.approvals || !approvalRecipient) return;
+    const sequence = ++offboardingRequest.current;
+    setDeleting(true);
+    try {
+      const response = await masterDataApi.employees.handoverApprovals(deleteTarget.id, {
+        version: deleteTarget.version, confirmed: true, recipientUserId: approvalRecipient, revision: offboarding.approvals.revision,
+      });
+      if (sequence !== offboardingRequest.current) return;
+      setOffboarding(response.data);
+      setApprovalRecipient(undefined);
+      message.success('审批职责已交接，历史审批记录保留');
+    } catch (error) {
+      if (sequence !== offboardingRequest.current) return;
+      showRequestError(error, '审批交接失败');
+      await loadOffboarding(deleteTarget.id);
+    } finally { setDeleting(false); }
   }
   async function advanceOffboarding(action: 'suspend' | 'leave') {
     if (!deleteTarget) return;
@@ -368,10 +388,10 @@ export default function EmployeePage() {
     try {
       await masterDataApi.employees.update(detail.id, {
         name: values.name,
-        phone: values.phone,
-        email: values.email,
+        phone: values.phone === detail.phone ? undefined : values.phone,
+        email: values.email === detail.email ? undefined : values.email,
         idCard: values.idCard,
-        licenseNo: values.licenseNo,
+        licenseNo: values.licenseNo === detail.licenseNo ? undefined : values.licenseNo,
         employeeType: values.employeeType,
         professionalDirections: values.professionalDirections,
         version: detail.version,
@@ -435,6 +455,7 @@ export default function EmployeePage() {
           positionId: values.positionId,
           assignmentType: values.assignmentType === 'ACTING' ? 'ACTING' : 'SECONDARY',
         });
+      if (assignmentMode === 'transfer') message.warning('主职已调动，请在用户管理中复核原角色、单独授权及审批职责。');
       setAssignmentMode(undefined);
       await refreshDetail();
     } catch (error) {
@@ -644,13 +665,21 @@ export default function EmployeePage() {
         cancelText="取消"
         okButtonProps={{ danger: true, disabled: deleting || offboardingLoading || offboardingError || !offboarding || Object.values(offboarding.counts).some(count => count > 0) || (deleteAccount && deleteTarget?.status !== 'LEAVED') || (Object.values(offboarding.resources).some(count => count > 0) && !recipientUserId) }}
       >
-        <p>先暂停账号 → 处理交接清单 → 登记离职 → 将材料交给负责人并删除档案及账号。</p>
+        <p>先交接审批职责 → 暂停账号 → 完成其他交接 → 登记离职 → 将材料交给负责人并删除档案及账号。</p>
         {offboardingLoading && <p>正在核对关联事项…</p>}
         {offboardingError && <Alert type="error" title="交接清单加载失败，暂不可删除" />}
         <Button loading={offboardingLoading} onClick={() => deleteTarget && void loadOffboarding(deleteTarget.id)}>刷新交接清单</Button>
         {offboarding && <>
           <EmployeeHandoverChecklist data={offboarding} />
-          {offboarding.account?.status === 'ENABLED' && <Button danger loading={deleting} onClick={() => void advanceOffboarding('suspend')}>暂停账号使用</Button>}
+          {!!offboarding.approvals?.items.length && <Form layout="vertical">
+            <Form.Item label="审批接手人" extra="将上列可移交的待办及固定审批规则一起交接。接手人须有审批权限，材料接收人另行选择。">
+              <Select aria-label="审批接手人" placeholder="搜索姓名或账号" showSearch allowClear filterOption={false}
+                value={approvalRecipient} options={recipientOptions.filter(option => !offboarding.approvals?.excluded.includes(String(option.value)))}
+                onSearch={keyword => void searchRecipients(keyword)} onChange={setApprovalRecipient} />
+            </Form.Item>
+            <Button loading={deleting} disabled={!approvalRecipient || offboardingLoading || offboardingError} onClick={() => void handoverApprovals()}>确认交接审批职责</Button>
+          </Form>}
+          {offboarding.account?.status === 'ENABLED' && <Button aria-label="暂停账号使用" danger disabled={deleting || !!offboarding.counts.approvals || offboardingLoading || offboardingError} loading={deleting} onClick={() => void advanceOffboarding('suspend')}>暂停账号使用</Button>}
           {deleteTarget?.status !== 'LEAVED' && <Form layout="vertical">
             <Form.Item label="离职日期"><Input aria-label="交接离职日期" type="date" value={offboardingDate} onChange={event => setOffboardingDate(event.target.value)} /></Form.Item>
             <Checkbox checked={offboardingConfirmed} onChange={event => setOffboardingConfirmed(event.target.checked)}>我已核实离职手续及交接事项完成</Checkbox>

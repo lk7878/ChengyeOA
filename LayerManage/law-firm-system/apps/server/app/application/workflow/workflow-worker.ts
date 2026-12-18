@@ -72,7 +72,7 @@ export async function tickWorkflows(db: PrismaClient, now = new Date(), send = s
           await tx.$queryRaw`SELECT id FROM workflow_instance WHERE id=${i.id} FOR UPDATE`;
           if (
             !(await tx.workflowTask.count({
-              where: { id: task.id, status: 'PENDING', instance: { status: 'PENDING' } },
+              where: { id: task.id, assigneeId: task.assigneeId, status: 'PENDING', instance: { status: 'PENDING' } },
             }))
           )
             return;
@@ -101,10 +101,11 @@ export async function tickWorkflows(db: PrismaClient, now = new Date(), send = s
     } catch {
       // Invalid/revoked actors or incomplete required fields never get silently approved.
       // Back off failures so one broken task cannot starve later tasks.
-      await db.workflowTask.updateMany({
-        where: { id: task.id, status: 'PENDING', dueAt: task.dueAt },
+      const deferred = await db.workflowTask.updateMany({
+        where: { id: task.id, assigneeId: task.assigneeId, status: 'PENDING', dueAt: task.dueAt },
         data: { dueAt: new Date(now.getTime() + 3600000) },
       });
+      if (!deferred.count) continue;
       const deduplicationKey = `workflow:timeout-failed:${task.id}:${now.toISOString().slice(0, 10)}`;
       await db.notification.upsert({
         where: { deduplicationKey },

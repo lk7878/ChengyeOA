@@ -7,6 +7,7 @@ import {
   normalizeRequiredText,
   normalizeVersion,
 } from '../../domain/master-data/master-data-validation';
+import { requireApprovalsCleared } from './employee-approval-handover';
 import { writeMasterDataAudit } from './master-data-audit';
 import {
   EMPLOYEE_DETAIL_INCLUDE,
@@ -84,6 +85,7 @@ export class EmployeeAccountBindingService {
       if (!account) accountBindingConflict();
       const lockedAccount = await lockUser(tx, account.id);
       if (lockedAccount.employeeId !== employeeId) accountBindingConflict();
+      await requireApprovalsCleared(tx, employeeId);
 
       await tx.user.update({ where: { id: lockedAccount.id }, data: { employeeId: null } });
       await incrementEmployeeVersion(tx, employeeId, employeeVersion);

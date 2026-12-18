@@ -9,7 +9,7 @@ import {
 
 test('classifies every current sensitive and forbidden employee/user field', () => {
   assert.equal(fieldPolicy('employee', 'phone').classification, 'L3');
-  assert.equal(fieldPolicy('employee', 'phone').defaultReadLevel, 'READ');
+  assert.equal(fieldPolicy('employee', 'phone').defaultReadLevel, 'MASKED');
   assert.equal(fieldPolicy('employee', 'idCard').classification, 'L4');
   assert.equal(fieldPolicy('employee', 'idCard').defaultReadLevel, 'NONE');
   assert.equal(fieldPolicy('user', 'password').classification, 'FORBIDDEN');
@@ -17,11 +17,11 @@ test('classifies every current sensitive and forbidden employee/user field', () 
   assert.ok(FIELD_CATALOG.some(item => item.code === 'professional_team.categoryCode'));
 });
 
-test('shows complete authorized business values while forbidden fields remain absent', () => {
-  assert.equal(maskField('employee.phone', '13800001234'), '13800001234');
-  assert.equal(maskField('employee.email', 'lawyer@example.com'), 'lawyer@example.com');
-  assert.equal(maskField('employee.licenseNo', 'LICENSE123456'), 'LICENSE123456');
-  assert.equal(maskField('employee.phone', '123'), '123');
+test('masks employee contact and licence fields without changing other business values', () => {
+  assert.equal(maskField('employee.phone', '13800001234'), '138****1234');
+  assert.equal(maskField('employee.email', 'lawyer@example.com'), 'l***@example.com');
+  assert.equal(maskField('employee.licenseNo', 'LICENSE123456'), 'LIC***3456');
+  assert.equal(maskField('employee.phone', '123'), '***');
   assert.deepEqual(maskField('employee.professionalDirections', ['刑事', '民商事']), ['刑事', '民商事']);
   assert.equal(maskField('employee.idCard', '500000199001010000'), null);
 });

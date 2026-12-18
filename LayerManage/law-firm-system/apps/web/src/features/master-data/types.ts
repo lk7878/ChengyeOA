@@ -31,6 +31,7 @@ export interface UpdateEmployeeInput extends VersionedMutation { name?: string; 
 export interface CreateProfessionalTeamInput { code: string; name: string; categoryCode: string; homeOrganizationId: string; description?: string | null }
 export interface UpdateProfessionalTeamInput extends VersionedMutation { name?: string; categoryCode?: string; homeOrganizationId?: string; description?: string | null }
 export interface EmployeeOffboarding {
+  approvals?: { items: string[]; manual: string[]; revision: string; excluded: string[] } | null;
   account: { id: string; username: string; status: string } | null;
   counts: Record<string, number>;
   resources: Record<string, number>;

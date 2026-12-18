@@ -13,7 +13,7 @@ import type { RecordRow, TableDetail } from './types';
 
 type History = {employeeId:string;employeeVersion:number;assignments:{id:string;assignmentType:string;startedAt:string;endedAt:string|null;organization:{name:string};position:{name:string}}[];logs:{id:string;action:string;createdAt:string;actorName:string}[];plans:{organizationName:string;positionName:string;id:string;status:string;kind:string;effectiveAt:string;completedAt:string|null;errorCode:string|null}[]};
 const planStatus:Record<string,string>={PENDING:'待生效',APPLIED:'已生效',FAILED:'执行失败，请核对后重新提交',CANCELLED:'已取消'};
-const actions:Record<string,string>={CREATE:'建立档案',UPDATE:'修改档案',FORMALIZE:'办理转正',LEAVE:'办理离职',TRANSFER_PRIMARY:'调动主职',ADD_ASSIGNMENT:'新增兼任或派驻',END_ASSIGNMENT:'结束任职',HR_RECORD_UPDATE:'更新人事资料',HR_LEGACY_LINK:'关联历史资料',HR_RECRUITMENT_CONVERT:'录用转员工',HR_APPOINTMENT_SCHEDULED:'预约调岗或派驻',HR_APPOINTMENT_APPLIED:'调岗或派驻生效',HR_APPOINTMENT_CANCELLED:'取消调岗或派驻'};
+const actions:Record<string,string>={CREATE:'建立档案',UPDATE:'修改档案',FORMALIZE:'办理转正',LEAVE:'办理离职',TRANSFER_PRIMARY:'调动主职',EMPLOYEE_APPROVAL_HANDOVER:'离职审批交接',ADD_ASSIGNMENT:'新增兼任或派驻',END_ASSIGNMENT:'结束任职',HR_RECORD_UPDATE:'更新人事资料',HR_LEGACY_LINK:'关联历史资料',HR_RECRUITMENT_CONVERT:'录用转员工',HR_APPOINTMENT_SCHEDULED:'预约调岗或派驻',HR_APPOINTMENT_APPLIED:'调岗或派驻生效',HR_APPOINTMENT_CANCELLED:'取消调岗或派驻'};
 function orgOptions(nodes:OrganizationNode[]):SelectOption[]{return nodes.flatMap(n=>[{value:n.id,label:n.name},...orgOptions(n.children??[])]);}
 export function HrEmployeeActions({row,create=false,disabled=false}:{row?:RecordRow;create?:boolean;disabled?:boolean}) {
   const navigate=useNavigate();
@@ -84,7 +84,7 @@ export default function HrPersonnelActions({detail,selected,onChanged,disabled=f
     {detail.table.hrLinked&&canManage&&canRead&&<Button disabled={!one||!!one.hrEmployeeId||busy||detail.access.level<2} onClick={()=>{setRow(one);setTarget(undefined);setDialog('link');}}>关联历史人员记录</Button>}
     <Modal title={dialog==='assignment'?'调岗与派驻':dialog==='convert'?'录用转员工':'关联历史人员记录'} open={dialog==='convert'||dialog==='link'||dialog==='assignment'} onCancel={close} onOk={()=>void submit()} confirmLoading={busy} okText="确认办理" cancelText="取消" width={650} destroyOnHidden>
       {dialog==='assignment'?<>
-        <Alert type="info" showIcon title="仅变更任职关系，保留员工身份与历史工资" description="留空则立即生效；预约任务约每分钟检查一次。若办理人权限被撤销、员工档案变化或目标岗位停用，将停止执行并显示失败。"/>
+        <Alert type="info" showIcon title="仅变更任职关系，保留员工身份与历史工资" description="原角色和单独授权会保留，请在生效后复核数据范围和审批职责。生效时间留空则立即办理，预约任务约每分钟检查一次。若办理人权限被撤销、员工档案变化或目标岗位停用，将停止执行并显示失败。"/>
         <Form form={assignmentForm} layout="vertical">
           <Form.Item name="kind" label="办理类型" initialValue="TRANSFER" rules={[{required:true}]}><Select options={[{value:'TRANSFER',label:'调动主职（结束原主职）'},{value:'SECONDARY',label:'兼任／派驻（保留原主职）'},{value:'ACTING',label:'代理任职（保留原主职）'}]}/></Form.Item>
           <Form.Item name="organizationId" label="目标组织" rules={[{required:true}]}><Select showSearch optionFilterProp="label" options={organizations} onChange={id=>void loadPositions(id)}/></Form.Item>

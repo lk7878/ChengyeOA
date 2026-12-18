@@ -126,7 +126,7 @@ export class FieldProjectionService {
       && rule.resource === resource
       && rule.fieldCode === fieldCode
     ));
-    return resolveFieldCapability(policy.classification, rules);
+    return resolveFieldCapability(policy.classification, rules, policy.defaultReadLevel);
   }
 }
 
