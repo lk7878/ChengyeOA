@@ -301,7 +301,7 @@ export default function VisualApprovals() {
           ...(action === 'APPROVE' && detail.registrationAmountReview?.canEdit
             ? { confirmedContractAmount: String(draft.confirmedContractAmount ?? '') } : {}),
           ...(['ADD', 'FORWARD'].includes(action) ? { userIds: targets } : {}),
-          ...(action === 'APPROVE' && detail.currentNode === 'review' && ['OFFICE_SUPPLIES','REIMBURSEMENT'].includes(detail.businessType??'') ? {nextApproverIds:nextApprovers} : {}),
+          ...(action === 'APPROVE' && !detail.branchRouted && detail.currentNode === 'review' && ['OFFICE_SUPPLIES','REIMBURSEMENT'].includes(detail.businessType??'') ? {nextApproverIds:nextApprovers} : {}),
           ...(action === 'RETURN' ? { returnNode } : {}),
           ...(targetVersion ? { targetVersion } : {}),
           ...(refund ? { caseRefundVersion: refund.version } : {}),
@@ -824,7 +824,7 @@ export default function VisualApprovals() {
                             maxLength={2000}
                             onChange={(e) => setRemark(e.target.value)}
                           />
-                          {detail.currentNode === 'review' && ['OFFICE_SUPPLIES','REIMBURSEMENT'].includes(detail.businessType??'') && <label>后续审批人（可多选；全部通过才完成，不选择则由本次审批完成）<Select mode="multiple" style={{width:'100%'}} showSearch optionFilterProp="label" value={nextApprovers} onChange={setNextApprovers} options={options.users.filter(u=>u.id!==detail.applicantId&&u.id!==auth.userInfo?.id).map(u=>({value:u.id,label:u.name}))}/></label>}
+                          {!detail.branchRouted && detail.currentNode === 'review' && ['OFFICE_SUPPLIES','REIMBURSEMENT'].includes(detail.businessType??'') && <label>后续审批人（可多选；全部通过才完成，不选择则由本次审批完成）<Select mode="multiple" style={{width:'100%'}} showSearch optionFilterProp="label" value={nextApprovers} onChange={setNextApprovers} options={options.users.filter(u=>u.id!==detail.applicantId&&u.id!==auth.userInfo?.id).map(u=>({value:u.id,label:u.name}))}/></label>}
                           <Space wrap>
                             <Button
                               type="primary"

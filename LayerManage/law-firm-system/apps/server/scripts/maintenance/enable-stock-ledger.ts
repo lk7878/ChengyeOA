@@ -7,7 +7,9 @@ import { check, Values } from '../../app/domain/workflow/schema';
 const obj=(v:unknown)=>(v??{}) as Values;
 /** Add canonical identities and preserve every historical record, value and ACL. */
 export async function enableStockLedger(db:PrismaClient,baseId:string,actorId:string) {
-  return db.$transaction(async tx=>{
+  return db.$transaction(tx=>enableStockLedgerTx(tx,baseId,actorId),{timeout:120000});
+}
+export async function enableStockLedgerTx(tx:Prisma.TransactionClient,baseId:string,actorId:string) {
     const base=await lockStock(tx,baseId);
     if(base.inventoryManaged){
       await ensureStockColumns(tx,baseId,actorId);
@@ -58,5 +60,4 @@ export async function enableStockLedger(db:PrismaClient,baseId:string,actorId:st
     await upgradeSupplyTables(tx,baseId,actorId);
     await tx.operationLog.create({data:{userId:actorId,action:'STOCK_LEDGER_ENABLE',targetType:'COLLAB_BASE',targetId:baseId,newValues:JSON.stringify({importedMovements:rows.length})}});
     return {baseId,importedMovements:rows.length,items:await tx.inventoryItem.count({where:{baseId}})};
-  },{timeout:120000});
 }

@@ -65,6 +65,7 @@ import MyAccessPage from './pages/MyAccess';
 import AdminGovernancePage from './pages/AdminGovernance';
 import EventOperationsPage from './pages/EventOperations';
 import SecuritySettingsPage from './pages/SecuritySettings';
+import { BranchPage,BranchReport } from './pages/Branches';
 import OrganizationPage from './pages/Organization';
 import PositionPage from './pages/Position';
 import ProfessionalTeamPage from './pages/ProfessionalTeam';
@@ -368,6 +369,8 @@ function SessionBootstrap() {
           />
           <Route path="/organizations" element={<LegacyRedirect />} />
           <Route path="/employees" element={<LegacyRedirect />} />
+          <Route path="/org/branches" element={<AuthorizedPage permission="organization.read"><BranchPage /></AuthorizedPage>} />
+          <Route path="/analytics/branches" element={<AuthorizedPage permission="cost.read"><BranchReport /></AuthorizedPage>} />
           <Route
             path="/org/tree"
             element={

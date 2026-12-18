@@ -1,3 +1,4 @@
+import { primaryOffice } from '../branches/scope';
 import { assertNoSealFileDeletion } from './seal-file-protection';
 import { assertNoCaseBusinessReferences } from './case-business-references';
 import { attachFinanceCase } from '../finance/financial-case-projection';
@@ -343,6 +344,15 @@ export class CaseService {
     await this.validateIntakeUsers(intakeData);
     if (FORMULA_KEYS.some(key => intakeData[key] !== undefined)) throw new MasterDataError('VALIDATION_FAILED', 400);
     const branchId = normalizeOptionalText(input.branchId, 100) || intakeData.departmentId || null;
+    if(this.authorizationContext.activeRoleIds?.some(k=>k.startsWith('branch:')&&k.endsWith(':lawyer'))){
+      const office=await primaryOffice(this.prisma,this.authorizationContext.employeeId);
+      const target=office&&await this.prisma.organization.findUnique({where:{id:office.id}});
+      const selected=[...new Set([branchId,intakeData.departmentId].filter((x):x is string=>!!x))];
+      if(!target||!branchId||await this.prisma.organization.count({where:{id:{in:selected},status:'ENABLED',
+        OR:[{id:target.id},{path:{startsWith:target.path+'/'}}]}})!==selected.length||
+        (await primaryOffice(this.prisma,lawyerId))?.id!==target.id)
+        invalidCaseField('branchId','请使用本所业务部门和本所主办律师');
+    }
     if (
       branchId &&
       !(await this.prisma.organization.findFirst({ where: { id: branchId, status: 'ENABLED' } }))
@@ -571,6 +581,10 @@ export class CaseService {
       throw new CaseError(CASE_ERROR_CODES.CASE_STATE_INVALID, 409, 'case is already closed');
     }
     if (lawyerId !== undefined && lawyerId !== null) {
+      if(this.authorizationContext.activeRoleIds?.some(k=>k.startsWith('branch:')&&k.endsWith(':lawyer'))){
+        const office=await primaryOffice(this.prisma,this.authorizationContext.employeeId);
+        if(!office||(await primaryOffice(this.prisma,lawyerId))?.id!==office.id)invalidCaseField('lawyerId','请选择本所主办律师');
+      }
       const lawyer = await this.prisma.employee.findFirst({ where: { id: lawyerId } });
       if (!lawyer) throw new MasterDataError('VALIDATION_FAILED', 400);
     }

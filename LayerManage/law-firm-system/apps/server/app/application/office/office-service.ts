@@ -12,6 +12,7 @@ import { CostService } from '../finance/cost-service';
 import { ensureExpenseSettlementFields } from '../collaboration/administrative-expenses';
 import { assignInventoryNumber, officeItems } from '../collaboration/inventory-worksheets';
 import { check, Values, validateValues } from '../../domain/workflow/schema';
+import { routeOffice } from '../branches/route';
 import { decimal, isOffice, officeFields, officeKinds, OfficeKind, officeNames, officeSchema, validateOfficeContent } from './office-schema';
 type Tx = Prisma.TransactionClient;
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
@@ -69,6 +70,7 @@ export class OfficeService {
     return this.db.$transaction(async tx => {
       const org = await tx.organization.findFirst({ where: { id: text(input.organizationId), status: 'ENABLED' } });
       check(org, '组织不可用');
+      check(!await tx.branchProfile.count({where:{organizationId:{in:org.path.split('/').filter(Boolean)}}}),'该组织已由分所管理维护，请在分所管理中调整',409);
       await tx.$queryRaw`SELECT id FROM "user" WHERE id=${text(input.reviewerId)} FOR SHARE`;
       const reviewer = await tx.user.findFirst({ where: { id: text(input.reviewerId), status: 'ENABLED' } });
       check(reviewer, '审批账号不可用');
@@ -111,7 +113,7 @@ export class OfficeService {
     validateValues(officeFields(kind), values); validateOfficeContent(kind, values);
     await this.checkCase(tx, values);
     if (kind === 'OFFICE_SUPPLIES') for (const line of values.lines as Values[]) check(!!line.itemCode || officeItems.includes(String(line.item)), '请选择物品台账已有的物品名称');
-    return { org, applicant, policy, values, receiptNumbers, schema: officeSchema(kind, policy.reviewerId) };
+    return { org, applicant, policy, values, receiptNumbers, schema: await routeOffice(tx,policy,kind,this.actor.userId,values.amount) };
   }
   async normalizeStock(tx: Tx, kind: OfficeKind, policy: OfficePolicy, values: Values, workflowId?:string) {
     if (kind === 'REIMBURSEMENT') {

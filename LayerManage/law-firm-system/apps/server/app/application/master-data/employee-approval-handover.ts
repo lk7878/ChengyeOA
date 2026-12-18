@@ -55,6 +55,11 @@ async function plan(tx: Tx, userId: string) {
     tx.payrollVoidRequest.findMany({ where: { reviewerIds: { has: userId }, status: 'PENDING' }, select: { approvedBy: true } }),
   ]);
   const manual: string[] = [];
+  const routes=await tx.branchProfile.findMany({select:{settings:true}});
+  if(routes.some(p=>{
+    const s=p.settings as {members?:Record<string,string[]>;hqReviewer?:string};
+    return s.hqReviewer===userId || ['director','reviewer'].some(k=>s.members?.[k]?.includes(userId));
+  }))manual.push('请先在分所管理中更换行政审核人、主任或总所复核人');
   const assigned = { OR: [{ directorId: userId }, { exceptionReviewerId: userId }, { financeIds: { has: userId } }] };
   const [firmRoutes, localRoutes, adjustments, settlements] = await Promise.all([
     tx.casePayFirmRouting.count({ where: assigned }),

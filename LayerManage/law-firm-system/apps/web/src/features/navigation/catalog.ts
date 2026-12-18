@@ -415,6 +415,10 @@ export const entries: NavigationEntry[] = [
     required: ['menu.anomaly', 'anomaly.read'],
   },
   {
+    path:'/org/branches',title:'分所管理',area:'admin',group:'组织与人员',superAdminOnly:true,required:['organization.read'],
+  },
+  { path:'/analytics/branches',title:'分所月报',area:'analytics',group:'业务指标',required:['cost.read'] },
+  {
     path: '/org/tree',
     title: '组织架构',
     area: 'admin',
@@ -515,6 +519,7 @@ export function findEntry(pathname: string): NavigationEntry | undefined {
 }
 export function canOpen(entry: NavigationEntry, authorization: AuthorizationSummary | null): boolean {
   if (isAuthorizationSummaryExpired(authorization)) return false;
+  if(entry.path==='/analytics/branches'&&!authorization!.isSystemSuperAdmin&&!authorization!.branchFinance)return false;
   if (entry.superAdminOnly && !authorization!.isSystemSuperAdmin) return false;
   const has = (code: PermissionCode) =>
     code.startsWith('menu.')

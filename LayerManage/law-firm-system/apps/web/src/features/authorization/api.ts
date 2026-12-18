@@ -17,6 +17,7 @@ export function normalizeAuthorizationSummary(raw: RawAuthorizationSummary): Aut
     employeeId: raw.employeeId,
     isSystemSuperAdmin: raw.isSystemSuperAdmin,
     isSystemAdmin: raw.isSystemAdmin,
+    ...(raw.grants.some(g=>/^branch:[^:]+:finance$/.test(g.sourceRoleId??''))?{branchFinance:true}:{}),
     permissions: [...new Set(raw.permissionCodes)],
     menus: [...new Set(raw.menuCodes)],
     fieldCapabilities: reduceFieldCapabilities(raw.fieldCapabilities),

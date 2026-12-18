@@ -1,3 +1,5 @@
+import { BranchService } from '../application/branches/service';
+import { BranchReports } from '../application/branches/reports';
 import { Controller } from 'egg';
 import {
   CreateOrganizationInput,
@@ -16,6 +18,16 @@ import {
 } from '../domain/master-data/master-data-validation';
 
 export default class OrganizationController extends Controller {
+  private branches(){return new BranchService(this.ctx.prisma,this.ctx.state.authorization);}
+  private reports(){return new BranchReports(this.ctx.prisma,this.ctx.state.authorization);}
+  async branchList(){this.respond(await this.branches().list());}
+  async branchPreview(){this.respond(await this.branches().preview(this.ctx.params.id));}
+  async branchInstall(){this.respond(await this.branches().install(this.ctx.params.id,this.ctx.request.body));}
+  async branchConfigure(){this.respond(await this.branches().configure(this.ctx.params.id,this.ctx.request.body));}
+  async branchIngest(){this.respond(await this.reports().ingest(this.ctx.request.body));}
+  async branchReport(){this.respond(await this.reports().report(String(this.ctx.query.month)));}
+  async branchBook(){this.respond(await this.reports().book(this.ctx.params.id,this.ctx.request.body));}
+
   async options() {
     const status = this.ctx.query.status === undefined ? undefined
       : normalizeAllowedValue(this.ctx.query.status, ['ENABLED', 'DISABLED'] as const);

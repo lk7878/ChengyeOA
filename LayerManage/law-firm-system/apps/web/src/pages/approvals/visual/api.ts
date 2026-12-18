@@ -45,6 +45,7 @@ export interface Instance {
   registrationPrintFiles?: {tableId: string; ids: string[]} | null;
   contractReview?: {files:{id:string;fileName:string}[];canConfirm:boolean;requiresNewText?:boolean}|null;
   registrationRecall?: import('@/features/workspaces/RegistrationRecallAction').RecallInfo | null;
+  branchRouted?: boolean;
   nextApproverIds?: string[];
   relationSnapshots?: import('../../../../../server/app/domain/workflow/relation-display').RelationSnapshots;
   businessType?: string;

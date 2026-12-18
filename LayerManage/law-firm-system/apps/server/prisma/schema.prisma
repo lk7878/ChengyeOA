@@ -3461,3 +3461,28 @@ model StockDocument {
   @@index([baseId,kind,status])
   @@map("stock_document")
 }
+
+// Only explicitly enrolled offices use the managed templates.
+model BranchProfile {
+  organizationId String @id
+  revision Int @default(1)
+  template Int
+  structure Json
+  settings Json
+  updatedBy String
+  updatedAt DateTime @updatedAt
+  @@map("branch_profile")
+}
+
+model BranchStatement {
+  organizationId String
+  month String
+  digest String
+  amount Decimal @db.Decimal(18,2)
+  pending Int
+  usage Json
+  importedAt DateTime @default(now())
+  costId String? @unique
+  @@id([organizationId,month])
+  @@map("branch_statement")
+}

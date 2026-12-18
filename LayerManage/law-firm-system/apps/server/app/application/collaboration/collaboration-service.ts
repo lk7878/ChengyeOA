@@ -134,6 +134,8 @@ function publicAccess(access: Access) {
   return visible;
 }
 
+import { localRoles } from '../branches/scope';
+
 export class CollaborationService {
   constructor(
     readonly db: PrismaClient,
@@ -156,7 +158,8 @@ export class CollaborationService {
       },
       select: { roleId: true },
     });
-    result.push(...activeRoles.map((r) => ({ principalType: 'ROLE', principalId: r.roleId })));
+    const local = await localRoles(tx,this.actor.employeeId,activeRoles,r=>r.roleId);
+    result.push(...local.map((r) => ({ principalType: 'ROLE', principalId: r.roleId })));
     if (!this.actor.employeeId) return result;
     const employee = await tx.employee.findFirst({
       where: { id: this.actor.employeeId, deletedAt: null, status: { not: 'LEAVED' } },

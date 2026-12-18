@@ -37,7 +37,7 @@ export class CaseRegistrationService {
     const now = new Date();
     const users = await this.db.user.findMany({ where: {
       id: { not: submitter }, status: 'ENABLED',
-      userRoles: { some: { revokedAt: null, validFrom: { lte: now }, OR: [{ validUntil: null }, { validUntil: { gt: now } }], role: { code: 'MANAGER', status: 'ENABLED' } } },
+      userRoles: { some: { revokedAt: null, validFrom: { lte: now }, OR: [{ validUntil: null }, { validUntil: { gt: now } }], role: { OR:[{code:'MANAGER'},{id:{startsWith:'branch:',endsWith:':director'}}], status: 'ENABLED' } } },
     }, select: { id: true, username: true, employee: { select: { name: true } } }, orderBy: { username: 'asc' } });
     const result: { id: string; label: string }[] = [];
     for (const u of users) {
@@ -49,7 +49,7 @@ export class CaseRegistrationService {
           await new CollaborationService(this.db, scoped).record(tableId, caseId);
           result.push({ id: u.id, label: `${u.employee?.name || u.username}（${u.username}）` });
         } catch (error) {
-          if (![403, 404].includes((error as { status?: number }).status ?? 0)) throw error;
+          if (![403, 404].includes((error as { status?: number }).status ?? (error as {httpStatus?:number}).httpStatus ?? 0)) throw error;
         }
       }
     }
@@ -64,7 +64,7 @@ export class CaseRegistrationService {
       canSubmit: row.status === 'PENDING' && !pending && record.record.writable !== false && actor.permissionCodes.includes('case.update') && actor.permissionCodes.includes('approval.apply'),
       history: history.map(r => ({ id: r.id, status: r.status, createdAt: r.createdAt, workflowInstanceId: r.workflowInstanceId })),
       reviewers: await this.reviewers(actor.userId, tableId, caseId),
-      signing: (row.intakeData as Prisma.JsonObject)?.contractSigning ?? null, needsNumber: !row.contractId, numberingOptions, sealReviewers: await sealReviewers(this.db),
+      signing: (row.intakeData as Prisma.JsonObject)?.contractSigning ?? null, needsNumber: !row.contractId, numberingOptions, sealReviewers: await sealReviewers(this.db,row.branchId),
       contractAmount: (await caseRegistrationAmount(this.db, row))?.toFixed(2) ?? null,
     };
   }
@@ -145,7 +145,7 @@ export class CaseRegistrationService {
       check(input.contractRequired === undefined || input.contractRequired === contractRequired, '请按建案时保存的合同办理方式提交');
       check(contractRequired || !row.contractId, '已关联合同的案件不能选择无需合同', 409);
       check(contractRequired || (!input.numberCode && !input.sealReviewerId), '无需合同不应指定编号或印章管理员');
-      if (contractRequired) check((await sealReviewers(tx)).some(u => u.id === input.sealReviewerId), '请选择有效的印章管理员', 403);
+      if (contractRequired) check((await sealReviewers(tx,row.branchId)).some(u => u.id === input.sealReviewerId), '请选择有效的印章管理员', 403);
       if (contractRequired && !row.contractId) numberPrefix(input.numberCode || '', new Date().getFullYear());
       const amount = contractRequired ? await caseRegistrationAmount(tx, row) : null;
       const zeroReason = typeof input.zeroAmountReason === 'string' ? input.zeroAmountReason.trim() : '';

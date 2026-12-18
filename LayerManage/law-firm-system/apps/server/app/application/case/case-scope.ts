@@ -87,6 +87,13 @@ export async function buildCaseScopeWhere(
       .map((row) => row.id);
     if (ids.length) clauses.push({ id: { in: ids } });
   }
+  const branchRole=actor.activeRoleIds?.find(id=>id.startsWith('branch:')&&id.endsWith(':lawyer'));
+  if(branchRole && !actor.grants.some(g=>g.permissionCode===permission&&g.sourceRoleId&&!g.sourceRoleId.startsWith('branch:'))){
+    const root=await reader.organization.findUnique({where:{id:branchRole.split(':')[1]}});
+    if(!root)return {id:{in:[]}};
+    const ids=await reader.organization.findMany({where:{OR:[{id:root.id},{path:{startsWith:root.path+'/'}}]},select:{id:true}});
+    return {deletedAt:null,branchId:{in:ids.map(o=>o.id)},OR:clauses};
+  }
   return { deletedAt: null, ...(clauses.length ? { OR: clauses } : { id: { in: [] } }) };
 }
 

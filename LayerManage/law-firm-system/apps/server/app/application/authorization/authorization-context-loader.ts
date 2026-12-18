@@ -1,3 +1,4 @@
+import { localRoles,primaryOffice,lawyerTypes } from '../branches/scope';
 import { worksheetNavigationGrants } from '../collaboration/worksheet-business-grants';
 import { effectiveUserRoleWhere } from './effective-user-role';
 import { Prisma, PrismaClient } from '@prisma/client';
@@ -43,12 +44,23 @@ export class AuthorizationContextLoader {
 
   async load(userId: string, evaluatedAt = new Date()): Promise<AuthorizationContext> {
     const user = await this.user(userId,evaluatedAt);
+    if(user?.userRoles.some(g=>g.role.code==='SMART_CASE_USER')){
+      const office=await primaryOffice(this.prisma,user.employeeId,evaluatedAt);
+      const employee=user.employeeId?await this.prisma.employee.findUnique({where:{id:user.employeeId},select:{type:true}}):null;
+      const managed=office&&!office.isHeadquarters&&await this.prisma.branchProfile.count({where:{organizationId:office.id}});
+      user.userRoles=user.userRoles.filter(g=>{
+        if(g.role.code!=='SMART_CASE_USER')return true;
+        if(g.reason?.startsWith('分所开通 ')&&(!managed||g.reason!=='分所开通 '+office!.id))return false;
+        return !managed||!!(employee&&lawyerTypes.includes(employee.type));
+      });
+    }
+    if(user)user.userRoles=await localRoles(this.prisma,user.employeeId,user.userRoles,r=>r.role.id,evaluatedAt);
     return worksheetNavigationGrants(this.prisma,this.project(userId,user,evaluatedAt),user?.userRoles.map(r=>r.role.id) ?? []);
   }
   async previewRole(id: string) {
     const role = await this.prisma.role.findFirst({where:{id,status:'ENABLED'}, select:roleSelection});
     if (!role) throw new AuthorizationError(AUTHORIZATION_CODES.permission,403);
-    return worksheetNavigationGrants(this.prisma,{...this.project('preview:'+id,{status:'ENABLED',lockedUntil:null,employeeId:null,permissionGrants:[],contractReadGrants:[],userRoles:[{id,validUntil:null,role}]},new Date()),previewRoleId:id},[id]);
+    return worksheetNavigationGrants(this.prisma,{...this.project('preview:'+id,{status:'ENABLED',lockedUntil:null,employeeId:null,permissionGrants:[],contractReadGrants:[],userRoles:[{id,validUntil:null,role,reason:null}]},new Date()),previewRoleId:id},[id]);
   }
   private user(userId: string,evaluatedAt: Date) {
     return this.prisma.user.findUnique({
@@ -61,7 +73,7 @@ export class AuthorizationContextLoader {
           where: effectiveUserRoleWhere(evaluatedAt),
           select: {
             id: true,
-            validUntil: true,
+            validUntil: true, reason:true,
             role: {
               select: roleSelection,
             },

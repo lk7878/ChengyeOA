@@ -330,6 +330,13 @@ export default (app: Application) => {
   // 组织架构模块
   router.get('/api/v1/organizations/options', requirePermission('organization.read'), controller.organization.options);
   router.get('/api/v1/organizations/manager-options', requireOrganizationSuperAdmin, requirePermission('organization.read'), controller.organization.managerOptions);
+  router.get('/api/v1/branches', requireOrganizationSuperAdmin, controller.organization.branchList);
+  router.get('/api/v1/branches/:id/preview', requireOrganizationSuperAdmin, controller.organization.branchPreview);
+  router.post('/api/v1/branches/:id/install', requireOrganizationSuperAdmin, requirePermission('organization.create'), controller.organization.branchInstall);
+  router.post('/api/v1/branches/:id/configure', requireOrganizationSuperAdmin, controller.organization.branchConfigure);
+  router.post('/api/v1/branches/statement', requireOrganizationSuperAdmin, controller.organization.branchIngest);
+  router.get('/api/v1/branches/report', requirePermission('cost.read'), controller.organization.branchReport);
+  router.post('/api/v1/branches/:id/book', requirePermission('cost.create'), controller.organization.branchBook);
   router.post('/api/v1/organizations/:id/copy', requireOrganizationSuperAdmin, requirePermission('organization.create'), controller.organization.copy);
   router.delete('/api/v1/organizations/:id', requireOrganizationSuperAdmin, requirePermission('organization.update'), controller.organization.destroy);
   router.get('/api/v1/organizations/tree', requireOrganizationSuperAdmin, requirePermission('organization.read'), controller.organization.tree);

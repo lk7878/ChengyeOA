@@ -1,3 +1,4 @@
+import { localApprovers } from '../branches/route';
 import { registrationRiskFields, registrationRiskValue, usesRiskAgency } from '../case/registration-agency';
 import { recordFieldLevel } from '../collaboration/worksheet-roles';
 import { isPrintContractField } from '../case/seal-service';
@@ -408,6 +409,7 @@ export class WorkflowService {
       await tx.$queryRaw`SELECT id FROM "user" WHERE id=${this.actor.userId} FOR SHARE`;
       const { org, applicant, policy, values, receiptNumbers, schema } = await new OfficeService(this.db, this.actor).prepare(tx, input.kind, input.organizationId, input.content);
       validateSchema(schema);
+      if (!schema.nodes.some(n=>n.id==='followup')) await lockParticipants(tx,schema,this.actor.userId);
       // Seed read-only receipt details exclusively from the validated stock documents.
       const { receiptLines, ...editable } = values;
       const content = await this.merge(tx, schema, schema.nodes[0], receiptLines ? { receiptLines } : {}, editable);
@@ -563,6 +565,7 @@ export class WorkflowService {
           },
         })
       ).map((r) => r.userId);
+    if (rule.type==='ROLE' && n.type==='APPROVAL') ids=await localApprovers(tx,i.applicantId,ids);
     if (rule.type === 'SELECT') ids = (i.selections as Record<string, string[]>)[n.id] ?? [];
     if (rule.type === 'FIELD') ids = [String((i.content as Values)[rule.field!] ?? '')];
     if (['MANAGER', 'SUPERVISOR'].includes(rule.type)) {
@@ -1106,6 +1109,8 @@ export class WorkflowService {
             }
             if (isOffice(i.businessType)) {
               if (input.action === 'RESUBMIT') {
+                if(!s.nodes.some(node=>node.id==='followup')&&i.businessType==='REIMBURSEMENT')
+                  check(decimal(values.amount).eq(decimal((i.content as Values).amount)),'变更金额须重新发起申请');
                 delete values.approvedAmount;
                 i.selections = json({ ...(i.selections as Values), followup: [] }) as Prisma.JsonValue;
                 const office = new OfficeService(this.db, this.actor);
@@ -1116,6 +1121,7 @@ export class WorkflowService {
               }
               if (n.id === 'review' && input.action === 'APPROVE') {
                 const ids = input.nextApproverIds ?? [];
+                check(!ids.length||s.nodes.some(node=>node.id==='followup'),'分所审批按固定流程办理',403);
                 check(Array.isArray(ids) && ids.length <= 50 && ids.every(uid => typeof uid === 'string' && uid !== this.actor.userId && uid !== i.applicantId), '请选择其他有效审批人，不能选择申请人或本人');
                 const selected = ids.length ? await this.recipients(tx, { ...n, rule: { type: 'USER', ids } }, i) : [];
                 i.selections = json({ ...(i.selections as Values), followup: selected }) as Prisma.JsonValue;
@@ -1523,6 +1529,7 @@ export class WorkflowService {
         where: { batch: { workflowInstanceId: i.id }, status: { in: ['PENDING', 'APPROVED'] } },
         select: { status: true },
       }))?.status : undefined,
+      branchRouted:isOffice(i.businessType)&&!s.nodes.some(node=>node.id==='followup'),
       nextApproverIds: isOffice(i.businessType)
         ? routedIds(i.selections as Values, 'followup', (i.selections as Record<string, string[]>).followup ?? []) : undefined,
       businessLink:

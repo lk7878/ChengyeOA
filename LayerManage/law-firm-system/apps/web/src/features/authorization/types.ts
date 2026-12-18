@@ -224,6 +224,7 @@ export interface FieldCapability {
 }
 
 export interface AuthorizationSummary {
+  branchFinance?:boolean;
   userId: string;
   employeeId: string | null;
   isSystemSuperAdmin: boolean;
@@ -243,7 +244,7 @@ export interface RawAuthorizationSummary {
   evaluatedAt: string;
   permissionCodes: PermissionCode[];
   menuCodes: MenuPermissionCode[];
-  grants: Array<{ validUntil: string | null }>;
+  grants: Array<{ validUntil: string | null; sourceRoleId?:string }>;
   fieldCapabilities: Array<FieldCapability & { sourceRoleId: string }>;
 }
 

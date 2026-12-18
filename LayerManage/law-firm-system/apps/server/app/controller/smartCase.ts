@@ -1,3 +1,4 @@
+import { billingIdentity } from '../application/branches/scope';
 import { ensureKnowledgeReviewers } from '../application/smart-case/knowledge-review-eligibility';
 import { SmartCaseArchive } from '../application/smart-case/archive';
 import { AuthorizationContextLoader } from '../application/authorization/authorization-context-loader';
@@ -20,7 +21,8 @@ export default class SmartCaseController extends Controller {
   async me(){
     const user=await this.ctx.prisma.user.findUniqueOrThrow({where:{id:this.ctx.state.user.userId},select:{id:true,username:true,appearance:true,employee:{select:{name:true}}}});
     const a=this.ctx.state.authorization;
-    this.respond({appearance:user.appearance,id:user.id,username:user.username,displayName:user.employee?.name||user.username,isSystemSuperAdmin:a.isSystemSuperAdmin,permissions:a.permissionCodes});
+    const office=await billingIdentity(this.ctx.prisma,a.employeeId);
+    this.respond({employeeId:a.employeeId,office,appearance:user.appearance,id:user.id,username:user.username,displayName:user.employee?.name||user.username,isSystemSuperAdmin:a.isSystemSuperAdmin,permissions:[...a.permissionCodes,...(office?.libraries??[]).map(id=>'branch.library:'+id)]});
   }
   async logout(){
     const token=/^Bearer (sc_[A-Za-z0-9_-]{43})$/.exec(this.ctx.get('authorization'))?.[1];

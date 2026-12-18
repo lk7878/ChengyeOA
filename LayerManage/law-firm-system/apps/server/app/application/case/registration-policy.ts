@@ -17,6 +17,7 @@ type DB = PrismaClient | Prisma.TransactionClient;
 export async function isCaseRegistrar(db: DB, actor: AuthorizationContext) {
   if (!actor.permissionCodes.includes('approval.process')) return false;
   if (actor.isSystemSuperAdmin) return true;
+  if (actor.activeRoleIds?.some(id=>id.startsWith('branch:') && id.endsWith(':director'))) return true;
   const now = new Date();
   return !!await db.userRole.findFirst({ where: {
     userId: actor.userId, revokedAt: null, validFrom: { lte: now },

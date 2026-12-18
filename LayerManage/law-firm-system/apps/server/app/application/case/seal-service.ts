@@ -1,3 +1,4 @@
+import { primaryOffice } from '../branches/scope';
 import { approvalContractAmount, registrationContractAmount } from './registration-fee';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -16,7 +17,7 @@ const sealPermissionRole: Prisma.RoleWhereInput = {
   permissions: { some: { permission: { code: 'case.seal.manage', status: 'ENABLED' } } },
 };
 
-export async function sealReviewers(db: DB) {
+export async function sealReviewers(db: DB, organizationId?:string|null) {
   const active = effectiveUserRoleWhere();
   const users = await db.user.findMany({
     where: { status: 'ENABLED', userRoles: {
@@ -26,7 +27,18 @@ export async function sealReviewers(db: DB) {
     select: { id: true, username: true, employee: { select: { name: true } } },
     orderBy: { username: 'asc' },
   });
-  return users.map(u => ({ id: u.id, label: `${u.employee?.name || u.username}（${u.username}）` }));
+  const org=organizationId?await db.organization.findUnique({where:{id:organizationId}}):null;
+  const profile=org?await db.branchProfile.findFirst({where:{organizationId:{in:org.path.split('/').filter(Boolean)}}}):null;
+  const filtered=[];
+  for(const u of users){
+    const ctx=await new AuthorizationContextLoader(db).load(u.id).catch(():null=>null);
+    if(!ctx?.permissionCodes.includes('case.seal.manage'))continue;
+    if(profile){
+      if((await primaryOffice(db,ctx.employeeId))?.id!==profile.organizationId)continue;
+    }else if(ctx.activeRoleIds?.some(k=>k.startsWith('branch:')&&k.endsWith(':seal')))continue;
+    filtered.push(u);
+  }
+  return filtered.map(u => ({ id: u.id, label: `${u.employee?.name || u.username}（${u.username}）` }));
 }
 
 type SealOriginal = { id: string; fileName: string; category?: string; worksheetId?: string };
