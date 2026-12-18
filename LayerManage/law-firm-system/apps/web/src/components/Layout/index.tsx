@@ -42,6 +42,7 @@ import { useNavigationAuthorization } from '@/features/navigation/use-navigation
 import { isAuthorizationSummaryExpired } from '@/features/authorization/api';
 import WorksheetCaseCreateGate from '@/features/navigation/WorksheetCaseCreateGate';
 import './sidebar.css';
+import './portal-header.css';
 
 const icons = {
   home: <HomeOutlined />,
@@ -53,6 +54,7 @@ const icons = {
 
 export default function MainLayout({ children }: { children: ReactNode }) {
   const { pathname, search: locationSearch } = useLocation();
+  const portal = pathname === '/';
   const businessEditor =
     Object.values(businessSources).some((source) => source.path === pathname) &&
     !!new URLSearchParams(locationSearch).get('base');
@@ -170,7 +172,7 @@ export default function MainLayout({ children }: { children: ReactNode }) {
       <ChangePasswordDialog open={passwordOpen} onClose={() => setPasswordOpen(false)} />
       <HighRiskOperationDialog />
       {appearanceOpen && <AppearanceSettings key={userInfo?.id} onClose={() => setAppearanceOpen(false)} />}
-      <div className={'unified-shell' + (expanded ? ' unified-expanded' : '')}>
+      <div className={'unified-shell' + (portal ? ' unified-portal-shell' : '') + (expanded ? ' unified-expanded' : '')}>
         <a className="unified-skip" href="#unified-main">
           跳到主要内容
         </a>
@@ -183,18 +185,31 @@ export default function MainLayout({ children }: { children: ReactNode }) {
               onClick={() => setDrawer(true)}
             />
             <Link className="unified-brand" title={PRODUCT_TITLE} to="/">
-              <span className="unified-brand-mark">承</span>
-              <span className="unified-brand-name">{PRODUCT_NAME}</span>
+              {portal ? (
+                <span className="office-wordmark">
+                  <svg viewBox="0 0 54 46" width="46" height="40" aria-hidden="true" fill="currentColor">
+                    <path d="M3 44 7 15 43 2l-2 8-27 9-2 17zM5 44l10-8 24-8 3-16 9-5-5 26z" />
+                    <path d="m19 20 17-1-1 6-17 1z" />
+                  </svg>
+                  <span>重庆承业律师事务所<small>CHENGYE LAW FIRM</small></span>
+                </span>
+              ) : (
+                <>
+                  <span className="unified-brand-mark">承</span>
+                  <span className="unified-brand-name">{PRODUCT_NAME}</span>
+                </>
+              )}
             </Link>
-            <Breadcrumb
+            {!portal && <Breadcrumb
               items={[
                 { title: <Link to={area.path}>{area.title}</Link> },
                 ...(current && current.path !== area.path ? [{ title: labelFor(current.path,current.title) }] : []),
               ]}
-            />
+            />}
           </div>
+          {portal && globalNav}
           <div className="unified-header-actions">
-            <ThemeToggle />
+            {portal ? <span className="unified-theme-toggle"><ThemeToggle /></span> : <ThemeToggle />}
             {!inPreviewFrame && authorization?.isSystemSuperAdmin && <PermissionPreview name={userInfo?.name || userInfo?.username || '管理员'} />}
             <Button
               aria-label="查找功能入口"
@@ -227,17 +242,17 @@ export default function MainLayout({ children }: { children: ReactNode }) {
           </div>
         </header>
         <div className="unified-body">
-          <aside className="unified-global-rail">
+          {!portal && <aside className="unified-global-rail">
             {globalNav}
             <Button
               aria-label={expanded ? '收起全局导航' : '展开全局导航'}
               icon={expanded ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
               onClick={() => setExpanded((value) => !value)}
             />
-          </aside>
-          {context && !contextHidden && <ContextSidebar key={directoryKey} storageKey={directoryKey}>{contextNav}</ContextSidebar>}
+          </aside>}
+          {!portal && context && !contextHidden && <ContextSidebar key={directoryKey} storageKey={directoryKey}>{contextNav}</ContextSidebar>}
           <div className="unified-content">
-            {context && (
+            {!portal && context && (
               <div className="unified-context-toggle">
                 <Button
                   size="small"
@@ -272,6 +287,9 @@ export default function MainLayout({ children }: { children: ReactNode }) {
           size={300}
         >
           {globalNav}
+          {portal && toolAllowed('/smart-case') && (
+            <Link className="unified-tool" to="/smart-case" target="_blank" rel="noopener noreferrer" onClick={closeNavigation}>智慧办案</Link>
+          )}
           {context && contextNav}
         </Drawer>
         <Modal

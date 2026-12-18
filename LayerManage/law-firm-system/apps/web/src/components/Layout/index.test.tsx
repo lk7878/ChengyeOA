@@ -137,11 +137,23 @@ test('desktop directory width is adjustable, restored per area and resettable', 
   fireEvent.keyDown(separator(),{key:'ArrowRight'});
   expect(separator()).toHaveAttribute('aria-valuenow',String(initial+16));
   first.unmount();
-  const other=show('/');
+  const other=show('/calendar');
   expect(separator()).toHaveAttribute('aria-valuenow',String(initial));
   other.unmount();
   show('/apps');
   expect(separator()).toHaveAttribute('aria-valuenow',String(initial+16));
   fireEvent.doubleClick(separator());
   expect(separator()).toHaveAttribute('aria-valuenow',String(initial));
+});
+
+test('homepage moves global navigation to the header and keeps the home directory in the drawer', async () => {
+  show('/?article=story');
+  const header = within(screen.getByRole('banner'));
+  const nav = header.getByRole('navigation', { name: '全局导航' });
+  expect(within(nav).getAllByRole('link')).toHaveLength(5);
+  expect(within(nav).getByRole('link', { name: '承业中心' })).toHaveAttribute('aria-current', 'page');
+  expect(screen.queryByRole('separator', { name: '调整区域目录宽度' })).not.toBeInTheDocument();
+  fireEvent.click(header.getByRole('button', { name: '打开全局导航' }));
+  const directory = await screen.findByRole('navigation', { name: '当前区域目录' });
+  expect(within(directory).getByRole('link', { name: '首页' })).toHaveAttribute('href', '/');
 });

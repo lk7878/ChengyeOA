@@ -1,0 +1,111 @@
+.unified-portal-shell {
+  --office-ink: #132d50;
+  --office-gold: #b18445;
+  --office-tint: #f0f4fa;
+  --office-gutter: clamp(20px, 3.2vw, 54px);
+  --office-serif: 'Songti SC', 'Noto Serif CJK SC', SimSun, serif;
+}
+html[data-oa-color-mode='dark'] .unified-portal-shell {
+  --office-ink: #e0eaff;
+  --office-gold: #dfb675;
+  --office-tint: #263345;
+}
+.unified-portal-shell .unified-main { padding: 0; }
+.unified-portal-shell .unified-header {
+  padding: 0 max(var(--office-gutter), (100% - 1440px) / 2);
+  min-height: 72px;
+  gap: 0 12px;
+  box-shadow: 0 2px 12px #16345005;
+}
+.unified-portal-shell .unified-header-left { gap: 10px; flex-wrap: nowrap; }
+.unified-portal-shell .unified-mobile-toggle { display: inline-flex; }
+.office-wordmark {
+  display: inline-flex;
+  gap: 10px;
+  align-items: center;
+  font: bold clamp(18px, 1.55vw, 24px)/1.35 var(--office-serif);
+  color: var(--office-ink);
+}
+.office-wordmark svg { color: var(--office-gold); }
+.office-wordmark small {
+  display: block;
+  margin-top: 3px;
+  font: 500 0.46em/1.2 Georgia, serif;
+  letter-spacing: 0.48em;
+}
+.unified-portal-shell .unified-header .unified-global-nav {
+  flex-direction: row;
+  align-self: stretch;
+  gap: clamp(12px, 2vw, 36px);
+}
+.unified-portal-shell .unified-header .unified-global-nav a {
+  position: relative;
+  justify-content: center;
+  flex-direction: row;
+  color: inherit;
+  white-space: nowrap;
+  background: transparent;
+  font-size: max(15px, var(--oa-font-size, 14px));
+}
+.unified-portal-shell .unified-header .unified-global-nav a > span:first-child { display: none; }
+.unified-portal-shell .unified-header .unified-global-nav a:hover,
+.unified-portal-shell .unified-header .unified-global-nav a[aria-current] { color: var(--office-ink); }
+.unified-portal-shell .unified-header .unified-global-nav a:is(:hover,[aria-current])::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  inset-inline: 4px;
+  height: 3px;
+  background: var(--office-gold);
+}
+.unified-portal-shell .unified-header .ant-btn {
+  background: transparent;
+  box-shadow: none;
+  border: none;
+  font-size: 1em;
+  padding-inline: 6px;
+}
+.unified-portal-shell .unified-header .ant-btn:hover { background: var(--office-tint); color: var(--office-ink); }
+.unified-portal-shell .unified-header .anticon { font-size: 18px; }
+.unified-portal-shell .unified-header .ant-avatar { background: #213e63; }
+.unified-portal-shell .unified-header .ant-avatar .anticon { font-size: 14px; }
+.unified-portal-shell .unified-theme-toggle button > span:not(.ant-btn-icon) { display: none; }
+@media (max-width: 1390px) {
+  .unified-portal-shell .unified-header .unified-global-nav { gap: 10px; }
+  .unified-portal-shell .unified-header-actions { gap: 3px; }
+  .unified-portal-shell .unified-header .unified-tool { display: none; }
+}
+@media (max-width: 1150px) {
+  .unified-portal-shell .unified-header { min-height: 58px; flex-wrap: wrap; }
+  .unified-portal-shell .unified-header-left { min-height: 58px; }
+  .unified-portal-shell .unified-header .unified-global-nav {
+    order: 3;
+    flex-basis: 100%;
+    justify-content: space-between;
+  }
+  .unified-portal-shell .unified-header .unified-global-nav a { padding-block: 10px; }
+}
+@media (max-width: 700px) {
+  .unified-portal-shell { --office-gutter: 14px; }
+  .unified-portal-shell .unified-header .unified-global-nav,
+  .unified-portal-shell .unified-theme-toggle,
+  .office-wordmark svg { display: none; }
+  .unified-portal-shell .unified-header { padding-inline: 8px; gap: 0; }
+  .unified-portal-shell .unified-header-left { gap: 4px; }
+  .unified-portal-shell .unified-header-actions { gap: 0; margin-left: auto; }
+  .unified-portal-shell .unified-header-actions > .ant-btn { font-size: 13px; padding-inline: 3px; }
+  .office-wordmark { font-size: clamp(14px, 4vw, 18px); }
+}
+
+@media (min-width: 1151px) {
+  .unified-portal-shell .unified-header .unified-global-nav { min-width: 0; overflow-x: auto; }
+  .unified-portal-shell .unified-header .unified-global-nav a { flex: none; }
+  html[data-oa-appearance] .unified-portal-shell .unified-header { flex-wrap: nowrap; }
+}
+@media (max-width: 365px) {
+  .unified-portal-shell .unified-header { padding-inline: 4px; }
+  .unified-portal-shell .unified-header-actions > .ant-btn,
+  .unified-portal-shell .unified-notification,
+  .unified-portal-shell .unified-mobile-toggle { min-width: 28px; width: auto; padding-inline: 2px; }
+  .office-wordmark { font-size: 13px; }
+}

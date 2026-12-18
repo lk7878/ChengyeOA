@@ -204,3 +204,49 @@ test("article display pictures use display-sized assets instead of original down
   );
   unmount();
 });
+
+const staff = {
+  userId: 'staff', employeeId: null, isSystemSuperAdmin: false, isSystemAdmin: false,
+  permissions: [], menus: [], fieldCapabilities: {}, validUntil: null, evaluatedAt: new Date().toISOString(),
+};
+
+test('office shortcuts honor access and open the filtered approval and reimbursement pages', async () => {
+  useAuthStore.setState({ authorization: { ...staff, permissions: ['case.read', 'approval.read'], isSystemSuperAdmin: true } });
+  render(<MemoryRouter><PortalHome /></MemoryRouter>);
+  const nav = await screen.findByRole('navigation', { name: '快捷办公' });
+  expect(nav.children).toHaveLength(6);
+  expect(screen.getByRole('link', { name: '案件查询' })).toHaveAttribute('href', '/cases');
+  expect(screen.getByRole('link', { name: '待我审批' })).toHaveAttribute('href', '/approvals?role=TODO');
+  expect(screen.getByRole('link', { name: '费用报销' })).toHaveAttribute('href', '/office-operations?kind=REIMBURSEMENT');
+  expect(screen.getByRole('link', { name: '管理首页' })).toHaveAttribute('href', '/admin/portal');
+  fireEvent.click(screen.getByRole('button', { name: '律师名录' }));
+  expect(await screen.findByRole('dialog')).toHaveTextContent('甲律师');
+});
+
+test('restricted staff get available alternatives and can find published files', async () => {
+  useAuthStore.setState({ authorization: staff });
+  vi.mocked(get).mockResolvedValue({
+    ...feed,
+    entries: [{ ...blank, id: 'doc', kind: 'DOWNLOAD', title: '文件模板', date: null, subject: null }],
+  });
+  render(<MemoryRouter><PortalHome /></MemoryRouter>);
+  const nav = await screen.findByRole('navigation', { name: '快捷办公' });
+  expect(nav.children).toHaveLength(6);
+  expect(nav).not.toHaveTextContent(/案件查询|待我审批|费用报销/);
+  expect(screen.getByRole('link', { name: '我的文件' })).toHaveAttribute('href', '/workspaces?scope=mine');
+  fireEvent.click(screen.getByRole('button', { name: '文件下载' }));
+  expect(await screen.findByRole('dialog')).toHaveTextContent('文件模板');
+});
+
+test('the public showcase does not expose internal office links or administration', async () => {
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ data: feed })));
+  try {
+    render(<MemoryRouter><PortalHome external /></MemoryRouter>);
+    expect(await screen.findByRole('heading', { level: 1, name: '承业律师事务所' })).toBeInTheDocument();
+    expect(screen.queryByRole('navigation', { name: '快捷办公' })).not.toBeInTheDocument();
+    expect(screen.queryByText('管理首页')).not.toBeInTheDocument();
+    expect(get).not.toHaveBeenCalled();
+  } finally {
+    fetchMock.mockRestore();
+  }
+});

@@ -10,6 +10,9 @@ import { authenticatedFetch, get } from '@/features/workspaces/api';
 import { employeeTypeLabel } from '@/locales/employee-types';
 import { assetUrl, blank, labels, portalError, type Card, type Feed, type Kind } from './types';
 import './portal.css';
+import './office.css';
+import { ArrowRightOutlined, NotificationOutlined } from '@ant-design/icons';
+import OfficeShortcuts from './OfficeShortcuts';
 import { PhotoCache } from './photo-cache';
 
 const PhotoContext = createContext<PhotoCache | null>(null);
@@ -329,7 +332,7 @@ function ScopedPortalHome({ external }: { external: boolean }) {
   );
 }
 function PortalContent({ external }: { external: boolean }) {
-  const admin = useAuthStore((s) => s.authorization?.isSystemSuperAdmin);
+  const [slide, setSlide] = useState(0);
   const [feed, setFeed] = useState<Feed>(),
     [error, setError] = useState(''),
     [retry, refresh] = useState(0);
@@ -389,6 +392,9 @@ function PortalContent({ external }: { external: boolean }) {
   }
   const about = [...by('INTRO'), ...by('CULTURE'), ...by('HISTORY')],
     intro = about[0];
+  const slides = about.filter((card, i) => i === 0 || card.image || card.imageUrl);
+  const featured = slides[slide] || intro;
+  const tabs = <Segmented options={['律师', '团队']} value={category} onChange={switchTo} />;
   const showAll = (title: string, cards: Card[]) => {
     setDirectorySearch('');
     setList({ title, cards });
@@ -409,7 +415,9 @@ function PortalContent({ external }: { external: boolean }) {
         <header>
           <h2>{labels[kind]}</h2>
           {cards.length > limit && (
-            <button onClick={() => showAll(labels[kind], cards)}>查看全部</button>
+            <button onClick={() => showAll(labels[kind], cards)}>
+              {external ? '查看全部' : <>更多 <ArrowRightOutlined aria-hidden="true" /></>}
+            </button>
           )}
         </header>
         {cards.slice(0, limit).map((c) => (
@@ -431,20 +439,23 @@ function PortalContent({ external }: { external: boolean }) {
             {kind === 'DOWNLOAD' && <FileActions card={c} />}
           </div>
         ))}
-        {!cards.length && (
+        {!cards.length && kind === 'NOTICE' ? (
+          <div className="office-no-notice">
+            <NotificationOutlined />
+            <span>暂无已发布公告</span>
+            <Link to="/notifications">查看个人通知 <ArrowRightOutlined aria-hidden="true" /></Link>
+          </div>
+        ) : !cards.length && (
           <p className="portal-empty">暂无已发布{kind === 'DOWNLOAD' ? '文件' : '内容'}</p>
         )}
       </section>
     );
   }
   return (
-    <div className={'portal-page' + (external ? ' portal-public' : '')}>
-      <header className="portal-heading">
-        <h1>{external ? '承业律师事务所' : '首页'}</h1>
-        {!external && admin && <Link to="/admin/portal">管理首页</Link>}
-      </header>
+    <div className={'portal-page' + (external ? ' portal-public' : ' portal-office')}>
+      {external && <header className="portal-heading"><h1>承业律师事务所</h1></header>}
       <div className="portal-grid">
-        <section className="portal-hero">
+        {external ? <section className="portal-hero">
           {intro?.image && <Photo card={intro} external={external} />}
           <div>
             <h2>{intro?.title || '承业律师事务所'}</h2>
@@ -457,23 +468,48 @@ function PortalContent({ external }: { external: boolean }) {
               </button>
             )}
           </div>
-        </section>
-        {external ? panel('NEWS', 4) : panel('NOTICE', 4)}
-        {!external && (
+        </section> : (
+          <section className="office-banner" aria-label="律所风采">
+            {featured && (featured.image || featured.imageUrl) && <Photo card={featured} />}
+            <div className="office-banner-copy">
+              <span lang="en">CHENGYE LAW FIRM</span>
+              <h1>{featured && featured.kind !== 'INTRO' ? featured.title : '走进承业'}</h1>
+              <p>重庆承业律师事务所</p>
+              {featured && (
+                <button onClick={() => about.length === 1 || slide > 0 ? open(featured) : showAll('了解承业', about)}>
+                  {slide > 0 ? '查看详情' : '了解承业'} <ArrowRightOutlined aria-hidden="true" />
+                </button>
+              )}
+            </div>
+            {slides.length > 1 && (
+              <div className="office-banner-switch">
+                {slides.map((card, i) => (
+                  <button key={card.id} aria-label={'展示' + card.title} aria-pressed={i === slide} onClick={() => setSlide(i)} />
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+        {external ? panel('NEWS', 4) : (
           <>
-            {panel('NEWS', 3)}
-            {panel('DOWNLOAD', 4)}
+            <OfficeShortcuts
+              downloads={() => showAll('下载中心', by('DOWNLOAD'))}
+              lawyers={() => showAll('律师', people)}
+            />
+            {panel('NEWS', 1)}
+            {panel('NOTICE', 3)}
           </>
         )}
         {(!external || people.length + groups.length > 0) && (
           <section className="portal-panel portal-people">
             <header>
               <h2>律师与专业团队</h2>
+              {!external && tabs}
               <button onClick={() => showAll(category, category === '律师' ? people : groups)}>
-                查看全部
+                查看全部{!external && <> <ArrowRightOutlined aria-hidden="true" /></>}
               </button>
             </header>
-            <Segmented options={['律师', '团队']} value={category} onChange={switchTo} />
+            {external && tabs}
             <Slider
               key={category}
               multiple={category === '律师'}
@@ -484,6 +520,7 @@ function PortalContent({ external }: { external: boolean }) {
             />
           </section>
         )}
+        {!external && panel('DOWNLOAD', 4)}
         {!external && (
           <section className="portal-panel">
             <header>
@@ -549,7 +586,7 @@ function PortalContent({ external }: { external: boolean }) {
             onChange={(e) => setDirectorySearch(e.target.value)}
           />
           <p className="portal-meta">共 {matchingCards.length} 项</p>
-          {matchingCards.length === 0 && <p>暂无匹配资料</p>}
+          {matchingCards.length === 0 && <p>{list.cards.length ? '暂无匹配资料' : '暂无已发布资料'}</p>}
           <div className="portal-directory-results">
             {matchingCards.map((c) => (
               <button className="portal-choice" key={c.id} onClick={() => open(c)}>

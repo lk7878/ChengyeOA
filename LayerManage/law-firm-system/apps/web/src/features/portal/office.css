@@ -1,0 +1,182 @@
+.portal-office {
+  --office-space: clamp(16px, 1.8vw, 28px);
+  max-width: calc(1440px + 2 * var(--office-gutter));
+  padding: clamp(20px, 2vw, 32px) var(--office-gutter) 36px;
+}
+.portal-office .portal-grid {
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: clamp(14px, 1.4vw, 22px);
+}
+.portal-office .portal-panel,
+.office-banner {
+  border-radius: 14px;
+  box-shadow: 0 3px 14px #16314e08, 0 1px 3px #16314e08;
+}
+.portal-office .portal-panel { grid-column: span 6; padding: var(--office-space); }
+.portal-office .portal-panel header { border: 0; padding: 0; margin-bottom: 16px; flex-wrap: wrap; }
+.portal-office .portal-panel h2 {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--office-ink);
+  font-size: max(19px, 1.32em);
+}
+.portal-office .portal-panel h2::before {
+  content: '';
+  width: 4px;
+  height: 1em;
+  border-radius: 2px;
+  background: var(--office-gold);
+}
+.portal-office .portal-panel header button,
+.portal-office .portal-panel header a,
+.office-no-notice a {
+  color: var(--office-ink) !important;
+  font-size: max(13px, 0.92em) !important;
+}
+.portal-office .portal-panel :is(header button, a, .portal-row-title):hover { text-decoration: underline; text-underline-offset: 4px; }
+.office-banner {
+  grid-column: span 8;
+  min-height: clamp(270px, 21.5vw, 336px);
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  padding: 36px clamp(24px, 3vw, 50px) 44px;
+  color: white;
+  background: linear-gradient(115deg, #0b2341, #27476d);
+}
+.office-banner > .portal-photo,
+.office-banner::after {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+}
+.office-banner > .portal-photo { object-position: 50% 80%; }
+@media (min-width: 651px) {
+  .office-banner > .portal-photo { left: auto; width: 86%; }
+  .office-banner { --banner-shade: linear-gradient(90deg, #081e3c 14%, #102a4ceb 23%, #132d4f44 46%, transparent 73%); }
+}
+.office-banner > .portal-monogram { position: absolute; inset: 0; opacity: 0; pointer-events: none; }
+.office-banner::after {
+  content: '';
+  background: var(--banner-shade, linear-gradient(95deg, #061b37f5, #102a4cb5 38%, #132d4f22 80%));
+}
+.office-banner-copy > span {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: #f7d9a3;
+  font: 500 clamp(10px, .85vw, 13px)/1.4 Georgia, serif;
+  letter-spacing: .23em;
+}
+.office-banner-copy > span::before { content: ''; height: 2px; width: 30px; background: #dcb374; }
+.office-banner h1 {
+  font: bold clamp(34px, 3.2vw, 52px)/1.35 var(--office-serif);
+  letter-spacing: .07em;
+  margin: 12px 0 5px;
+  overflow-wrap: anywhere;
+  text-shadow: 0 2px 12px #09183180;
+}
+.office-banner-copy p { font-size: max(1em, clamp(16px, 1.4vw, 22px)); letter-spacing: .08em; }
+.portal-office .office-banner-copy button:not(.ant-btn) {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  background: #f1d7a6;
+  border: none;
+  border-radius: 5px;
+  margin-top: 24px;
+  padding: 10px 20px;
+  color: #162c49;
+  font-weight: 600;
+}
+.portal-office .office-banner-copy button:not(.ant-btn):hover { background: #ffe6b8; }
+.office-banner-switch { position: absolute; bottom: 10px; display: flex; gap: 6px; }
+.office-banner-switch button { border: 0; background: none; height: 28px; width: 28px; }
+.office-banner-switch button::before { content: ''; display: block; border-radius: 3px; background: #ffffff70; height: 4px; }
+.office-banner-switch button[aria-pressed='true']::before { background: #f1d7a6; }
+.portal-office .office-shortcuts { grid-column: span 4; display: flex; flex-direction: column; }
+.office-shortcuts nav {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px 6px;
+}
+.portal-office .office-shortcuts nav :is(a,button) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 7px;
+  color: inherit;
+  background: none;
+  border: none;
+  font-weight: 500;
+  text-decoration: none;
+}
+.office-shortcuts nav :is(a,button) > span {
+  display: grid;
+  place-items: center;
+  width: min(84%, 84px);
+  height: clamp(46px, 3.7vw, 58px);
+  color: var(--office-ink);
+  border-radius: 10px;
+  background: var(--office-tint);
+  font-size: clamp(24px, 2vw, 32px);
+}
+.office-shortcuts nav :is(a,button):is(:hover,:focus-visible) > span { background: #16365f; color: #f8dab0; }
+.portal-office .portal-list-row { padding-block: 10px; }
+.portal-office .portal-list-row:last-child { padding-bottom: 0; }
+.portal-office .portal-section-news .portal-list-row { padding: 0; gap: var(--office-space); }
+.portal-office .portal-thumb { flex-basis: 35%; height: auto; aspect-ratio: 1.8; }
+.portal-office .portal-thumb .portal-photo { display: block; }
+.portal-office .portal-panel .portal-row-title:not(.ant-btn) { font-size: max(15px, 1em); line-height: 1.6; }
+.portal-office .portal-section-news .portal-row-title:not(.ant-btn) { font-weight: 600; font-size: max(17px, 1.1em); }
+.portal-office .portal-row-title small { font-size: .88em; font-weight: 400; color: var(--oa-text-muted); opacity: 1; }
+.portal-office .portal-section-notice .portal-row-title { display: flex; align-items: baseline; gap: 12px; }
+.portal-office .portal-section-notice small { flex: none; margin: 0; }
+.portal-office .portal-section-notice small:last-child { margin-left: auto; }
+.office-no-notice { display: flex; flex-direction: column; gap: 8px; align-items: center; color: var(--oa-text-muted); padding-block: 8px; }
+.office-no-notice > .anticon { font-size: 28px; color: var(--office-gold); }
+.portal-office :is(.portal-people,.portal-section-case) { grid-column: 1 / -1; }
+.portal-office .portal-people header { justify-content: flex-start; column-gap: 24px; }
+.portal-office .portal-people header button { margin-left: auto; }
+.portal-office .portal-people .ant-segmented { margin: 0; }
+.portal-office .portal-people .ant-segmented-item-label { padding-inline: 18px; }
+.portal-office .portal-people .ant-segmented-item-selected { color: #fff; background: #19385d; }
+.portal-office .portal-lawyer-slider { margin-inline: -8px; }
+.portal-office .portal-lawyer-slider .portal-person { text-align: center; padding-top: 0; }
+.portal-office .portal-lawyer-slider .portal-person > :is(.portal-monogram,.portal-photo) {
+  aspect-ratio: 1.2;
+  max-height: 250px;
+  object-position: center 18%;
+}
+.portal-office .portal-monogram { color: var(--office-ink); background: var(--office-tint); }
+.portal-office .portal-lawyer-slider .portal-person:hover strong { text-decoration: underline; text-underline-offset: 4px; }
+.portal-office .portal-lawyer-slider .portal-person-info,
+.portal-office .portal-lawyer-slider .portal-person small { min-height: 0; }
+.portal-office .portal-lawyer-slider .portal-excerpt { display: none; }
+.portal-office .portal-contact { border-color: var(--office-gold); }
+@media (max-width: 930px) {
+  .portal-office .portal-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .portal-office .portal-panel { grid-column: span 1; }
+  .portal-office :is(.office-banner,.office-shortcuts,.portal-people,.portal-section-case) { grid-column: 1 / -1; }
+  .office-shortcuts nav { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+@media (max-width: 650px) {
+  .portal-office { padding-block: 14px; }
+  .portal-office .portal-grid { grid-template-columns: minmax(0, 1fr); }
+  .office-banner { min-height: 222px; padding: 24px 20px 38px; }
+  .office-banner h1 { font-size: 30px; }
+  .office-banner-copy p { font-size: 14px; }
+  .portal-office .office-banner-copy button:not(.ant-btn) { margin-top: 16px; padding: 7px 14px; }
+  .office-banner-switch { bottom: 4px; }
+  .office-shortcuts nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .portal-office .portal-people header { column-gap: 10px; }
+  .portal-office .portal-people .ant-segmented { order: 3; flex-basis: 100%; }
+  .portal-office .portal-panel h2 { font-size: 1.15em; }
+  .portal-office .portal-list-row { flex-wrap: wrap; }
+  .portal-office .portal-section-download .portal-row-title { flex-basis: 100%; }
+}
