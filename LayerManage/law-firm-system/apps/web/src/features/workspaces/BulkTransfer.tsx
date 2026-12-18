@@ -1,3 +1,4 @@
+import { DownloadOutlined } from '@ant-design/icons';
 import { dateText, precisionOf, supportsPrecision } from './date-precision';
 import { useState } from 'react';
 import { Alert, Button, Input, message } from 'antd';
@@ -22,26 +23,10 @@ function parseDelimited(text:string) {
   row.push(cell);if(row.some(v=>v!==''))rows.push(row);
   return rows;
 }
-export default function BulkTransfer({detail,config,viewId,onImported,superAdmin}:{detail:TableDetail;config:ViewConfig;viewId?:string;onImported:()=>void;superAdmin:boolean}) {
+export default function BulkTransfer({detail,onImported,superAdmin}:{detail:TableDetail;onImported:()=>void;superAdmin:boolean}) {
   const [open,setOpen]=useState(false),[content,setContent]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const canImport=detail.table.source==='CUSTOM'&&!detail.table.lifecycleKind&&detail.access.level>=2&&(superAdmin||detail.access.import===true);
-  const canExport=detail.access.copy!==false&&(superAdmin||detail.businessPermissions?.includes('data.bulk_export'));
   return <>
-    {canExport&&<Button loading={busy} onClick={async()=>{
-      setBusy(true);try {
-        const data=await post<{fields:{id:string;name:string}[];records:{values:Record<string,unknown>}[]}>('/tables/'+detail.table.id+'/export',{viewId,config});
-        const cell=(value:unknown)=>{let text=typeof value==='object'&&value!==null?JSON.stringify(value):String(value??'');
-          if(typeof value==='string'&&/^[=+@-]/.test(text))text="'"+text;return '"'+text.replaceAll('"','""')+'"';};
-        const exportValue = (id:string,value:unknown) => {
-          const field=detail.fields.find(f=>f.id===id);
-          if (!field || !supportsPrecision(field.type) || !value || value==='******' || field.options.hrPartialDate) return value;
-          return dateText(value, config.datePrecision?.[id] ?? precisionOf(field));
-        };
-        const csv='\uFEFF'+[data.fields.map(f=>cell(f.name)).join(','),...data.records.map(r=>data.fields.map(f=>cell(exportValue(f.id,r.values[f.id]))).join(','))].join('\r\n');
-        const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');
-        a.href=url;a.download=detail.table.name+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
-      }catch(e){message.error(errorMessage(e));}finally{setBusy(false);}
-    }}>导出当前筛选</Button>}
     {canImport&&<Button onClick={()=>{setError('');setContent('');setOpen(true);}}>批量导入</Button>}
     <Modal open={open} title="批量导入记录" okText="核对并导入" confirmLoading={busy} width={720} onCancel={()=>setOpen(false)}
       onOk={async()=>{
@@ -70,4 +55,27 @@ export default function BulkTransfer({detail,config,viewId,onImported,superAdmin
       <Input.TextArea aria-label="批量导入内容" rows={10} value={content} onChange={e=>setContent(e.target.value)} style={{marginTop:12}}/>
     </Modal>
   </>;
+}
+
+export function WorksheetDownload({detail,config,viewId,superAdmin}:{
+  detail:TableDetail;config:ViewConfig;viewId?:string;superAdmin:boolean;
+}) {
+  const [busy,setBusy]=useState(false);
+  const canExport=detail.access.copy!==false&&(superAdmin||detail.businessPermissions?.includes('data.bulk_export'));
+  if (!canExport) return null;
+  return <Button icon={<DownloadOutlined/>} title="下载当前筛选范围内有权导出的记录（CSV）" loading={busy} onClick={async()=>{
+      setBusy(true);try {
+        const data=await post<{fields:{id:string;name:string}[];records:{values:Record<string,unknown>}[]}>('/tables/'+detail.table.id+'/export',{viewId,config});
+        const cell=(value:unknown)=>{let text=typeof value==='object'&&value!==null?JSON.stringify(value):String(value??'');
+          if(typeof value==='string'&&/^[=+@-]/.test(text))text="'"+text;return '"'+text.replaceAll('"','""')+'"';};
+        const exportValue = (id:string,value:unknown) => {
+          const field=detail.fields.find(f=>f.id===id);
+          if (!field || !supportsPrecision(field.type) || !value || value==='******' || field.options.hrPartialDate) return value;
+          return dateText(value, config.datePrecision?.[id] ?? precisionOf(field));
+        };
+        const csv='\uFEFF'+[data.fields.map(f=>cell(f.name)).join(','),...data.records.map(r=>data.fields.map(f=>cell(exportValue(f.id,r.values[f.id]))).join(','))].join('\r\n');
+        const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');
+        a.href=url;a.download=detail.table.name+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+      }catch(e){message.error(errorMessage(e));}finally{setBusy(false);}
+    }}>下载表格</Button>;
 }

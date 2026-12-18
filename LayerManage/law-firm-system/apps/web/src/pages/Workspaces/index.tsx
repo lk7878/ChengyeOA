@@ -9,7 +9,9 @@ import { CASE_RELATION_TARGET, relationTargets } from '@/features/workspaces/rel
 import { FieldManagement } from '@/features/workspaces/FieldManagement';
 import CaseRegistration from '@/features/workspaces/CaseRegistration';
 import MoveTable from '@/features/workspaces/MoveTable';
-import BulkTransfer from '@/features/workspaces/BulkTransfer';
+import BulkTransfer, { WorksheetDownload } from '@/features/workspaces/BulkTransfer';
+import CopyValue from '@/features/workspaces/CopyValue';
+import { copyText } from '@/features/workspaces/clipboard';
 import AfterSalesStatusAction from '@/features/workspaces/AfterSalesStatusAction';
 import PendingPaymentCancelAction from '@/features/workspaces/PendingPaymentCancelAction';
 import { CancelledPaymentTrashAction } from '@/features/workspaces/CancelledPaymentTrash';
@@ -1290,11 +1292,12 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
                   <HrPersonnelActions key={`hr-${tableId}`} disabled={inlineDirty||configDirty||!!editing||busy} detail={detail} selected={records.filter(r=>selectedRecords.includes(r.id))} onChanged={refresh}/>
                   {!detail.table.inventoryManaged && detail.access.level >= 2 && <RecordOperations key={tableId} tableId={tableId} schemaVersion={detail.table.schemaVersion} selected={records.filter(r => selectedRecords.includes(r.id))} canDelete={Boolean(detail.canDeleteRecords)} hideTrash={detail.table.hrLinked} paymentTrash={detail.table.source === 'PAYMENTS'} disabled={inlineDirty || busy} revision={revision} onChanged={refresh} />}
                   {canStartWorkflow && detail.access.automate !== false && <Button disabled={inlineDirty || busy} onClick={() => navigate('/approvals?table=' + tableId + (selectedRecords.length === 1 ? '&record=' + selectedRecords[0] : ''))}>发起审批</Button>}
+                  <WorksheetDownload detail={detail} config={config} viewId={view?.id} superAdmin={!!useAuthStore.getState().authorization?.isSystemSuperAdmin}/>
                   <details className="workspace-management-menu">
                     <summary><SettingOutlined aria-hidden="true" /> 表格管理</summary>
                     <div>
                       {detail.access.level>=3&&detail.access.canManageAccess&&<MoveTable tableId={tableId} disabled={configDirty||inlineDirty||!!editing}/>}
-                      <BulkTransfer detail={detail} config={config} viewId={view?.id} onImported={refresh} superAdmin={!!useAuthStore.getState().authorization?.isSystemSuperAdmin}/>
+                      <BulkTransfer detail={detail} onImported={refresh} superAdmin={!!useAuthStore.getState().authorization?.isSystemSuperAdmin}/>
                       <Button onClick={() => setSettings('fields')}>字段配置</Button>
                       <Button onClick={() => setSettings('view')}>视图配置</Button>
                     </div>
@@ -1463,6 +1466,7 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
                                 <GridCell
                                   row={row}
                                   canBegin={!inlineDirty}
+                                  canCopy={detail.access.copyDisplayed===true && detail.access.copy!==false}
                                   field={f}
                                   businessSource={detail.table.source}
                                   onBusinessAction={() => { if (isBusinessSource(detail.table.source) && detail.table.source !== 'FOLLOWS') navigate(businessSources[detail.table.source].path + '/' + row.id); else void openRecord(row); }}
@@ -1838,7 +1842,7 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
               <Button
                 onClick={async () => {
                   try {
-                    await navigator.clipboard.writeText(window.location.href);
+                    await copyText(window.location.href);
                     message.success('记录链接已复制，打开时仍需授权');
                   } catch {
                     message.info('可复制浏览器地址栏中的记录链接');
@@ -1907,7 +1911,10 @@ export function WorkspaceEditor({ businessMode = false, businessSource }: { busi
               )}
             <Form layout="vertical">
               {(editing.field ? [editing.field] : fields).map((f) => (
-                <Form.Item key={f.id} label={fieldLabel(f)} required={f.required && f.writable && editing.row?.writable !== false} extra={fieldHint(f)}>
+                <Form.Item key={f.id} label={<>{fieldLabel(f)}
+                  {editing.row && !editing.field && detail?.access.copyDisplayed===true && detail.access.copy!==false &&
+                    <CopyValue field={f} row={editing.detail?.record ?? editing.row} directory={directory}/>}
+                </>} required={f.required && f.writable && editing.row?.writable !== false} extra={fieldHint(f)}>
                   {detail?.table.source === 'CASES' && editing.row && !f.writable && !f.options.worksheetMasked && !(editing.detail?.record ?? editing.row).readonlyFields?.includes(f.id) && f.options.businessKey === 'files.合同附件' ? <CaseContractAttachments key={editing.row.id} caseId={editing.row.id} tableId={tableId} value={(editing.detail?.record ?? editing.row).values[f.id]} onSaved={refresh} /> : <FieldInput
                     onPreview={values=>setEditing(old=>old?(f.options.medicalRelation?{...old,values:{...old.values,...values}}:{...old,preview:values}):old)}
                     displayText={editing.preview && f.options.lifecycleKey ? undefined : (editing.detail?.record ?? editing.row)?.displayValues?.[f.id]}

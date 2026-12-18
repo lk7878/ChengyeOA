@@ -149,3 +149,23 @@ export function preparePaste(source: string, snapshot: PasteSnapshot) {
     return { ...(row ? { id: row.id, version: row.version } : {}), values };
   });
 }
+
+// The intranet may run over HTTP, where navigator.clipboard is unavailable.
+export async function copyText(text: string) {
+  if (navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(text); return; } catch { /* Try a user-initiated copy below. */ }
+  }
+  const previous = document.activeElement;
+  const input = document.createElement('textarea');
+  input.value = text;
+  input.readOnly = true;
+  input.style.cssText = 'position:fixed;top:0;left:-10000px;opacity:0';
+  document.body.appendChild(input);
+  try {
+    input.select();
+    if (!document.execCommand('copy')) throw new Error('copy unavailable');
+  } finally {
+    input.remove();
+    if (previous instanceof HTMLElement) previous.focus({preventScroll:true});
+  }
+}

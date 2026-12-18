@@ -1,0 +1,24 @@
+import { fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react';
+import { afterEach, expect, test, vi } from 'vitest';
+import { WorksheetDownload } from './BulkTransfer';
+import { post } from './api';
+import type { TableDetail } from './types';
+vi.mock('./api',()=>({post:vi.fn(),errorMessage:()=> '导出失败'}));
+afterEach(()=>{cleanup();vi.restoreAllMocks();vi.unstubAllGlobals();});
+const detail={table:{id:'t',name:'测试表'},fields:[],access:{copy:true},businessPermissions:['data.bulk_export']} as unknown as TableDetail;
+const config={filter:{fieldId:'f',operator:'eq',value:'测试'}};
+test('下载沿用导出授权及复制限制，传递当前视图与筛选条件',async()=>{
+  const props={config,viewId:'v',superAdmin:false,detail};
+  const {rerender}=render(<WorksheetDownload {...props} detail={{...detail,businessPermissions:[]}}/>);
+  expect(screen.queryByText('下载表格')).toBeNull();
+  rerender(<WorksheetDownload {...props} superAdmin detail={{...detail,access:{...detail.access,copy:false}}}/>);
+  expect(screen.queryByText('下载表格')).toBeNull();
+  rerender(<WorksheetDownload {...props}/>);
+  const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{});
+  vi.stubGlobal('URL',{createObjectURL:()=> 'blob:test',revokeObjectURL:vi.fn()});
+  vi.mocked(post).mockResolvedValue({fields:[{id:'f',name:'名称'}],records:[{values:{f:'测试'}}]});
+  fireEvent.click(screen.getByText('下载表格'));
+  await waitFor(()=>expect(click).toHaveBeenCalledTimes(1));
+  expect(post).toHaveBeenCalledWith('/tables/t/export',{viewId:'v',config});
+  expect((click.mock.instances[0] as HTMLAnchorElement).download).toBe('测试表.csv');
+});

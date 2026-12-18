@@ -392,3 +392,20 @@ html[data-oa-color-mode="dark"] .oa-column-red { --column-color:#582f35; }
 .workspace-grid .ant-table-cell[class*="oa-column-"] { background-color:var(--column-color) !important; }
 .workspace-grid .ant-table-cell[class*="oa-column-"]:hover { background-color:color-mix(in srgb,var(--column-color),#5489ef 12%) !important; }
 .workspace-grid .ant-table-cell[class*="oa-column-"] .workspace-cell { background-color:transparent !important; color:inherit !important; }
+
+.worksheet-cell-content { position:relative; min-width:0; }
+.worksheet-copy-value {
+  display:inline-flex; align-items:center; justify-content:center; vertical-align:middle;
+  border:0; border-radius:4px; background:var(--ant-color-bg-container, Canvas);
+  color:var(--ant-color-primary, #245c90); cursor:pointer; width:26px; height:26px; margin-inline-start:4px;
+}
+.worksheet-cell-content > .worksheet-copy-value {
+  position:absolute; right:2px; top:50%; transform:translateY(-50%); opacity:0; pointer-events:none;
+}
+.worksheet-cell-content:hover > .worksheet-copy-value,
+.worksheet-cell-content:focus-within > .worksheet-copy-value { opacity:1; pointer-events:auto; }
+.worksheet-copy-value:hover, .worksheet-copy-value:focus-visible { background:var(--ant-color-primary-bg, #e6f1ff); }
+@media (hover:none) {
+  .worksheet-cell-content:has(.worksheet-copy-value) .workspace-cell { padding-right:30px; }
+  .worksheet-cell-content > .worksheet-copy-value { opacity:1; pointer-events:auto; }
+}

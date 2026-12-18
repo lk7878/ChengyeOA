@@ -1069,6 +1069,7 @@ test('table import is atomic and idempotent and export follows explicit grants a
   const result=await member.importRecords(t.id,input,command);
   assert.deepEqual(await member.importRecords(t.id,input,command),result);
   assert.equal((await member.query(t.id,{})).total,2);
+  assert.equal((await member.describe(t.id)).access.copyDisplayed,true);
   const exported=await member.exportRecords(t.id,{config:{filter:{fieldId:title.id,operator:'eq',value:'一'}}});
   assert.equal(exported.records.length,1);
   assert.equal(exported.records[0].values[title.id],'一');
@@ -1113,6 +1114,7 @@ test('read-all plus edit/export-own cannot edit or export another rule’s rows 
  const member=new CollaborationService(db,{...svc.actor,userId:account.id,employeeId:null,isSystemSuperAdmin:false});
  assert.equal((await member.query(t.id,{})).total,2);
  await assert.rejects(member.saveRecord(t.id,other.id,{values:{[field.id]:'非法'},schemaVersion:2,version:1},key()),code('COLLAB_FORBIDDEN'));
+ assert.equal((await member.describe(t.id)).access.copyDisplayed,false);
  const result=await member.exportRecords(t.id,{});
  assert.deepEqual(result.records.map(r=>r.id),[own.id]);assert.equal(result.records[0].values[secret.id],undefined);
  await member.saveRecord(t.id,own.id,{values:{[field.id]:'合法修改'},schemaVersion:2,version:1},key());

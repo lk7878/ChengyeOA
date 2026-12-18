@@ -1590,7 +1590,9 @@ export class CollaborationService {
           (table.source === 'CHANNELS' && this.actor.permissionCodes.includes('channel.delete')) ||
           (table.source === 'LEADS' && this.actor.permissionCodes.includes('lead.delete')) ||
           (table.source === 'FOLLOWS' && this.actor.permissionCodes.includes('lead.follow.delete'))),
-      access: publicAccess(access),
+      // Never make a copy shortcut available across mixed read-only and copyable scopes.
+      access: { ...publicAccess(access), copyDisplayed: access.copy !== false &&
+        !access.rules?.some(rule=>!rule.copy) && !access.previewCeiling?.rules?.some(rule=>!rule.copy) },
       canCreateBusiness: await this.canCreateBusiness(table, access, fields),
       fields: fields.filter(f => !fieldStopped(f)).map(presentedField).map((f) => ({
         ...f,

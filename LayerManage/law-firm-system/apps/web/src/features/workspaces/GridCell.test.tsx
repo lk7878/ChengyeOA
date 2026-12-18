@@ -179,3 +179,22 @@ test.each(['合同附件（盖章）', '合同附件（打印）'])('%s keeps th
   expect(screen.getAllByRole('button', { name: '下载' })).toHaveLength(4);
   expect(screen.queryByRole('button', { name: '编辑附件' })).toBeNull();
 });
+
+test('只复制显示文本，不触发编辑，不提供脱敏或未授权的复制入口',async()=>{
+  const writeText=vi.fn().mockResolvedValue(undefined);
+  const clipboard=Object.getOwnPropertyDescriptor(navigator,'clipboard');
+  Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText}});
+  try {
+    const {rerender}=render(<GridCell {...props} canCopy row={{...row,displayValues:{f:'显示内容'}}}/>);
+    fireEvent.click(screen.getByRole('button',{name:'复制标题'}));
+    await waitFor(()=>expect(writeText).toHaveBeenCalledWith('显示内容'));
+    expect(props.onDirty).not.toHaveBeenCalled();
+    rerender(<GridCell {...props} canCopy={false}/>);
+    expect(screen.queryByRole('button',{name:'复制标题'})).toBeNull();
+    rerender(<GridCell {...props} canCopy row={{...row,values:{f:'******'}}}/>);
+    expect(screen.queryByRole('button',{name:'复制标题'})).toBeNull();
+  } finally {
+    if(clipboard)Object.defineProperty(navigator,'clipboard',clipboard);
+    else Reflect.deleteProperty(navigator,'clipboard');
+  }
+});

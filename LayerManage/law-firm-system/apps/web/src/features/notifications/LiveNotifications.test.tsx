@@ -60,3 +60,20 @@ test('result and rework alerts require an authorized destination and do not leak
   expect(mocks.messages.info).toHaveBeenCalledTimes(2);
   expect(mocks.messages.destroy).toHaveBeenCalledWith();
 });
+
+test('常规代理提醒仅弹出可访问的案件或财务任务，点击后定位并去重',async()=>{
+  useAuthStore.setState({authorization:{...useAuthStore.getState().authorization!,permissions:['case.read']}});
+  const reminder={...row,id:'collection',type:'REMINDER',relatedType:'CASE_COLLECTION',title:'常规代理案件收款提醒',routeUrl:'/cases?base=b&table=t&record=c'};
+  const finance={...reminder,id:'finance',routeUrl:'/payments?caseFinance=1&task=f'};
+  mocks.list.mockResolvedValue({data:{list:[reminder,finance]}});
+  mount();
+  await waitFor(()=>expect(mocks.messages.info).toHaveBeenCalledTimes(1));
+  await poll();
+  expect(mocks.messages.info).toHaveBeenCalledTimes(1);
+  await act(async()=>mocks.messages.info.mock.calls[0][0].onClick());
+  expect(screen.getByText(reminder.routeUrl)).toBeInTheDocument();
+  await act(async()=>useAuthStore.setState({authorization:{...useAuthStore.getState().authorization!,permissions:['menu.payment','payment.read'],menus:['menu.payment']}}));
+  await waitFor(()=>expect(mocks.messages.info).toHaveBeenCalledTimes(2));
+  await act(async()=>mocks.messages.info.mock.calls[1][0].onClick());
+  expect(screen.getByText(finance.routeUrl)).toBeInTheDocument();
+});

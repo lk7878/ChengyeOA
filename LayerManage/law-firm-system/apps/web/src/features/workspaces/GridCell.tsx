@@ -1,3 +1,4 @@
+import CopyValue from './CopyValue';
 import { useState } from 'react';
 import ReceiptDetails from './ReceiptDetails';
 import { Button, Space, Tag, message } from 'antd';
@@ -16,6 +17,7 @@ export default function GridCell({
   schemaVersion,
   height,
   canBegin = true,
+  canCopy = false,
   businessSource,
   onBusinessAction,
   onDirty,
@@ -29,6 +31,7 @@ export default function GridCell({
   schemaVersion: number;
   height: number;
   canBegin?: boolean;
+  canCopy?: boolean;
   businessSource?: string;
   onBusinessAction?(): void;
   onDirty(dirty: boolean): void;
@@ -173,6 +176,7 @@ export default function GridCell({
       </div>
     );
   return (
+    <div className="worksheet-cell-content">
     <button
       className="workspace-cell"
       data-record-id={row.id}
@@ -218,5 +222,7 @@ export default function GridCell({
         <span className="workspace-muted">—</span>
       )}
     </button>
+    {canCopy && <CopyValue field={field} row={row} directory={directory}/>}
+    </div>
   );
 }

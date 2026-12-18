@@ -1,0 +1,126 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { clearTestApplicationData, createTestPrisma } from '../helpers/test-database';
+import { deliverCollectionReminders } from '../../app/application/case/collection-reminder';
+
+import { PERMISSION_CATALOG } from '../../app/domain/authorization/permission-catalog';
+
+async function grant(userId:string, resource:string, scopeType='ALL') {
+  const code=resource+'.read';
+  const role=await db.role.create({data:{name:userId,code:userId,type:'BUSINESS',permissions:{create:[
+    {permissionId:PERMISSION_CATALOG.find(p=>p.code===code)!.id},
+  ]}}});
+  const scope=await db.dataScope.create({data:{name:userId,scopeType}});
+  await db.roleDataScope.create({data:{roleId:role.id,resource,dataScopeId:scope.id}});
+  await db.userRole.create({data:{userId,roleId:role.id,validFrom:new Date(0)}});
+}
+const db = createTestPrisma();
+const start = new Date('2026-11-01T01:12:00Z');
+const day = (n: number) => new Date(start.getTime() + n*86400000);
+const scan = (n: number) => deliverCollectionReminders(db, day(n));
+test.beforeEach(async () => {
+  await clearTestApplicationData(db);
+  await db.organization.create({data:{id:'org',code:'org',name:'测试总所',type:'FIRM',path:'/org'}});
+  await db.employee.create({data:{id:'lawyer',employeeNo:'L',name:'测试主办',phone:'13800000000',type:'LAWYER',status:'FORMAL',entryDate:start}});
+  await db.user.create({data:{id:'lead',username:'lead',password:'unused',employeeId:'lawyer'}});
+  await db.user.create({data:{id:'creator',username:'creator',password:'unused'}});
+  await db.collabWorkspace.create({data:{id:'w',organizationId:'org',ownerId:'creator',name:'测试'}});
+  await db.collabBase.create({data:{id:'base',workspaceId:'w',name:'案件管理'}});
+  await db.collabTable.create({data:{id:'table',baseId:'base',name:'案件管理表',source:'CASES',createdBy:'creator'}});
+  await grant('lead','case');
+  await db.collabMember.create({data:{workspaceId:'w',principalId:'lead',role:'EDITOR',rowScope:'ALL'}});
+  await db.customer.create({data:{id:'customer',customerNo:randomUUID(),name:'虚拟客户',phone:'0',phoneHash:randomUUID(),createdBy:'creator'}});
+});
+test.after(async()=>{await clearTestApplicationData(db); await db.$disconnect();});
+
+async function fixture(id='A', method='常规代理', status='ACCEPTED') {
+  await db.case.create({data:{id,caseNo:id,title:'不在通知显示',caseType:'民事',customerId:'customer',lawyerId:'lawyer',
+    branchId:'org',createdBy:'creator',createdAt:day(-10),status,intakeData:{feeCollectionMethod:method,signedDate:start.toISOString()}}});
+  await db.caseRegistration.create({data:{id:'r'+id,caseId:id,tableId:'table',caseVersion:1,recordVersion:1,submittedBy:'creator',
+    reviewerId:'creator',status:'APPROVED',createdAt:day(2)}});
+  await db.caseFinanceTask.create({data:{id:'f'+id,caseId:id,registrationId:'r'+id,caseNo:id,customerName:'虚拟客户',customerId:'customer',
+    createdBy:'creator',amount:4000,snapshot:{}}});
+}
+
+test('签约满七日首次提示主办律师，重试、并发和查看通知不重复发送，停机后只补一次',async()=>{
+  await fixture();
+  assert.equal(await deliverCollectionReminders(db,new Date(day(7).getTime()-1)),0);
+  assert.equal((await Promise.all([scan(7),scan(7)])).sort().join(','),'0,1');
+  const notice=await db.notification.findFirstOrThrow();
+  assert.equal(notice.userId,'lead');
+  assert.equal(notice.routeUrl,'/cases?base=base&table=table&record=A');
+  assert.equal(notice.relatedType,'CASE_COLLECTION');
+  assert.doesNotMatch(notice.content,/虚拟客户|不在通知显示/);
+  await db.notification.update({where:{id:notice.id},data:{isRead:true}});
+  assert.equal(await scan(13),0);
+  assert.equal(await scan(14),1);
+  assert.equal(await scan(37),1);
+  assert.equal(await scan(42),0);
+  assert.equal(await scan(44),1);
+  assert.equal(await db.notification.count(),4);
+});
+
+test('按累计确认到账口径，待确认不算到账，任务或合同到账后停止，退款不重新触发', async()=>{
+  await fixture(); await fixture('B','常规代理','PROCESSING');
+  await db.contract.create({data:{id:'k',contractNo:'K',contractType:'FORMAL',signDate:start,title:'测试',customerId:'customer',createdBy:'creator'}});
+  await db.case.update({where:{id:'B'},data:{contractId:'k'}});
+  const payment={customerId:'customer',createdBy:'creator',amount:'0.01'};
+  await db.payment.create({data:{...payment,paymentNo:'a',financeTaskId:'fA',status:'PENDING'}});
+  await db.payment.create({data:{...payment,paymentNo:'b',contractId:'k',status:'CONFIRMED'}});
+  assert.equal(await scan(7),1);
+  assert.equal((await db.notification.findFirstOrThrow()).relatedId,'A');
+  await db.payment.update({where:{paymentNo:'a'},data:{status:'CONFIRMED'}});
+  assert.equal(await scan(14),0);
+  await db.payment.updateMany({data:{status:'REFUNDED'}});
+  assert.equal(await scan(21),0);
+  await db.payment.update({where:{paymentNo:'a'},data:{status:'VOIDED'}});
+  assert.equal(await scan(21),1);
+});
+
+test('其他代理方式、草稿、已结案、已归档、撤销、已删除、无需收款及停用账户均不通知',async()=>{
+  await fixture('risk','半风险代理');
+  await fixture('invalid');
+  await db.case.update({where:{id:'invalid'},data:{intakeData:{feeCollectionMethod:'常规代理',signedDate:'2026-02-31'}}});
+  for (const status of ['PENDING','CLOSED','ARCHIVED']) await fixture(status,'常规代理',status);
+  await fixture('deleted'); await db.case.update({where:{id:'deleted'},data:{deletedAt:day(1)}});
+  await fixture('revoked'); await db.caseRegistration.update({where:{id:'rrevoked'},data:{status:'REVOKED'}});
+  await fixture('waived'); await db.caseFinanceTask.update({where:{id:'fwaived'},data:{collectionNotRequiredReason:'无需收款'}});
+  assert.equal(await scan(7),0);
+  await fixture();
+  await db.user.update({where:{id:'lead'},data:{status:'DISABLED'}});
+  assert.equal(await scan(7),0);
+  await db.user.update({where:{id:'lead'},data:{status:'ENABLED'}});
+  await db.employee.update({where:{id:'lawyer'},data:{status:'LEAVED'}});
+  assert.equal(await scan(7),0);
+});
+
+test('财务按收款权限和数据范围接收，主办律师不可访问时仍然通知有权财务',async()=>{
+  await fixture();
+  for(const id of ['finance','denied','unrelated','admin']) {
+    await db.employee.create({data:{id,employeeNo:id,name:id,phone:'13800000000',type:id==='admin'?'ADMIN':'FINANCE',status:'FORMAL',entryDate:start}});
+    await db.user.create({data:{id,username:id,password:'unused',employeeId:id}});
+    if(id!=='denied')await grant(id,'payment',id==='unrelated'?'SELF':'ALL');
+  }
+  assert.equal(await scan(7),2);
+  const sent=await db.notification.findMany({orderBy:{userId:'asc'}});
+  assert.deepEqual(sent.map(n=>n.userId),['finance','lead']);
+  assert.equal(sent[0].routeUrl,'/payments?caseFinance=1&task=fA');
+  await db.collabMember.deleteMany({where:{principalId:'lead'}});
+  assert.equal(await scan(14),1);
+  assert.equal(await db.notification.count({where:{userId:'finance'}}),2);
+});
+
+test('旧合同以合同签订时间为准，缺少签约日不兜底，日期按北京时间零点换算',async()=>{
+  await fixture('A'); await fixture('B'); await fixture('C');
+  await db.contract.create({data:{id:'k',contractNo:'K',contractType:'FORMAL',signDate:day(4),title:'测试',customerId:'customer',createdBy:'creator'}});
+  await db.case.update({where:{id:'A'},data:{contractId:'k'}});
+  await db.case.update({where:{id:'B'},data:{intakeData:{feeCollectionMethod:'常规代理'}}});
+  await db.case.update({where:{id:'C'},data:{intakeData:{feeCollectionMethod:'常规代理',signedDate:'2026-11-01'}}});
+  assert.equal(await deliverCollectionReminders(db,new Date('2026-11-07T15:59:59.999Z')),0);
+  assert.equal(await deliverCollectionReminders(db,new Date('2026-11-07T16:00:00Z')),1);
+  assert.equal((await db.notification.findFirstOrThrow()).relatedId,'C');
+  assert.equal(await scan(10),0);
+  assert.equal(await scan(11),1);
+  assert.equal(await db.notification.count({where:{relatedId:'B'}}),0);
+});

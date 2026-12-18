@@ -53,16 +53,17 @@ export default function LiveNotifications() {
         for (const row of rows) {
           if (seen.has(row.id)) continue;
           const approval = isApprovalNotice(row);
-          if (!approval && !['MENTION', 'CALENDAR'].includes(row.type)) continue;
+          const collection = row.type === 'REMINDER' && row.relatedType === 'CASE_COLLECTION';
+          if (!approval && !collection && !['MENTION', 'CALENDAR'].includes(row.type)) continue;
           const route = notificationTarget(row, authorization);
-          if (approval && !route) continue;
+          if ((approval || collection) && !route) continue;
           // Keep older unread items in the center without replaying the backlog every five seconds.
           if (shown >= 3 && (!approval || !firstPoll)) continue;
           seen.add(row.id);
           if (shown++ >= 3) continue;
           visible.add(row.id);
           api.info({
-            key: row.id, title: row.title, description: row.content, duration: approval ? 8 : 0,
+            key: row.id, title: row.title, description: row.content, duration: approval || collection ? 8 : 0,
             onClose: () => { visible.delete(row.id); },
             onClick: () => {
               if (!alive) return;

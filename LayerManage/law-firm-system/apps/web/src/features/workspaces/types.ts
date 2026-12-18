@@ -95,7 +95,7 @@ export interface Workspace extends Option {
 }
 export interface Access {
   import?:boolean;
-  add?:boolean; copy?:boolean; automate?:boolean;
+  add?:boolean; copy?:boolean; copyDisplayed?:boolean; automate?:boolean;
   level: number;
   canCreate: boolean;
   canManageAccess?: boolean;
