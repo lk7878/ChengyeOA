@@ -26,7 +26,14 @@ type Feature = {
   key: string;
   label: string;
   table?: string;
-  fields: { name: string; type: string; options: { choices?: { name: string }[] } }[];
+  builtIn?: boolean;
+  recommended?: boolean;
+  fields: {
+    name: string;
+    type: string;
+    required?: boolean;
+    options: { helpText?: string; choices?: { name: string }[] };
+  }[];
 };
 type Manifest = {
   features: Feature[];
@@ -59,7 +66,7 @@ const url = '/v1/branch-templates';
 const list = (items: string[]) => items.map((x, i) => <div key={i}>{x}</div>);
 
 function Features({
-  items,
+  items: features,
   disabled = false,
   value,
   onChange,
@@ -69,48 +76,81 @@ function Features({
   value: string[];
   onChange: (keys: string[]) => void;
 }) {
-  if (!items.length) return <Typography.Text type="secondary">没有可选扩展表或字段</Typography.Text>;
+  const items = features.filter((item) => !item.builtIn);
+  const attachments = features.filter((i) => i.fields.some((f) => f.type === 'FILE'));
+  const details = (item: Feature) =>
+    item.fields
+      .map((f) =>
+        f.type === 'FILE'
+          ? f.name +
+            ' · 附件 · ' +
+            (f.required ? '必填' : '选填') +
+            (f.options.helpText ? ' · ' + f.options.helpText : '')
+          : f.name +
+            ' · ' +
+            f.type +
+            (f.options.choices ? '（' + f.options.choices.map((c) => c.name).join('、') + '）' : ''),
+      )
+      .join('　');
   return (
     <div>
-      <Checkbox
-        disabled={disabled}
-        indeterminate={value.length > 0 && value.length < items.length}
-        checked={value.length === items.length}
-        onChange={(e) => onChange(e.target.checked ? items.map((x) => x.key) : [])}
-      >
-        全部扩展项目（{value.length}/{items.length}）
-      </Checkbox>
-      <div style={{ maxHeight: 260, overflow: 'auto', marginTop: 8 }}>
-        {items.map((i) => (
-          <div key={i.key} style={{ padding: '6px 0' }}>
-            <Checkbox
-              disabled={disabled}
-              checked={value.includes(i.key)}
-              onChange={(e) =>
-                onChange(e.target.checked ? [...value, i.key] : value.filter((k) => k !== i.key))
-              }
-            >
-              <Tag>{i.table ? '空表' : '字段'}</Tag>
-              {i.label}
-            </Checkbox>
-            <div style={{ marginLeft: 24 }}>
-              <Typography.Text type="secondary">
-                {i.fields
-                  .map(
-                    (f) =>
-                      f.name +
-                      ' · ' +
-                      f.type +
-                      (f.options.choices
-                        ? '（' + f.options.choices.map((c) => c.name).join('、') + '）'
-                        : ''),
-                  )
-                  .join('　')}
-              </Typography.Text>
-            </div>
+      {!!attachments.length && (
+        <Alert
+          showIcon
+          type="info"
+          style={{ marginBottom: 12 }}
+          message="附件只复制字段结构"
+          description={
+            <>
+              <div>保留字段名称、填写说明和必填设置。文件、默认值和访问授权均不复制。</div>
+              {features
+                .filter((i) => i.builtIn)
+                .map((i) => (
+                  <div key={i.key}>
+                    <Tag color="blue">案件标准字段</Tag>
+                    {details(i)}
+                  </div>
+                ))}
+              {attachments.some((i) => i.recommended) && (
+                <div>开票凭证用于工作表留档，正式开票仍需在开票流程中上传发票。</div>
+              )}
+            </>
+          }
+        />
+      )}
+      {!items.length ? (
+        <Typography.Text type="secondary">没有可选扩展表或字段</Typography.Text>
+      ) : (
+        <>
+          <Checkbox
+            disabled={disabled}
+            indeterminate={value.length > 0 && value.length < items.length}
+            checked={value.length === items.length}
+            onChange={(e) => onChange(e.target.checked ? items.map((i) => i.key) : [])}
+          >
+            全部扩展项目（{value.length}/{items.length}）
+          </Checkbox>
+          <div style={{ maxHeight: 260, overflow: 'auto', marginTop: 8 }}>
+            {items.map((i) => (
+              <div key={i.key} style={{ padding: '6px 0' }}>
+                <Checkbox
+                  disabled={disabled}
+                  checked={value.includes(i.key)}
+                  onChange={(e) =>
+                    onChange(e.target.checked ? [...value, i.key] : value.filter((k) => k !== i.key))
+                  }
+                >
+                  <Tag>{i.table ? '空表' : i.fields[0]?.type === 'FILE' ? '附件字段' : '字段'}</Tag>
+                  {i.label}
+                </Checkbox>
+                <div style={{ marginLeft: 24 }}>
+                  <Typography.Text type="secondary">{details(i)}</Typography.Text>
+                </div>
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
+        </>
+      )}
     </div>
   );
 }
@@ -149,7 +189,7 @@ export function BranchTemplates({
     choose((ids) =>
       ids.filter((id) => offices.some((o) => o.id === id && (o.edition ?? o.template) <= r.version)),
     );
-    include(r.manifest?.features.map((f) => f.key) ?? []);
+    include(r.manifest?.features.filter((f) => !f.builtIn).map((f) => f.key) ?? []);
     options([]);
   }
   function show(c: Catalog) {
@@ -157,7 +197,9 @@ export function BranchTemplates({
     change(c.releases[0]);
     const last = c.releases[0].manifest;
     pick(
-      c.draft.catalog.features.filter((f) => last?.features.some((x) => x.key === f.key)).map((f) => f.key),
+      c.draft.catalog.features
+        .filter((f) => !f.builtIn && (last ? last.features.some((x) => x.key === f.key) : f.recommended))
+        .map((f) => f.key),
     );
     form.resetFields();
     form.setFieldsValue({
@@ -471,7 +513,7 @@ export function BranchTemplates({
                             : []),
                         ]}
                       />
-                      <Typography.Title level={5}>选择允许下发的扩展结构</Typography.Title>
+                      <Typography.Title level={5}>标准字段与可选扩展结构</Typography.Title>
                       <Features items={draft.catalog.features} value={keys} onChange={pick} />
                       <Typography.Title level={5}>可选业务配置</Typography.Title>
                       <Form.Item name="payroll" valuePropName="checked">

@@ -2,7 +2,16 @@ import { PrismaClient, Prisma } from '@prisma/client';
 import { check } from '../../domain/workflow/schema';
 import { AuthorizationContext } from '../authorization/authorization-service';
 import { defaultRule } from '../collaboration/worksheet-roles';
-import { capture, Feature, fingerprint, Published, Rollout, selected, standardCatalog } from './catalog';
+import {
+  capture,
+  Feature,
+  fingerprint,
+  printKey,
+  Published,
+  Rollout,
+  selected,
+  standardCatalog,
+} from './catalog';
 import { inspect } from './maintenance';
 import { audit, BranchService } from './service';
 import {
@@ -287,6 +296,33 @@ export class BranchVersions {
       const fields: Feature['fields'] = [];
       for (const field of feature.fields) {
         const ref = state.fields[field.key];
+        if (field.key === printKey && table) {
+          const local = table.fields.filter(
+            (f) => !f.archived && f.name.normalize('NFKC').trim() === '合同附件(打印)',
+          );
+          if (
+            local.length > 1 ||
+            local.some(
+              (f) =>
+                f.type !== 'FILE' ||
+                (f.options as Prisma.JsonObject | null)?.businessKey ||
+                (ref && f.id !== ref),
+            )
+          ) {
+            blockers.push(feature.label + ' 已有同名或类型不兼容的字段，请核对打印合同列');
+            continue;
+          }
+          // A later change to the suggested help text must not replace local instructions or files.
+          if (local.length === 1) {
+            if (local[0].required !== field.required)
+              blockers.push(feature.label + ' 必填设置不一致，保留分所设置，请先核对');
+            continue;
+          }
+          if (ref && !local.length) {
+            blockers.push(feature.label + ' 已更名或移除，请恢复打印合同列');
+            continue;
+          }
+        }
         if (ref) {
           const old = table?.fields.find((f) => f.id === ref);
           if (!old || old.archived || old.type !== field.type)
@@ -303,9 +339,28 @@ export class BranchVersions {
           blockers.push(feature.label + ' / ' + field.name + ' 与分所字段重名，保留原字段');
           continue;
         }
+        if (
+          feature.table &&
+          table &&
+          field.required &&
+          (await tx.collabRecord.findFirst({
+            where: { tableId: table.id, archived: false },
+            select: { id: true },
+          }))
+        ) {
+          blockers.push(feature.label + ' / ' + field.name + ' 为必填附件，已有记录需先补齐，暂不新增');
+          continue;
+        }
         reserved.add(name);
         fields.push(field);
-        changes.push('新增字段 ' + feature.label + ' · ' + field.name + ' (' + field.type + ')');
+        changes.push(
+          field.type === 'FILE'
+            ? '新增附件列 ' +
+                (feature.table ? feature.label + ' / ' + field.name : feature.label) +
+                (field.required ? '（必填）' : '（选填）') +
+                '，不复制文件'
+            : '新增字段 ' + feature.label + ' · ' + field.name + ' (' + field.type + ')',
+        );
       }
       if (fields.length) additions.push({ feature, tableId: table?.id, fields });
     }
@@ -400,7 +455,7 @@ export class BranchVersions {
             type: field.type,
             options: json(field.options),
             position: position++,
-            required: false,
+            required: field.type === 'FILE' && field.required === true,
           },
         });
         state.fields[field.key] = created.id;

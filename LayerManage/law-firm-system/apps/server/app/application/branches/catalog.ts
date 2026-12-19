@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { check } from '../../domain/workflow/schema';
+import { isPrintContractField } from '../case/seal-service';
 import { businessFields } from '../crm/workspace-business-table';
 import { inventoryFields, officeInventoryKinds } from '../collaboration/inventory-worksheets';
 import { expenseFields, expenseKind } from '../collaboration/administrative-expenses';
@@ -7,13 +8,21 @@ import { officeKinds, officeSchema } from '../office/office-schema';
 import { FIRM_POLICY } from '../performance/settlement-policy-terms';
 import { hash, latest, modules, permissions, posts, Tx } from './template';
 
-export type Column = { key: string; name: string; type: string; options: Prisma.InputJsonObject };
+export type Column = {
+  key: string;
+  name: string;
+  type: string;
+  required?: boolean;
+  options: Prisma.InputJsonObject;
+};
 export type Feature = {
   key: string;
   label: string;
   source: string;
   table?: string;
   kind?: string;
+  builtIn?: boolean;
+  recommended?: boolean;
   fields: Column[];
 };
 export type Catalog = {
@@ -80,13 +89,69 @@ const basic = new Set([
   'SINGLE_SELECT',
   'MULTI_SELECT',
 ]);
+// The seal workflow looks up this field in collab_extension, never by a businessKey.
+export const printKey = hash(['CASES', 'print-contract']);
+function printContract(): Feature {
+  return {
+    key: printKey,
+    source: 'CASES',
+    builtIn: true,
+    label: '案件管理 / 合同附件（打印）',
+    fields: [
+      {
+        key: printKey,
+        name: '合同附件（打印）',
+        type: 'FILE',
+        required: false,
+        options: { helpText: '合同双方确定后的送审电子版' },
+      },
+    ],
+  };
+}
+
+function reviewReason(type: string) {
+  switch (type) {
+    case 'USER':
+    case 'ORGANIZATION':
+      return '人员或组织字段，请在分所重新配置';
+    case 'RELATION':
+      return '跨表关联，请在分所选择关联表';
+    case 'FILE':
+      return '附件含特殊配置，仅支持复制普通附件字段，请单独核对';
+    case 'FORMULA':
+      return '公式字段，请在分所核对引用列';
+    default:
+      return '其他特殊字段，请单独核对';
+  }
+}
+
 function column(f: {
   id: string;
   type: string;
   name: string;
   options: Prisma.JsonValue;
+  required: boolean;
 }): Column | undefined {
   const o = f.options as Record<string, unknown> | null;
+  if (f.type === 'FILE') {
+    // Rebuild from a strict allowlist. Defaults, attachment IDs and access grants never travel.
+    if (
+      !o ||
+      typeof o !== 'object' ||
+      Array.isArray(o) ||
+      Object.keys(o).some((k) => !['helpText', 'primary', 'defaultVisible'].includes(k))
+    )
+      return;
+    const help = o.helpText;
+    if (help !== undefined && (typeof help !== 'string' || help.length > 2000)) return;
+    return {
+      key: hash(['field', f.id]),
+      type: 'FILE',
+      name: f.name,
+      required: f.required,
+      options: typeof help === 'string' && help.trim() ? { helpText: help } : {},
+    };
+  }
   if (
     !basic.has(f.type) ||
     !o ||
@@ -164,11 +229,13 @@ export async function capture(tx: Tx) {
       fields: {
         where: { archived: false },
         orderBy: [{ position: 'asc' }, { id: 'asc' }],
-        select: { id: true, name: true, type: true, options: true },
+        select: { id: true, name: true, type: true, options: true, required: true, archived: true },
       },
     },
   });
-  const features: Feature[] = [];
+  const print = printContract();
+  const features: Feature[] = [print];
+  let matchedPrint = false;
   const warnings: string[] = [];
   for (const table of tables) {
     const source = table.source === 'CUSTOM' ? table.base.moduleSource : table.source;
@@ -187,8 +254,20 @@ export async function capture(tx: Tx) {
       const options = f.options as Record<string, unknown> | null;
       if (options?.businessKey || options?.inventoryKey) continue;
       const safe = column(f);
-      if (safe) fields.push(safe);
-      else warnings.push(label + ' / ' + f.name + ' 含人员、引用或特殊配置，需单独核对');
+      if (!safe) {
+        warnings.push(label + ' / ' + f.name + ' · ' + reviewReason(f.type));
+        continue;
+      }
+      if (table.source === 'CASES' && isPrintContractField(f)) {
+        if (matchedPrint)
+          warnings.push(label + ' / ' + f.name + ' · 检测到多个打印合同字段，标准模板只保留一列，请核对');
+        else {
+          print.fields[0] = { ...safe, key: printKey, name: '合同附件（打印）' };
+          matchedPrint = true;
+        }
+        continue;
+      }
+      fields.push(safe);
     }
     if (!fields.length) continue;
     if (custom) {
@@ -198,6 +277,11 @@ export async function capture(tx: Tx) {
         features.push({
           key: f.key,
           source,
+          ...(source === 'INVOICES' &&
+          f.type === 'FILE' &&
+          f.name.normalize('NFKC').trim() === '发票/收款凭证'
+            ? { recommended: true }
+            : {}),
           label: label + ' / ' + f.name,
           ...(kind ? { kind } : {}),
           fields: [f],
@@ -224,7 +308,7 @@ export async function capture(tx: Tx) {
   for (const feature of features) {
     const prior = known.get(feature.key);
     if (!prior || fingerprint(prior) !== fingerprint(feature))
-      changes.push((prior ? '结构变化 ' : '可新增 ') + feature.label);
+      changes.push((prior ? '结构变化 ' : feature.builtIn ? '标准配置 ' : '可新增 ') + feature.label);
     known.delete(feature.key);
   }
   for (const feature of known.values()) changes.push('总所不再提供，保留分所已有内容 · ' + feature.label);
@@ -246,7 +330,11 @@ export function selected(keys: unknown, features: Feature[]) {
     Array.isArray(keys) && keys.every((k) => typeof k === 'string') && new Set(keys).size === keys.length,
     '请核对所选模板项目',
   );
-  const result = features.filter((f) => keys.includes(f.key));
-  check(result.length === keys.length, '所选模板项目已变化，请重新核对', 409);
-  return result;
+  const available = new Set(features.map((f) => f.key));
+  check(
+    keys.every((k) => available.has(k)),
+    '所选模板项目已变化，请重新核对',
+    409,
+  );
+  return features.filter((f) => f.builtIn || keys.includes(f.key));
 }

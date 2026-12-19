@@ -266,6 +266,27 @@ test('管理员审核发布时只发送选中项和摘要，不直接升级分�
       catalog: {
         features: [
           {
+            key: 'standard',
+            builtIn: true,
+            label: '案件管理 / 合同附件（打印）',
+            fields: [
+              {
+                name: '合同附件（打印）',
+                type: 'FILE',
+                required: false,
+                options: { helpText: '送审电子版' },
+              },
+            ],
+          },
+          {
+            key: 'voucher',
+            recommended: true,
+            label: '发票业务表 / 发票／收款凭证',
+            fields: [
+              { name: '发票／收款凭证', type: 'FILE', required: true, options: { helpText: '请上传凭证' } },
+            ],
+          },
+          {
             key: 'k',
             label: '新台账',
             table: '新台账',
@@ -282,6 +303,10 @@ test('管理员审核发布时只发送选中项和摘要，不直接升级分�
     .mockResolvedValue({ data: { branches: [], posts: [], modules: [], latest: 2 } });
   fireEvent.click(screen.getByText('模板版本管理'));
   fireEvent.click(await screen.findByText('待审核草稿 · 第 3 版'));
+  await screen.findByText(/合同附件（打印） · 附件 · 选填 · 送审电子版/);
+  await screen.findByText(/发票／收款凭证 · 附件 · 必填 · 请上传凭证/);
+  expect(screen.queryByRole('checkbox', { name: /合同附件（打印）/ })).toBeNull();
+  expect((screen.getByRole('checkbox', { name: /发票业务表/ }) as HTMLInputElement).checked).toBe(true);
   fireEvent.click(await screen.findByText('新台账'));
   fireEvent.click(screen.getByText('审核并发布第 3 版'));
   expect(request.post).not.toHaveBeenCalled();
@@ -290,7 +315,7 @@ test('管理员审核发布时只发送选中项和摘要，不直接升级分�
   await waitFor(() =>
     expect(request.post).toHaveBeenCalledWith(
       '/v1/branch-templates/publish',
-      expect.objectContaining({ confirmed: true, digest: 'trusted', keys: ['k'] }),
+      expect.objectContaining({ confirmed: true, digest: 'trusted', keys: ['voucher', 'k'] }),
     ),
   );
   expect(request.post).toHaveBeenCalledTimes(1);
