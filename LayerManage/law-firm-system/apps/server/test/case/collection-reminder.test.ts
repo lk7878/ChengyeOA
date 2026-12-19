@@ -124,3 +124,53 @@ test('旧合同以合同签订时间为准，缺少签约日不兜底，日期�
   assert.equal(await scan(11),1);
   assert.equal(await db.notification.count({where:{relatedId:'B'}}),0);
 });
+
+async function grantFinance() {
+  await db.employee.create({ data: {
+    id: 'fin', employeeNo: 'F', name: '测试财务', phone: '0', type: 'FINANCE', status: 'FORMAL', entryDate: start,
+  } });
+  await db.user.create({ data: { id: 'fin', username: 'fin', password: 'unused', employeeId: 'fin' } });
+  await grant('fin', 'payment');
+}
+
+test('主办律师可读客户电话时，审计和提醒共同提交，律师与财务各收一份', async () => {
+  await fixture();
+  await grantFinance();
+  await db.role.update({ where: { code: 'lead' }, data: {
+    permissions: { create: { permissionId: PERMISSION_CATALOG.find(p => p.code === 'customer.read')!.id } },
+    fieldPermissions: { create: { resource: 'customer', fieldCode: 'customer.phone', readLevel: 'READ' } },
+  } });
+  await db.collabField.create({ data: {
+    tableId: 'table', name: '客户电话', type: 'TEXT', options: { businessKey: 'intake.customerPhone' },
+  } });
+  await db.case.update({ where: { id: 'A' }, data: {
+    intakeData: { feeCollectionMethod: '常规代理', signedDate: start.toISOString(), customerPhone: '13800009999' },
+  } });
+  assert.equal(await scan(7), 2);
+  assert.equal(await db.operationLog.count({ where: { action: 'READ_L3_FIELDS', userId: 'lead', targetId: 'A' } }), 1);
+  const sent = await db.notification.findMany({ orderBy: { userId: 'asc' } });
+  assert.deepEqual(sent.map(n => n.userId), ['fin', 'lead']);
+  assert.doesNotMatch(JSON.stringify(sent), /13800009999|虚拟客户/);
+});
+
+test('一案写入失败不回滚其他案件，下一次仅补发失败案件', async () => {
+  await fixture('A');
+  await fixture('B');
+  await grantFinance();
+  const failures: string[] = [];
+  // Exercise an actual aborted PostgreSQL transaction instead of mocking createMany.
+  await db.$executeRaw`ALTER TABLE notification ADD CONSTRAINT test_collection_failure
+    CHECK ("relatedId" <> 'A' OR "userId" <> 'lead')`;
+  try {
+    assert.equal(await deliverCollectionReminders(db, day(7), id => failures.push(id)), 2);
+    assert.deepEqual(failures, ['A']);
+    assert.equal(await db.notification.count({ where: { relatedId: 'A' } }), 0);
+    assert.equal(await db.notification.count({ where: { relatedId: 'B' } }), 2);
+  } finally {
+    await db.$executeRaw`ALTER TABLE notification DROP CONSTRAINT test_collection_failure`;
+  }
+  assert.equal(await scan(7), 2);
+  assert.equal(await scan(7), 0);
+  assert.equal(await db.notification.count({ where: { relatedId: 'A' } }), 2);
+  assert.equal(await db.notification.count({ where: { relatedId: 'B' } }), 2);
+});

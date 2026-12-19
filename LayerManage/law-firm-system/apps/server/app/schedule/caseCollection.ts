@@ -7,6 +7,8 @@ export default class CaseCollectionSchedule extends Subscription {
   }
 
   async subscribe() {
-    await deliverCollectionReminders(this.ctx.prisma);
+    await deliverCollectionReminders(this.ctx.prisma, new Date(), (caseId, code) => {
+      this.ctx.logger.error('CASE_COLLECTION failed for case %s (%s), retry on next scan', caseId, code);
+    });
   }
 }

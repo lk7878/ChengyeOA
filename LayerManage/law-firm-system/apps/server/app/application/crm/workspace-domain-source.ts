@@ -812,6 +812,8 @@ export class WorkspaceDomainSource {
         permissions,
         rows.length,
         source === 'CASES' ? 'workspace.cases.customer-phone' : 'workspace.customers',
+        // A scheduled worksheet read can already be inside an interactive transaction.
+        typeof this.db.$transaction === 'function' ? undefined : this.db,
       );
     }
     let editable: Array<{ id: string }> = [];
