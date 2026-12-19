@@ -188,6 +188,25 @@ test('accepts recovery reasons at both binding length limits after trimming', as
   }
 });
 
+test('recovery refuses weak temporary passwords without modifying the protected user', async () => {
+  const prisma = createTestPrisma();
+  try {
+    await bootstrap(prisma);
+    const before = await prisma.user.findUniqueOrThrow({ where: { username: bootstrapInput.username } });
+    const service = createRecoveryService(prisma, new CountingPasswordHasher());
+    for (const temporaryPassword of ['111111', 'Chengye123456', bootstrapInput.username.toUpperCase()]) {
+      await assert.rejects(
+        () => service.execute({ ...recoveryInput, temporaryPassword }),
+        (error: unknown) => error instanceof SecurityError && error.code === 'PASSWORD_INVALID',
+      );
+    }
+    assert.deepEqual(await prisma.user.findUniqueOrThrow({ where: { id: before.id } }), before);
+    assert.equal(await prisma.operationLog.count({ where: { action: 'SUPER_ADMIN_RECOVERY' } }), 0);
+  } finally {
+    await prisma.$disconnect();
+  }
+});
+
 test('rejects a temporary password reused from the protected user', async () => {
   const prisma = createTestPrisma();
   try {

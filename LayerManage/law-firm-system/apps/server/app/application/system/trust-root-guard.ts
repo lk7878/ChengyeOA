@@ -25,11 +25,11 @@ export async function assertMutableUser(prisma: TrustRootPrisma, userId: string)
   }
 }
 
-export async function assertNonAdministratorUserMutable(
+export async function isAdministratorUser(
   prisma: AdministratorGuardPrisma,
   userId: string,
   evaluatedAt = new Date(),
-): Promise<void> {
+): Promise<boolean> {
   const administratorGrant = await prisma.userRole.findFirst({
     where: {
       userId,
@@ -44,7 +44,15 @@ export async function assertNonAdministratorUserMutable(
     },
     select: { id: true },
   });
-  if (administratorGrant) {
+  return Boolean(administratorGrant);
+}
+
+export async function assertNonAdministratorUserMutable(
+  prisma: AdministratorGuardPrisma,
+  userId: string,
+  evaluatedAt = new Date(),
+): Promise<void> {
+  if (await isAdministratorUser(prisma, userId, evaluatedAt)) {
     throw new TrustRootProtectedError();
   }
 }

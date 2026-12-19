@@ -453,6 +453,9 @@ test('validates bootstrap input before hashing or writing application data', asy
       () => service.execute({ ...input, organizationName: 'x' }),
       ValidationCommandError,
     );
+    for (const password of ['123456', 'ChengyeOA123', input.username.toUpperCase()]) {
+      await assert.rejects(() => service.execute({ ...input, password }), ValidationCommandError);
+    }
     assert.deepEqual(hasher.values, []);
     await assertEmptyApplicationTables(prisma);
   } finally {

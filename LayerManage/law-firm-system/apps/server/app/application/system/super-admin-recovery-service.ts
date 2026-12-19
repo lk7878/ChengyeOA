@@ -1,6 +1,6 @@
 import { PrismaClient } from '@prisma/client';
 import { PasswordHasher } from '../../domain/security/password-hasher';
-import { normalizeUsername, validatePassword } from '../../domain/security/password-policy';
+import { normalizeUsername, validateTemporaryPassword } from '../../domain/security/password-policy';
 import { SecurityError } from '../../domain/security/security-errors';
 import { AuditWriter, writeAuditLog } from './audit-writer';
 import { SystemCommandMetadata } from './system-bootstrap-service';
@@ -61,7 +61,7 @@ export class SuperAdminRecoveryService {
         throw new ValidationCommandError('Recovery username does not match the initialized super-admin');
       }
 
-      validatePassword(normalizedInput.temporaryPassword);
+      validateTemporaryPassword(normalizedInput.temporaryPassword, user.username);
       if (await this.hasher.compare(normalizedInput.temporaryPassword, user.password)) {
         throw new SecurityError('PASSWORD_REUSED');
       }

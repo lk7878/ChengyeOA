@@ -213,7 +213,9 @@ const UserPage: React.FC = () => {
           </Form.Item>
           {renaming && <p role="status">保存后，该用户在所有设备上都需要用新登录名和原密码重新登录。员工关联、权限和业务记录保持不变。</p>}
           {!editingUser && (
-            <Form.Item name="password" label="密码" rules={[{ required: true }]}><Input.Password />
+            <Form.Item name="password" label="临时密码" rules={[{ required: true, min: 6, max: 128, message: '请输入 6 至 128 位临时密码' }]}
+              extra="6 至 128 位，不能使用常见弱密码或登录名。首次登录必须修改。">
+              <Input.Password autoComplete="new-password" />
             </Form.Item>
           )}
           <Form.Item name="status" label="状态" initialValue="ENABLED">
@@ -240,10 +242,10 @@ const UserPage: React.FC = () => {
       {/* 重置密码 */}
       <Modal title={`重置密码 · ${resetTarget?.username ?? ''}`} open={Boolean(resetTarget)} onCancel={() => setResetTarget(null)} onOk={() => resetForm.submit()} confirmLoading={resetSaving} destroyOnHidden>
         <Form form={resetForm} layout="vertical" onFinish={values => void handleResetPassword(values)}>
-          <Form.Item name="password" label="新密码" rules={[{ required: true, min: 6, max: 128 }]} extra="至少 6 位，最长 128 位。">
+          <Form.Item name="password" label="临时密码" rules={[{ required: true, min: 6, max: 128, message: '请输入 6 至 128 位临时密码' }]} extra="6 至 128 位，不能使用常见弱密码或登录名。">
             <Input.Password autoComplete="new-password" />
           </Form.Item>
-          <Form.Item name="confirmation" label="确认新密码" dependencies={['password']} rules={[
+          <Form.Item name="confirmation" label="确认临时密码" dependencies={['password']} rules={[
             { required: true },
             ({ getFieldValue }) => ({ validator: (_, value) => value === getFieldValue('password') ? Promise.resolve() : Promise.reject(new Error('两次输入的密码不一致')) }),
           ]}><Input.Password autoComplete="new-password" /></Form.Item>

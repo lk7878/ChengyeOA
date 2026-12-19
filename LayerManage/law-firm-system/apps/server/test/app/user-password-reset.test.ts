@@ -45,7 +45,7 @@ async function createPlainUser(username: string): Promise<{ id: string }> {
   });
 }
 
-async function createPasswordAdmin(username: string, scopeType: 'ALL' | 'SELF' = 'ALL'): Promise<{ id: string }> {
+async function createPasswordAdmin(username: string, scopeType: 'ALL' | 'SELF' = 'ALL', systemAdmin = true): Promise<{ id: string }> {
   const user = await prisma.user.create({
     data: { username, password: await hasher.hash(staffPassword), status: 'ENABLED', mustChangePassword: false, credentialVersion: 1 },
   });
@@ -60,7 +60,15 @@ async function createPasswordAdmin(username: string, scopeType: 'ALL' | 'SELF' =
   });
   await prisma.roleDataScope.create({ data: { roleId: role.id, resource: 'user', dataScopeId: scope.id } });
   await prisma.userRole.create({ data: { userId: user.id, roleId: role.id } });
+  if (systemAdmin) {
+    const system = await prisma.role.findUniqueOrThrow({ where: { code: 'SYSTEM_ADMIN' } });
+    await prisma.userRole.create({ data: { userId: user.id, roleId: system.id } });
+  }
   return user;
+}
+
+async function accountSnapshot(id: string) {
+  return prisma.user.findUniqueOrThrow({ where: { id }, include: { userRoles: { orderBy: { id: 'asc' } } } });
 }
 
 async function superAdminToken(): Promise<string> {
@@ -118,23 +126,27 @@ test('user without the password reset permission is denied', async () => {
   const plain = await createPlainUser('plain.nobody');
   const plainToken = (await createApiSession(prisma, plain.id)).token;
   const target = await createPlainUser('victim.two');
+  const before = await accountSnapshot(target.id);
   const response = await app.httpRequest()
     .post(`/api/v1/users/${target.id}/password-reset`)
     .set(bearer(plainToken))
     .send({ password: 'New-Victim-42!', confirmation: 'New-Victim-42!' })
     .expect(403);
-  assert.equal(response.body.message, 'PERMISSION_DENIED');
+  assert.equal(response.body.message, 'ADMIN_HIGH_RISK_ONLY');
+  assert.deepEqual(await accountSnapshot(target.id), before);
 });
 
 test('operator cannot reset their own password through this endpoint', async () => {
   const admin = await createPasswordAdmin('pw.admin.self');
-  const token = (await createApiSession(prisma, admin.id)).token;
+  const before = await accountSnapshot(admin.id);
+  const token = (await createApiSession(prisma, admin.id, 'MFA')).token;
   const response = await app.httpRequest()
     .post(`/api/v1/users/${admin.id}/password-reset`)
     .set(bearer(token))
     .send({ password: 'New-Self-42!', confirmation: 'New-Self-42!' })
-    .expect(400);
-  assert.equal(response.body.message, 'SELF_PASSWORD_RESET_FORBIDDEN');
+    .expect(409);
+  assert.equal(response.body.message, 'TRUST_ROOT_PROTECTED');
+  assert.deepEqual(await accountSnapshot(admin.id), before);
 });
 
 test('system administrator accounts cannot be reset online', async () => {
@@ -168,7 +180,10 @@ test('weak, mismatched, and reused passwords are rejected without changing the a
   const target = await createPlainUser('staff.three');
   const url = `/api/v1/users/${target.id}/password-reset`;
 
-  await app.httpRequest().post(url).set(bearer(adminToken)).send({ password: 'short', confirmation: 'short' }).expect(400);
+  for (const password of ['short', '123456', 'Staff.Three', 'password123']) {
+    const rejected = await app.httpRequest().post(url).set(bearer(adminToken)).send({ password, confirmation: password }).expect(400);
+    assert.equal(rejected.body.message, 'PASSWORD_INVALID');
+  }
   await app.httpRequest().post(url).set(bearer(adminToken)).send({ password: 'New-Staff-42!', confirmation: 'New-Staff-43!' }).expect(400);
   const reused = await app.httpRequest().post(url).set(bearer(adminToken)).send({ password: staffPassword, confirmation: staffPassword }).expect(400);
   assert.equal(reused.body.message, 'PASSWORD_REUSED');
@@ -181,11 +196,36 @@ test('weak, mismatched, and reused passwords are rejected without changing the a
 
 test('out-of-scope target is hidden as 404', async () => {
   const admin = await createPasswordAdmin('pw.admin.scope', 'SELF');
-  const token = (await createApiSession(prisma, admin.id)).token;
+  const token = (await createApiSession(prisma, admin.id, 'MFA')).token;
   const target = await createPlainUser('staff.four');
+  const before = await accountSnapshot(target.id);
   await app.httpRequest()
     .post(`/api/v1/users/${target.id}/password-reset`)
     .set(bearer(token))
     .send({ password: 'New-Staff-42!', confirmation: 'New-Staff-42!' })
     .expect(404);
+  assert.deepEqual(await accountSnapshot(target.id), before);
+});
+
+test('delegated password permission without system administrator status is insufficient even with MFA', async () => {
+  const actor = await createPasswordAdmin('pw.delegated', 'ALL', false);
+  const token = (await createApiSession(prisma, actor.id, 'MFA')).token;
+  const target = await createPlainUser('staff.delegated');
+  const before = await accountSnapshot(target.id);
+  const response = await app.httpRequest().post(`/api/v1/users/${target.id}/password-reset`)
+    .set(bearer(token)).send({ password: 'Q7m4z2', confirmation: 'Q7m4z2' }).expect(403);
+  assert.equal(response.body.message, 'ADMIN_HIGH_RISK_ONLY');
+  assert.deepEqual(await accountSnapshot(target.id), before);
+});
+
+test('a verified system administrator can issue an in-scope temporary password only for first login', async () => {
+  const actor = await createPasswordAdmin('pw.verified');
+  const token = (await createApiSession(prisma, actor.id, 'MFA')).token;
+  const target = await createPlainUser('staff.verified');
+  await app.httpRequest().post(`/api/v1/users/${target.id}/password-reset`)
+    .set(bearer(token)).send({ password: 'Q7m4z2', confirmation: 'Q7m4z2' }).expect(200);
+  const login = await app.httpRequest().post('/api/v1/auth/login')
+    .send({ username: 'staff.verified', password: 'Q7m4z2' }).expect(200);
+  assert.equal(login.body.data.mode, 'PASSWORD_CHANGE_REQUIRED');
+  assert.equal(login.body.data.token, undefined);
 });

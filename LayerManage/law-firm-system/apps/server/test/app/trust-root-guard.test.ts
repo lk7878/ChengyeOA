@@ -246,7 +246,7 @@ test('cannot grant a role to the current first super-admin through self-modifica
     })
     .expect(403);
 
-  assert.equal(response.body.message, 'PERMISSION_DENIED');
+  assert.equal(response.body.message, 'PRIVILEGE_ESCALATION_BLOCKED');
   assert.equal(await prisma.userRole.count({ where: { userId: superAdminUserId, roleId: superAdminRoleId } }), 1);
   assert.equal(await prisma.userRole.count({ where: { userId: superAdminUserId, roleId: businessRole.id } }), 0);
 });
@@ -271,24 +271,43 @@ for (const mutation of [
   });
 }
 
-test('exposes no physical delete endpoint for the SYSTEM_SUPER_ADMIN role', async () => {
-  await app.httpRequest()
-    .delete(`/api/v1/roles/${superAdminRoleId}`)
-    .set('Authorization', bearer)
-    .expect(404);
+async function protectedRoleSnapshot() {
+  return prisma.role.findUniqueOrThrow({ where: { id: superAdminRoleId }, include: { permissions: true } });
+}
 
-  assert.ok(await prisma.role.findUnique({ where: { id: superAdminRoleId } }));
+test('role deletion requires a version and cannot delete the SYSTEM_SUPER_ADMIN role', async () => {
+  const before = await protectedRoleSnapshot();
+  const url = `/api/v1/roles/${superAdminRoleId}`;
+  await app.httpRequest().delete(url).set('Authorization', bearer).expect(400);
+  const response = await app.httpRequest().delete(url).set('Authorization', bearer)
+    .send({ version: before.version }).expect(409);
+  assertTrustRootProtected(response);
+  assert.deepEqual(await protectedRoleSnapshot(), before);
 });
 
-test('cannot replace permissions of the SYSTEM_SUPER_ADMIN role', async () => {
+test('legacy permission endpoint is read-only and cannot change SYSTEM_SUPER_ADMIN', async () => {
+  const before = await protectedRoleSnapshot();
   const response = await app.httpRequest()
     .put(`/api/v1/roles/${superAdminRoleId}/permissions`)
     .set('Authorization', bearer)
-    .send({ permissionCodes: ['employee.read'], version: 1 })
+    .send({ permissionCodes: ['employee.read'], version: before.version })
     .expect(409);
 
-  assertTrustRootProtected(response);
-  assert.equal(await prisma.rolePermission.count({ where: { roleId: superAdminRoleId } }), 0);
+  assert.match(response.body.message, /只读诊断/);
+  assert.deepEqual(await protectedRoleSnapshot(), before);
+});
+
+test('current worksheet and application permission routes also protect the system role', async () => {
+  const before = await protectedRoleSnapshot();
+  for (const resource of ['worksheets', 'applications']) {
+    const response = await app.httpRequest()
+      .put(`/api/v1/roles/${superAdminRoleId}/${resource}`)
+      .set('Authorization', bearer)
+      .send({ version: before.version, [resource]: [] })
+      .expect(409);
+    assertTrustRootProtected(response);
+    assert.deepEqual(await protectedRoleSnapshot(), before);
+  }
 });
 
 test('cannot recreate the protected role through role creation', async () => {
@@ -318,7 +337,7 @@ test('cannot grant SYSTEM_SUPER_ADMIN through the role-grant endpoint', async ()
     })
     .expect(403);
 
-  assert.equal(response.body.message, 'PERMISSION_DENIED');
+  assert.equal(response.body.message, 'PRIVILEGE_ESCALATION_BLOCKED');
   assert.equal(await prisma.userRole.count({ where: { userId: user.id } }), 0);
 });
 

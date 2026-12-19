@@ -140,3 +140,56 @@ test('risk catalogue distinguishes destructive actions from navigation, reversib
   assert.ok(highRiskOperation('PUT', '/api/v1/cases/c1', { removeAttachmentIds: ['f1'] }));
   assert.equal(highRiskOperation('PUT', '/api/v1/cases/c1', { title: 'ordinary edit' }), null);
 });
+
+for (const admin of [false, true]) {
+  const minimum = admin ? 12 : 10;
+  const replacement = 'River.824xAB'.slice(0, minimum);
+  test(`existing ${admin ? 'administrator' : 'staff'} password remains valid until change, new minimum is ${minimum}`, async () => {
+    const u = await user(admin);
+    const currentPassword = '123456';
+    await db.user.update({ where: { id: u.id }, data: { password: await hasher.hash(currentPassword) } });
+    const session = await login(u, currentPassword);
+    assert.equal(session.body.data.mode, 'AUTHENTICATED');
+    const before = await db.user.findUniqueOrThrow({ where: { id: u.id } });
+    for (const value of [replacement.slice(1), u.username.toUpperCase(), 'password1234']) {
+      const denied = await req(session, 'post', '/api/v1/auth/password/change')
+        .send({ currentPassword, password: value, confirmation: value }).expect(400);
+      assert.equal(denied.body.message, 'PASSWORD_INVALID');
+    }
+    assert.deepEqual(await db.user.findUniqueOrThrow({ where: { id: u.id } }), before);
+    await req(session, 'post', '/api/v1/auth/password/change')
+      .send({ currentPassword, password: replacement, confirmation: replacement }).expect(200);
+    assert.equal((await login(u, replacement)).body.data.mode, 'AUTHENTICATED');
+  });
+
+  test(`first login enforces ${minimum} characters and permits retry with the same challenge`, async () => {
+    const u = await user(admin);
+    await db.user.update({ where: { id: u.id }, data: { mustChangePassword: true } });
+    const first = await login(u);
+    const challengeToken = first.body.data.challengeToken;
+    const change = (value: string) => app.httpRequest().post('/api/v1/auth/password/forced-change')
+      .send({ challengeToken, password: value, confirmation: value });
+    const denied = await change(replacement.slice(1)).expect(400);
+    assert.equal(denied.body.message, 'PASSWORD_INVALID');
+    const unchanged = await db.user.findUniqueOrThrow({ where: { id: u.id } });
+    assert.equal(unchanged.mustChangePassword, true);
+    assert.equal(unchanged.password, u.password);
+    assert.equal((await change(replacement).expect(200)).body.data.mode, 'AUTHENTICATED');
+    assert.equal((await login(u, replacement)).body.data.mode, 'AUTHENTICATED');
+  });
+}
+
+test('a regular system administrator needs twelve characters only while their role is active', async () => {
+  const u = await user();
+  const role = await db.role.create({ data: { name: '系统管理员', code: 'SYSTEM_ADMIN', type: 'SYSTEM' } });
+  const grant = await db.userRole.create({ data: { userId: u.id, roleId: role.id } });
+  const session = await login(u);
+  const change = () => req(session, 'post', '/api/v1/auth/password/change')
+    .send({ currentPassword: password, password: 'River.824x', confirmation: 'River.824x' });
+  assert.equal((await change().expect(400)).body.message, 'PASSWORD_INVALID');
+  const operator = await user(true);
+  await db.userRole.update({ where: { id: grant.id }, data: {
+    revokedAt: new Date(), revokedByUserId: operator.id, revokeReason: 'End of temporary administrator duties',
+  } });
+  await change().expect(200);
+});

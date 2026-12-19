@@ -41,7 +41,7 @@ test('registers the complete SPEC-003 employee, assignment, account, and team ro
 
 test('exposes protected versioned deletion and removes obsolete employee update routes', () => {
   assert.ok(routerSource.includes("router.delete('/api/v1/organizations/:id', requireOrganizationSuperAdmin, requirePermission('organization.update'), controller.organization.destroy)"));
-  assert.ok(routerSource.includes("router.delete('/api/v1/positions/:id', requirePermission('position.update'), controller.position.destroy)"));
+  assert.ok(routerSource.includes("router.delete('/api/v1/positions/:id', requirePermission('position.delete'), controller.position.destroy)"));
   assert.ok(routerSource.includes("router.delete('/api/v1/employees/:id', requirePermission('employee.leave'), controller.employee.destroy)"));
   assert.ok(!routerSource.includes("router.put('/api/v1/employees/:id'"));
 });

@@ -18,7 +18,7 @@ import {
 import { BcryptPasswordHasher } from '../domain/security/password-hasher';
 import { authorizationInputError } from '../domain/authorization/authorization-errors';
 import { assertAuthorizationExactKeys } from '../domain/authorization/authorization-validation';
-import { normalizeUsername, validatePassword, validateUsername } from '../domain/security/password-policy';
+import { normalizeUsername, validateTemporaryPassword, validateUsername } from '../domain/security/password-policy';
 import { SecurityError } from '../domain/security/security-errors';
 import { MasterDataError } from '../domain/master-data/master-data-errors';
 import { writeAuditLog } from '../application/system/audit-writer';
@@ -160,7 +160,7 @@ export default class UserController extends Controller {
     }
     const normalizedUsername = normalizeUsername(username);
     validateUsername(normalizedUsername);
-    validatePassword(password);
+    validateTemporaryPassword(password, normalizedUsername);
 
     // 检查用户名是否已存在
     const existing = await ctx.prisma.user.findUnique({
@@ -325,7 +325,7 @@ export default class UserController extends Controller {
         select: { id: true, username: true, password: true },
       });
       if (!target) throw new MasterDataError('USER_NOT_FOUND', 404);
-      validatePassword(password);
+      validateTemporaryPassword(password, target.username);
       if (await passwordHasher.compare(password, target.password)) {
         throw new SecurityError('PASSWORD_REUSED');
       }

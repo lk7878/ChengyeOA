@@ -133,6 +133,8 @@ const messages: Record<string, string> = {
   MFA_ENROLLMENT_REQUIRED: '此操作需要先绑定身份验证器',
   STEP_UP_REQUIRED: '此管理员高风险操作需要二次验证',
   ADMIN_HIGH_RISK_ONLY: '此操作仅限有权限的管理员执行，请联系管理员',
+  PASSWORD_INVALID: '请检查密码长度，不可使用登录名、常见弱密码或首尾空格。',
+  PASSWORD_REUSED: '新密码不能与当前密码相同。',
   CURRENT_PASSWORD_INVALID: '当前密码不正确',
   STEP_UP_INVALID: '验证码无效、已过期或已使用，请等待验证器生成新的六位验证码后重试',
   MFA_INVALID: '验证码无效，请检查账号并使用验证器中的当前验证码',

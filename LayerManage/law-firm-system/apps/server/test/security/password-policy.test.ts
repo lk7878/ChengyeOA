@@ -17,25 +17,28 @@ test('normalizes and validates the bootstrap username', () => {
   assert.throws(() => validateUsername('root admin'), /USERNAME_INVALID/);
 });
 
-test('accepts a short numeric temporary password', () => {
-  assert.doesNotThrow(() => validateTemporaryPassword('123456'));
-  assert.throws(() => validateTemporaryPassword('12345'), /PASSWORD_INVALID/);
-  assert.throws(() => validateTemporaryPassword('123456 '), /PASSWORD_INVALID/);
+test('temporary passwords have a six-character minimum and all new passwords reject weak values', () => {
+  const username = 'sample.staff';
+  assert.doesNotThrow(() => validateTemporaryPassword('Q7m4z2', username));
+  for (const password of ['Q7m4z', '123456', '111111', 'password123', 'Password123!', '1234567890', 'ChengyeOA123',
+    'Sample.Staff', 'Ｓample.staff', ' zHSAY5!8a3', 'zHSAY5!8a3 ', 'zHSA\nY5!8a3', 'x'.repeat(12)]) {
+    assert.throws(() => validateTemporaryPassword(password, username), /PASSWORD_INVALID/);
+    assert.throws(() => validatePassword(password, username), /PASSWORD_INVALID/);
+  }
 });
 
-test('accepts a short numeric user password', () => {
-  assert.doesNotThrow(() => validatePassword('123456'));
-  assert.doesNotThrow(() => validatePassword('Correct-Horse-92'));
-  assert.throws(() => validatePassword('12345'), /PASSWORD_INVALID/);
-  assert.throws(() => validatePassword(' 123456'), /PASSWORD_INVALID/);
-  assert.throws(() => validatePassword('123456\n'), /PASSWORD_INVALID/);
+test('formal password minimum is ten for staff and twelve for administrators', () => {
+  assert.throws(() => validatePassword('River.824', 'staff'), /PASSWORD_INVALID/);
+  assert.doesNotThrow(() => validatePassword('River.824x', 'staff'));
+  assert.throws(() => validatePassword('River.824xA', 'admin', true), /PASSWORD_INVALID/);
+  assert.doesNotThrow(() => validatePassword('River.824xAB', 'admin', true));
 });
 
-test('enforces the password length boundaries', () => {
-  assert.doesNotThrow(() => validatePassword('a'.repeat(6)));
-  assert.doesNotThrow(() => validatePassword('a'.repeat(128)));
-  assert.throws(() => validatePassword('a'.repeat(5)), /PASSWORD_INVALID/);
-  assert.throws(() => validatePassword('a'.repeat(129)), /PASSWORD_INVALID/);
+test('both password types enforce the upper bound', () => {
+  for (const validate of [validateTemporaryPassword, validatePassword]) {
+    assert.doesNotThrow(() => validate('A' + 'b'.repeat(127), 'staff'));
+    assert.throws(() => validate('A' + 'b'.repeat(128), 'staff'), /PASSWORD_INVALID/);
+  }
 });
 
 test('hashes and compares passwords through the shared hasher', async () => {

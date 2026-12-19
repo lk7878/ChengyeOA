@@ -107,3 +107,12 @@ test('automatically clears and redirects when the password challenge expires', a
   expect(screen.getByRole('heading', { name: '登录页' })).toBeInTheDocument();
   expect(useChallengeStore.getState().token).toBeNull();
 });
+
+test('explains both minimums and blocks a short first password before submission', async () => {
+  useChallengeStore.getState().begin('PASSWORD_CHANGE', 'change-token', 300);
+  renderPage();
+  expect(screen.getByText(/普通用户至少 10 位，系统管理员至少 12 位/)).toBeInTheDocument();
+  submitPasswords('River.824');
+  expect(await screen.findByText(/新密码需为 10 至 128 位/)).toBeInTheDocument();
+  expect(forcePasswordChangeMock).not.toHaveBeenCalled();
+});

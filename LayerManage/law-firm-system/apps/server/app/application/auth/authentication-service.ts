@@ -1,6 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import { PasswordHasher } from '../../domain/security/password-hasher';
-import { normalizeUsername, validatePassword } from '../../domain/security/password-policy';
+import { isAdministratorUser } from '../system/trust-root-guard';
+import { normalizeUsername, validatePassword, validatePasswordLength } from '../../domain/security/password-policy';
 import { SecurityError } from '../../domain/security/security-errors';
 import { AssuranceLevel } from '../../domain/security/token-service';
 import { AuditWriter, writeAuditLog } from '../system/audit-writer';
@@ -177,7 +178,7 @@ export class AuthenticationService {
     const userId = await this.challenges.getActiveUserId(challengeToken, 'PASSWORD_CHANGE');
     const snapshot = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!snapshot?.mustChangePassword) throw authenticationFailed();
-    validatePassword(password);
+    validatePassword(password, snapshot.username);
     if (await this.hasher.compare(password, snapshot.password)) throw new SecurityError('PASSWORD_REUSED');
     const passwordHash = await this.hasher.hash(password);
 
@@ -196,6 +197,7 @@ export class AuthenticationService {
       const changedAt = this.clock();
       if (
         !current
+        || current.credentialVersion !== snapshot.credentialVersion
         || current.password !== snapshot.password
         || current.status !== 'ENABLED'
         || isLocked(current.lockedUntil, changedAt)
@@ -203,6 +205,7 @@ export class AuthenticationService {
       ) {
         throw authenticationFailed();
       }
+      validatePasswordLength(Array.from(password).length, await isAdministratorUser(tx, current.id, changedAt));
       await tx.user.update({
         where: { id: current.id },
         data: {
@@ -242,10 +245,10 @@ export class AuthenticationService {
       await this.recordWrongPassword(user.id, user.username, metadata);
       throw new SecurityError('CURRENT_PASSWORD_INVALID', 403);
     }
-    validatePassword(password);
+    validatePassword(password, user.username);
     if (await this.hasher.compare(password, user.password)) throw new SecurityError('PASSWORD_REUSED');
     const hash = await this.hasher.hash(password);
-    const credentials = await this.sessions.changePassword(claims, user.password, hash);
+    const credentials = await this.sessions.changePassword(claims, user.password, hash, Array.from(password).length);
     return { token: credentials.accessToken, refreshToken: credentials.refreshToken,
       csrfToken: credentials.csrfToken, expiresIn: credentials.expiresIn };
   }

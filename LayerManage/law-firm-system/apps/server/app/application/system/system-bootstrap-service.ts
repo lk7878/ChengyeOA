@@ -306,7 +306,7 @@ function normalizeBootstrapInput(input: BootstrapInput): BootstrapInput {
       throw new Error('ORGANIZATION_NAME_INVALID');
     }
     validateUsername(username);
-    validateTemporaryPassword(input.password);
+    validateTemporaryPassword(input.password, username);
   } catch {
     throw new ValidationCommandError('Bootstrap input is invalid');
   }

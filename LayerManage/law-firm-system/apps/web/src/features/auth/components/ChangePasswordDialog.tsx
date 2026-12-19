@@ -1,12 +1,15 @@
 import { useState } from 'react';
 import { Alert, Form, Input, message } from 'antd';
 import Modal from '@/components/DraggableModal';
+import { useAuthStore } from '@/stores/authStore';
 import { authApi } from '@/api/auth';
 import { requestErrorMessage } from '@/api/errors';
 import { runtimeSession } from '../runtime-session';
 
 export default function ChangePasswordDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [form] = Form.useForm();
+  const administrator = useAuthStore(state => state.authorization?.isSystemAdmin || state.authorization?.isSystemSuperAdmin);
+  const minimum = administrator ? 12 : 10;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submit = async () => {
@@ -31,7 +34,8 @@ export default function ChangePasswordDialog({ open, onClose }: { open: boolean;
       <Form.Item name="currentPassword" label="当前密码" rules={[{ required: true, message: '请输入当前密码' }]}>
         <Input.Password autoComplete="current-password" aria-label="当前密码" />
       </Form.Item>
-      <Form.Item name="password" label="新密码" rules={[{ required: true, message: '请输入新密码' }, { min: 6, max: 128, message: '密码需为 6 至 128 个字符' }]}>
+      <Form.Item name="password" label="新密码" extra={`${minimum} 至 128 位，不能使用常见弱密码或登录名。`}
+        rules={[{ required: true, message: '请输入新密码' }, { min: minimum, max: 128, message: `密码需为 ${minimum} 至 128 位` }]}>
         <Input.Password autoComplete="new-password" aria-label="新密码" />
       </Form.Item>
       <Form.Item name="confirmation" label="确认新密码" dependencies={['password']} rules={[

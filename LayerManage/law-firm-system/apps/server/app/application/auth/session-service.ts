@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { createOpaqueToken, hashOpaqueToken } from '../../domain/security/opaque-token';
+import { isAdministratorUser } from '../system/trust-root-guard';
+import { validatePasswordLength } from '../../domain/security/password-policy';
 import { SecurityError } from '../../domain/security/security-errors';
 import { AssuranceLevel, JwtTokenService } from '../../domain/security/token-service';
 import { AuditWriter, writeAuditLog } from '../system/audit-writer';
@@ -99,7 +101,9 @@ export class SessionService {
     return this.credentials(session, refreshToken, csrfToken);
   }
 
-  async changePassword(claims: ActiveSessionClaims, previousHash: string, passwordHash: string): Promise<SessionCredentials> {
+  async changePassword(
+    claims: ActiveSessionClaims, previousHash: string, passwordHash: string, passwordLength: number,
+  ): Promise<SessionCredentials> {
     const now = this.clock();
     const refreshToken = createOpaqueToken(), csrfToken = createOpaqueToken();
     const session = await this.prisma.$transaction(async tx => {
@@ -111,6 +115,7 @@ export class SessionService {
         || user.credentialVersion !== claims.credentialVersion || !current
         || current.userId !== claims.userId || current.revokedAt
         || current.credentialVersion !== claims.credentialVersion || current.expiresAt <= now) throw sessionRevoked();
+      validatePasswordLength(passwordLength, await isAdministratorUser(tx, user.id, this.clock()));
       const version = user.credentialVersion + 1;
       await tx.user.update({ where: { id: user.id }, data: {
         password: passwordHash, credentialVersion: version, passwordChangedAt: now,

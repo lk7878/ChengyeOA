@@ -114,7 +114,8 @@ export default function PasswordChange() {
         >
           <Form name="password-change" onFinish={onFinish} autoComplete="off">
             {errorMessage && <Alert role="alert" type="error" showIcon title={errorMessage} style={{ marginBottom: 16 }} />}
-            <Form.Item name="password" rules={[{ required: true, message: '请输入新密码' }]}>
+            <Form.Item name="password" extra="普通用户至少 10 位，系统管理员至少 12 位，最长 128 位。不能使用常见弱密码或登录名。"
+              rules={[{ required: true, message: '请输入新密码' }, { min: 10, max: 128, message: '新密码需为 10 至 128 位，系统管理员至少 12 位' }]}>
               <Input.Password aria-label="新密码" prefix={<LockOutlined />} placeholder="新密码" autoComplete="new-password" />
             </Form.Item>
             <Form.Item
