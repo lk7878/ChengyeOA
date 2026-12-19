@@ -33,6 +33,12 @@ const UserPage: React.FC = () => {
   const [resetSaving, setResetSaving] = useState(false);
   const [resetForm] = Form.useForm();
   const isSuperAdmin = useAuthStore(state => Boolean(state.authorization?.isSystemSuperAdmin));
+  const [saving, setSaving] = useState(false);
+  const canRename = isSuperAdmin && editingUser && editingUser.id !== selfUserId &&
+    editingUser.username !== 'admin' && !editingUser.userRoles?.some(({ role }) =>
+      role?.type === 'SYSTEM' && ['SYSTEM_ADMIN', 'SYSTEM_SUPER_ADMIN'].includes(role.code));
+  const enteredName = Form.useWatch('username', form);
+  const renaming = canRename && typeof enteredName === 'string' && enteredName.trim().toLowerCase() !== editingUser.username;
   const canDelete = useAuthStore(state => state.hasPermission('user.status.manage'));
   const [deleteTarget, setDeleteTarget] = useState<User | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -50,11 +56,11 @@ const UserPage: React.FC = () => {
   const onPageChange = useEffectEvent(() => { void fetchData(); });
   useEffect(() => { onPageChange(); }, [currentPage, pageSize]);
 
-  async function fetchData() {
+  async function fetchData(keyword = searchKeyword) {
     setLoading(true);
     try {
       const params: Record<string, string | number | boolean | undefined> = { page: pagination.current, pageSize: pagination.pageSize };
-      if (searchKeyword) params.keyword = searchKeyword;
+      if (keyword) params.keyword = keyword;
       const res = await userApi.list(params);
       if (res.code === 200) {
         setData(res.data.list);
@@ -73,31 +79,49 @@ const UserPage: React.FC = () => {
   const handleAssignRoles = (user: User) => navigate('/security/users?userId='+encodeURIComponent(user.id));
 
   const handleSubmit = async (v: Record<string, unknown>) => {
-    const username = String(v.username ?? '').trim();
+    if (saving) return;
+    const username = String(v.username ?? '').trim().toLowerCase();
     const password = typeof v.password === 'string' ? v.password : undefined;
     const status = v.status === 'DISABLED' ? 'DISABLED' : 'ENABLED';
-    if (editingUser) {
-      await userApi.update(editingUser.id, { username, status });
-      message.success('更新成功');
-    } else {
-      const created = await userApi.create({ username, password, status });
-      if (selectedEmployee) {
-        try {
-          await masterDataApi.employees.bindAccount(selectedEmployee.id, { userId: created.data.id, employeeVersion: selectedEmployee.version });
-          message.success('创建成功，员工已关联');
-        } catch {
-          message.warning('账号已创建，但员工关联失败，请前往员工详情重新绑定');
+    let keyword = searchKeyword;
+    setSaving(true);
+    try {
+      if (editingUser) {
+        const rename = canRename && username !== editingUser.username;
+        const result = await userApi.update(editingUser.id, {
+          ...(rename ? { username, expectedUsername: editingUser.username } : {}),
+          ...(status !== editingUser.status ? { status } : {}),
+        });
+        if (rename && result.data.username !== username) {
+          message.error('登录名未保存，请刷新后重试');
+          return;
         }
+        if (rename && searchKeyword && editingUser.username.includes(searchKeyword)) {
+          keyword = username;
+          setSearchKeyword(keyword);
+          setPagination(current => ({ ...current, current: 1 }));
+        }
+        message.success(rename ? `登录名已改为 ${username}，请使用新登录名和原密码登录` : '更新成功');
       } else {
-        message.success('创建成功');
+        const created = await userApi.create({ username, password, status });
+        if (selectedEmployee) {
+          try {
+            await masterDataApi.employees.bindAccount(selectedEmployee.id, { userId: created.data.id, employeeVersion: selectedEmployee.version });
+            message.success('创建成功，员工已关联');
+          } catch {
+            message.warning('账号已创建，但员工关联失败，请前往员工详情重新绑定');
+          }
+        } else {
+          message.success('创建成功');
+        }
       }
-    }
-    setModalVisible(false);
-    setEditingUser(null);
-    setSelectedEmployee(null);
-    fetchData();
+      setModalVisible(false);
+      setEditingUser(null);
+      setSelectedEmployee(null);
+      if (keyword === searchKeyword || currentPage === 1) await fetchData(keyword);
+    } catch { /* The shared interceptor reports errors. Keep the form open for correction. */ }
+    finally { setSaving(false); }
   };
-
 
   const handleResetPassword = async (values: { password: string; confirmation: string }) => {
     if (!resetTarget) return;
@@ -155,9 +179,9 @@ const UserPage: React.FC = () => {
         <Row gutter={16} align="middle">
           <Col flex="auto">
             <Space>
-              <Input placeholder="搜索用户名/姓名" value={searchKeyword} onChange={(e) => setSearchKeyword(e.target.value)} onPressEnter={fetchData} prefix={<SearchOutlined />} style={{ width: 200 }} />
-              <Button type="primary" icon={<SearchOutlined />} onClick={fetchData}>搜索</Button>
-              <Button icon={<SyncOutlined />} onClick={() => { setSearchKeyword(''); fetchData(); }}>重置</Button>
+              <Input placeholder="搜索用户名/姓名" value={searchKeyword} onChange={(e) => setSearchKeyword(e.target.value)} onPressEnter={() => void fetchData()} prefix={<SearchOutlined />} style={{ width: 200 }} />
+              <Button type="primary" icon={<SearchOutlined />} onClick={() => void fetchData()}>搜索</Button>
+              <Button icon={<SyncOutlined />} onClick={() => { setSearchKeyword(''); void fetchData(''); }}>重置</Button>
             </Space>
           </Col>
           <Col>
@@ -174,10 +198,20 @@ const UserPage: React.FC = () => {
         <p>账号将从列表移除并退出所有登录会话，历史业务和审计记录保留。有本人拥有的材料时，须先指定接收人完成转交。</p>
         {isSuperAdmin ? <Form layout="vertical"><Form.Item label="资源接收人" extra="有资源时必选，包含未分享的个人文档。无资源可留空。"><Select aria-label="资源接收人" allowClear showSearch filterOption={false} value={recipientUserId} options={recipients} onSearch={keyword => void searchRecipients(keyword)} onChange={setRecipientUserId} /></Form.Item></Form> : <p>如账号拥有材料，请由超级管理员完成资源转交后再删除。</p>}
       </Modal>
-      <Modal title="用户信息" open={modalVisible} onCancel={() => setModalVisible(false)} onOk={() => form.submit()}>
+      <Modal title={editingUser ? `编辑账号 · ${editingUser.username}` : '新建用户'} open={modalVisible}
+        onCancel={() => setModalVisible(false)} onOk={() => form.submit()} confirmLoading={saving}
+        okText={renaming ? '确认修改登录名' : '保存'} cancelText="取消" forceRender>
         <Form form={form} onFinish={handleSubmit}>
           <Form.Item name="id" hidden><Input /></Form.Item>
-          <Form.Item name="username" label="用户名" rules={[{ required: true }]}><Input /></Form.Item>
+          <Form.Item name="username" label="用户名" rules={editingUser && !canRename ? [] : [
+            { required: true, whitespace: true, message: '请输入登录用户名' },
+            { pattern: /^[a-zA-Z0-9._-]{3,64}$/, transform: value => value?.trim(), message: '请输入 3 至 64 位英文字母、数字、点、下划线或短横线' },
+          ]} extra={editingUser && !canRename
+            ? '仅超级管理员可修改其他普通用户的登录名。'
+            : '登录名会自动转为小写。'}>
+            <Input disabled={Boolean(editingUser && !canRename)} autoComplete="off" />
+          </Form.Item>
+          {renaming && <p role="status">保存后，该用户在所有设备上都需要用新登录名和原密码重新登录。员工关联、权限和业务记录保持不变。</p>}
           {!editingUser && (
             <Form.Item name="password" label="密码" rules={[{ required: true }]}><Input.Password />
             </Form.Item>
@@ -194,7 +228,7 @@ const UserPage: React.FC = () => {
             </Form.Item>
           ) : (
             <Form.Item label="关联员工" extra="创建账号后可关联一名在职员工，按组织-部门-员工逐级选择。">
-              <EmployeeTreeSelect value={selectedEmployee?.id} onChange={setSelectedEmployee} />
+              {modalVisible && <EmployeeTreeSelect value={selectedEmployee?.id} onChange={setSelectedEmployee} />}
             </Form.Item>
           )}
         </Form>

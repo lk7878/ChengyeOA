@@ -211,32 +211,67 @@ export default class UserController extends Controller {
       'user.update',
       id,
     );
-    await assertAccountLifecycleMutable(ctx.prisma, id, this.authorizationContext().isSystemSuperAdmin);
-    if (id === this.authorizationContext().userId && ctx.request.body?.status === 'DISABLED') ctx.throw(409, '不能禁用当前登录账号');
-    const body = ctx.request.body as Record<string, unknown>;
-    if (Object.prototype.hasOwnProperty.call(body, 'employeeId')) {
-      ctx.throw(400, 'ACCOUNT_BINDING_REQUIRES_DEDICATED_ENDPOINT');
-    }
-    const { status } = body;
-    const user = await ctx.prisma.user.findUnique({
-      where: { id },
-    });
-    if (!user || user.status === 'DELETED') {
-      ctx.throw(404, '用户不存在');
-    }
-
-    const updateData: Prisma.UserUncheckedUpdateInput = {};
-    if (status !== undefined && status !== 'ENABLED' && status !== 'DISABLED') ctx.throw(400, 'VALIDATION_FAILED');
-    if (typeof status === 'string') updateData.status = status;
-
-    const updated = await ctx.prisma.user.update({
-      where: { id, status: { not: 'DELETED' } },
-      data: updateData,
-      select: {
-        ...SAFE_USER_SELECT,
-        employee: { include: EMPLOYEE_PRIMARY_ASSIGNMENT_INCLUDE },
-      },
-    });
+    const actor = this.authorizationContext();
+    const body = ctx.request.body;
+    const updated = await ctx.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "id" FROM "user" WHERE "id" = ${id} FOR UPDATE`;
+      await assertAccountLifecycleMutable(tx, id, actor.isSystemSuperAdmin);
+      const user = await tx.user.findUnique({
+        where: { id }, select: { username: true, status: true },
+      });
+      if (!user || user.status === 'DELETED') throw new MasterDataError('USER_NOT_FOUND', 404);
+      if (body && Object.hasOwn(body, 'employeeId')) {
+        throw new MasterDataError('ACCOUNT_BINDING_REQUIRES_DEDICATED_ENDPOINT', 400);
+      }
+      assertAuthorizationExactKeys(body, ['username', 'expectedUsername', 'status']);
+      const { status, username, expectedUsername } = body;
+      if (status !== undefined && status !== 'ENABLED' && status !== 'DISABLED') authorizationInputError();
+      if (id === actor.userId && status === 'DISABLED') throw new MasterDataError('不能禁用当前登录账号', 409);
+      if (username !== undefined && typeof username !== 'string') throw new SecurityError('USERNAME_INVALID');
+      if (expectedUsername !== undefined && expectedUsername !== user.username) {
+        throw new MasterDataError('VERSION_CONFLICT', 409);
+      }
+      const next = typeof username === 'string' ? normalizeUsername(username) : user.username;
+      const rename = next !== user.username;
+      if (rename) {
+        if (!actor.isSystemSuperAdmin) throw new MasterDataError('仅超级管理员可修改登录用户名', 403);
+        if (id === actor.userId || user.username === 'admin' || next === 'admin') {
+          throw new MasterDataError('不能修改本人或内置管理员的登录名', 409);
+        }
+        await assertNonAdministratorUserMutable(tx, id);
+        validateUsername(next);
+        await releaseDeletedUsername(tx, next, { userId: actor.userId, ip: ctx.ip, reason: 'RENAME_USER' });
+      }
+      const result = await tx.user.update({
+        where: { id },
+        data: {
+          ...(typeof status === 'string' ? { status } : {}),
+          ...(rename ? { username: next, credentialVersion: { increment: 1 } } : {}),
+        },
+        select: {
+          ...SAFE_USER_SELECT,
+          employee: { include: EMPLOYEE_PRIMARY_ASSIGNMENT_INCLUDE },
+        },
+      });
+      if (rename) {
+        const now = new Date();
+        await tx.authSession.updateMany({
+          where: { userId: id, revokedAt: null },
+          data: { revokedAt: now, revokedReason: 'USERNAME_CHANGED' },
+        });
+        await tx.authChallenge.updateMany({
+          where: { userId: id, consumedAt: null, expiresAt: { gt: now } },
+          data: { consumedAt: now },
+        });
+        await writeAuditLog(tx, {
+          userId: actor.userId, action: 'RENAME_USER', targetType: 'USER', targetId: id,
+          oldValues: JSON.stringify({ username: user.username, status: user.status }),
+          newValues: JSON.stringify({ username: result.username, status: result.status }),
+          ip: ctx.ip,
+        });
+      }
+      return result;
+    }).catch(error => rethrowKnownUniqueConflict(error, ['username'], '用户名已存在'));
 
     ctx.body = {
       code: 200,

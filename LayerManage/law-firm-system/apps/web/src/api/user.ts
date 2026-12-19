@@ -15,7 +15,7 @@ export const userApi = {
     request.post<ApiResponse<User>>('/v1/users', data),
 
   // 更新用户
-  update: (id: string, data: Partial<User>) =>
+  update: (id: string, data: Partial<Pick<User, 'username' | 'status'>> & { expectedUsername?: string }) =>
     request.put<ApiResponse<User>>(`/v1/users/${id}`, data),
 
   // 重置用户密码（仅管理员）
