@@ -199,3 +199,99 @@ test('手动输入匹配的分所编码后才可用本次预览凭证重置', as
     }),
   );
 });
+
+test('版本管理先预览，跳过冲突分所，确认时带上差异摘要', async () => {
+  await openOffice('LIVE');
+  const release = {
+    version: 3,
+    title: '标准版本',
+    changes: ['新增字段'],
+    manifest: { features: [], payroll: true },
+  };
+  vi.mocked(request.get).mockResolvedValueOnce({
+    data: {
+      draft: {
+        version: 4,
+        digest: 'draft',
+        pending: true,
+        changes: ['增加事项'],
+        warnings: [],
+        catalog: { features: [] },
+      },
+      releases: [release],
+    },
+  });
+  fireEvent.click(screen.getByText('模板版本管理'));
+  await screen.findByText('空白工资表与计算公式');
+  fireEvent.click(screen.getByText('空白工资表与计算公式'));
+  expect(request.post).not.toHaveBeenCalled();
+  vi.mocked(request.post).mockResolvedValueOnce({
+    data: [
+      { id: 'test', changes: ['增加事项'], blockers: [], digest: 'checked' },
+      { id: 'blocked', changes: [], blockers: ['同名字段，请核对'] },
+    ],
+  });
+  fireEvent.click(screen.getByText('预览差异（1）'));
+  await screen.findByText('同名字段，请核对');
+  fireEvent.click(screen.getByText('应用到所选分所（1）'));
+  vi.mocked(request.post).mockResolvedValueOnce({
+    data: [{ id: 'test', applied: true, changes: [], blockers: [] }],
+  });
+  vi.mocked(request.get).mockResolvedValue({ data: { branches: [], posts: [], modules: [], latest: 2 } });
+  fireEvent.click(await screen.findByRole('button', { name: '确认应用' }));
+  await waitFor(() =>
+    expect(request.post).toHaveBeenLastCalledWith(
+      '/v1/branch-templates/apply',
+      {
+        confirmed: true,
+        keys: [],
+        version: 3,
+        targets: [{ id: 'test', digest: 'checked' }],
+        presets: ['payroll'],
+      },
+      expect.anything(),
+    ),
+  );
+});
+
+test('管理员审核发布时只发送选中项和摘要，不直接升级分所', async () => {
+  await openOffice('LIVE');
+  const catalog = {
+    draft: {
+      version: 3,
+      digest: 'trusted',
+      pending: true,
+      changes: ['变更'],
+      warnings: [],
+      catalog: {
+        features: [
+          {
+            key: 'k',
+            label: '新台账',
+            table: '新台账',
+            fields: [{ name: '份数', type: 'NUMBER', options: {} }],
+          },
+        ],
+      },
+    },
+    releases: [{ version: 2, title: '基础模板', changes: [] }],
+  };
+  vi.mocked(request.get)
+    .mockResolvedValueOnce({ data: catalog })
+    .mockResolvedValueOnce({ data: catalog })
+    .mockResolvedValue({ data: { branches: [], posts: [], modules: [], latest: 2 } });
+  fireEvent.click(screen.getByText('模板版本管理'));
+  fireEvent.click(await screen.findByText('待审核草稿 · 第 3 版'));
+  fireEvent.click(await screen.findByText('新台账'));
+  fireEvent.click(screen.getByText('审核并发布第 3 版'));
+  expect(request.post).not.toHaveBeenCalled();
+  vi.mocked(request.post).mockResolvedValueOnce({ data: { version: 3 } });
+  fireEvent.click(await screen.findByRole('button', { name: '确认发布' }));
+  await waitFor(() =>
+    expect(request.post).toHaveBeenCalledWith(
+      '/v1/branch-templates/publish',
+      expect.objectContaining({ confirmed: true, digest: 'trusted', keys: ['k'] }),
+    ),
+  );
+  expect(request.post).toHaveBeenCalledTimes(1);
+});

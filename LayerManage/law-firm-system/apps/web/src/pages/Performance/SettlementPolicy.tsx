@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Button, Form, Input, Select, Space, Switch } from 'antd';
+import { Alert, Button, Checkbox, Form, Input, Select, Space, Switch } from 'antd';
 import Modal from '@/components/DraggableModal';
 import { post } from '@/features/workspaces/api';
 import { payError, payUrl, type Policy, type PayView, type RoutingConfig } from './case-pay-types';
@@ -50,6 +50,7 @@ function PolicyForm({ view, scope, policy, saved }: {
 }) {
   const [form] = Form.useForm();
   const configuration = policy?.configuration;
+  const preset=!policy&&view.branchPreset?.scopes.includes(scope)?view.branchPreset:undefined;
   const [advanced, setAdvanced] = useState(configuration?.advanced ?? !!policy);
   const deductionCodes = Form.useWatch('deductionCodes', form) ?? configuration?.deductionCodes ?? [];
   const isFirm = scope === 'personal';
@@ -70,6 +71,7 @@ function PolicyForm({ view, scope, policy, saved }: {
         await post(payUrl + '/policy', {
           basis: 'received', version: policy?.version ?? 0, mode: teamId ? 'team' : 'personal', teamId, employeeId,
           memberDefaultsOnly: !isFirm,
+          ...(preset && values.useBranchPreset ? { branchTemplateVersion:preset.version } : {}),
           configuration: isFirm ? {
             distributionRate: values.distributionRate, deductionCodes: values.deductionCodes,
             minimumRate: values.minimumRate, maximumRate: values.maximumRate,
@@ -86,6 +88,9 @@ function PolicyForm({ view, scope, policy, saved }: {
     }}>
       {error && <Alert type="error" title={error} />}
       <p>{isFirm ? '律所基础规则用于专项审核及适用范围。' : '选中预设成员后，新建结算自动带入比例。本案可分配比例在结算单填写。'}</p>
+      {preset && <Form.Item name="useBranchPreset" valuePropName="checked" extra={'计算字段 · '+['基数',...preset.fields].join('、')}>
+        <Checkbox>采用分所第 {preset.version} 版公式 · {preset.formula}</Checkbox>
+      </Form.Item>}
       {isFirm && <Form.Item name="distributionRate" label="律所可分配参考比例（%）" extra="本案比例偏离时触发专项审核。">
         <Input inputMode="decimal" />
       </Form.Item>}

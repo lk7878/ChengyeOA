@@ -1,3 +1,5 @@
+import request from '@/api/request';
+import type { ApiResponse } from '@/types';
 import { ImportHrBonuses, HrBonusDetails } from './HrBonusPayroll';
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Form, Input, Space, Spin, Tag, Upload, message } from 'antd';
@@ -28,6 +30,14 @@ export default function PayrollPanel() {
   const canCreate = useAuthStore(
     (s) => (s.hasPermission('payroll.create') || s.hasPermission('performance.create')) && s.hasPermission('approval.apply'),
   );
+  const mayUseTemplate=useAuthStore(s=>s.hasPermission('payroll.create'));
+  const [template,setTemplate]=useState(false);
+  useEffect(()=>{
+    let active=true;
+    if(mayUseTemplate)void request.get<ApiResponse<{available:boolean}>>('/v1/branch-templates/payroll',{suppressGlobalError:true})
+      .then(r=>{if(active)setTemplate(r.data.available);}).catch(()=>{if(active)setTemplate(false);});
+    return ()=>{active=false;};
+  },[mayUseTemplate]);
   const canUpdate = useAuthStore(
     (s) => (s.hasPermission('payroll.update') || s.hasPermission('performance.update')) && s.hasPermission('approval.apply'),
   );
@@ -192,6 +202,12 @@ export default function PayrollPanel() {
             导入工资表
           </Button>
         )}
+        {canCreate && mayUseTemplate && template && <Button onClick={async()=>{
+          try {
+            const r=await request.get<ApiResponse<{base64:string}>>('/v1/branch-templates/payroll?download=1');
+            downloadBlob(new Blob([decodeAttachment(r.data.base64)]),'工资表模板.xlsx');
+          } catch { /* handled by request */ }
+        }}>下载分所工资模板</Button>}
         <Link to="/approvals">前往审批管理</Link>
       </Space>
       {error && <Alert type="error" title={error} />}

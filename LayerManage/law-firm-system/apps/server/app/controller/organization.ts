@@ -1,3 +1,5 @@
+import { BranchVersions } from '../application/branches/versions';
+import { branchPayrollTemplate } from '../application/branches/payroll-template';
 import { BranchService } from '../application/branches/service';
 import { BranchReports } from '../application/branches/reports';
 import { Controller } from 'egg';
@@ -18,6 +20,16 @@ import {
 } from '../domain/master-data/master-data-validation';
 
 export default class OrganizationController extends Controller {
+  private versions(){return new BranchVersions(this.ctx.prisma,this.ctx.state.authorization);}
+  async templateCatalog(){this.respond(await this.versions().catalog());}
+  async templatePublish(){this.respond(await this.versions().publish(this.ctx.request.body));}
+  async templatePreview(){this.respond(await this.versions().batch(this.ctx.request.body,false));}
+  async templateApply(){this.respond(await this.versions().batch(this.ctx.request.body,true));}
+  async payrollTemplate(){
+    const result=await branchPayrollTemplate(this.ctx.prisma,this.ctx.state.authorization,this.ctx.query.download==='1');
+    if(typeof result==='boolean'){this.respond({available:result});return;}
+    this.respond({base64:result.toString('base64')});
+  }
   private branches(){return new BranchService(this.ctx.prisma,this.ctx.state.authorization);}
   private reports(){return new BranchReports(this.ctx.prisma,this.ctx.state.authorization);}
   async branchList(){this.respond(await this.branches().list());}

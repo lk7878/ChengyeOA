@@ -1,3 +1,6 @@
+import Modal from '@/components/DraggableModal';
+import Table from '@/components/ResizableTable';
+import { BranchTemplates } from './BranchTemplates';
 import { useEffect, useState } from 'react';
 import {
   Alert,
@@ -8,12 +11,10 @@ import {
   Form,
   InputNumber,
   Input,
-  Modal,
   Popconfirm,
   Row,
   Select,
   Space,
-  Table,
   Tag,
   Typography,
   message,
@@ -27,7 +28,7 @@ import { useAuthStore } from '@/stores/authStore';
 const api = '/v1/branches';
 type Option = { id: string; label: string; lawyer?: boolean; smart?: boolean };
 type Info = {
-  branches: { id: string; name: string; configured: boolean; template: number }[];
+  branches: { id: string; name: string; configured: boolean; edition?: number; template: number }[];
   posts: { key: string; department: string; name: string }[];
   modules: string[];
   latest: number;
@@ -40,6 +41,14 @@ type Preview = {
   id: string;
   revision: number;
   template: number;
+  edition?: number;
+  structure?: {
+    rollout?: {
+      defaults?: { threshold?: number; monthlyLimit?: number; personalLimit?: number };
+      performance?: { formula: string; fields: string[] };
+      payroll?: boolean;
+    };
+  };
   blocked: boolean;
   settings: { members?: Record<string, string[]> };
   warnings: string[];
@@ -165,7 +174,7 @@ function Maintenance({
               ? '待升级至第 ' + plan.latest + ' 版'
               : plan.blockers.length
                 ? '请先核对配置'
-                : '已是最新版本，无需升级'
+                : '标准结构已齐全，其他版本请在模板版本管理中查看'
           }
           description={
             <>
@@ -247,6 +256,7 @@ export function BranchPage() {
     [preview, set] = useState<Preview>(),
     [busy, spin] = useState(false);
   const [form] = Form.useForm();
+  const [versions, showVersions] = useState(false);
   const [numbering, showNumbers] = useState(false);
   const [tick, refresh] = useState(0);
   useEffect(() => {
@@ -262,7 +272,6 @@ export function BranchPage() {
   }, [tick]);
   useEffect(() => {
     let ok = true;
-    set(undefined);
     if (id)
       get<Preview>('/' + id + '/preview')
         .then((p) => {
@@ -302,7 +311,10 @@ export function BranchPage() {
           style={{ minWidth: 270 }}
           disabled={busy}
           value={id || undefined}
-          onChange={choose}
+          onChange={(next) => {
+            set(undefined);
+            choose(next);
+          }}
           options={info?.branches.map((o) => ({
             value: o.id,
             label: o.name + ' · ' + (o.configured ? '已配置' : o.template ? '待配置' : '未初始化'),
@@ -311,6 +323,17 @@ export function BranchPage() {
         <Button disabled={busy} onClick={() => refresh((v) => v + 1)}>
           刷新配置
         </Button>
+        <Button type="primary" disabled={!info || busy} onClick={() => showVersions(true)}>
+          模板版本管理
+        </Button>
+        {versions && info && (
+          <BranchTemplates
+            offices={info.branches}
+            current={id}
+            close={() => showVersions(false)}
+            refresh={() => refresh((v) => v + 1)}
+          />
+        )}
         <Button onClick={() => showNumbers(true)}>案件编号规则</Button>
         {numbering && (
           <CaseNumbering
@@ -324,7 +347,21 @@ export function BranchPage() {
         <Link to="/analytics/branches">分所月报</Link>
       </Space>
       {info && preview && preview.id === id && (
-        <Card style={{ marginTop: 16 }} title={'模板版本 ' + preview.template + ' / ' + info.latest}>
+        <Card
+          style={{ marginTop: 16 }}
+          title={
+            preview.template ? '当前模板 · 第 ' + (preview.edition ?? preview.template) + ' 版' : '尚未初始化'
+          }
+        >
+          {preview.structure?.rollout?.performance && (
+            <Alert
+              showIcon
+              type="info"
+              message={'本所绩效参考公式 · ' + preview.structure.rollout.performance.formula}
+              description="实际结算以已保存的案件绩效规则为准。"
+            />
+          )}
+          {preview.structure?.rollout?.payroll && <Tag color="blue">财务可下载分所工资模板</Tag>}
           {preview.mode && (
             <Maintenance
               key={id + '-' + preview.revision}
@@ -344,12 +381,13 @@ export function BranchPage() {
               </Tag>
             ))}
           </p>
+          <p>如需选择已发布版本或批量升级，请进入「模板版本管理」。下方操作仅维护基础模板。</p>
           {preview.pending.length > 0 ? (
             <>
               <p>仅补充以下模板内容，已有同名部门与岗位核对后复用。不会复制总所员工、权限名单或业务数据。</p>
               {preview.pending.map((t) => (
                 <p key={t.version}>
-                  第 {t.version} 版　{t.title}
+                  第 {t.version} 版 · {t.title}
                 </p>
               ))}
               <p>{info.modules.join('、')}</p>
@@ -391,6 +429,32 @@ export function BranchPage() {
                   );
                 })}
               </Row>
+              {preview.structure?.rollout?.defaults && (
+                <Alert
+                  showIcon
+                  type="info"
+                  message="分所模板建议值"
+                  description={
+                    <Space wrap>
+                      {Object.entries(preview.structure.rollout.defaults).map(([k, v]) => (
+                        <Tag key={k}>
+                          {
+                            {
+                              threshold: '总所复核起点',
+                              monthlyLimit: '分所月预算',
+                              personalLimit: '个人月预算',
+                            }[k]
+                          }{' '}
+                          {v} 元
+                        </Tag>
+                      ))}
+                      <Button onClick={() => form.setFieldsValue(preview.structure?.rollout?.defaults ?? {})}>
+                        填入建议值，保存后生效
+                      </Button>
+                    </Space>
+                  }
+                />
+              )}
               <Typography.Title level={4}>申领与报销</Typography.Title>
               <p>领用由行政主管审核。报销增加主任复核，达到下方金额后再交总所。留空可关闭总所复核。</p>
               <Row gutter={16}>
@@ -453,7 +517,10 @@ export function BranchPage() {
                 name="confirmed"
                 valuePropName="checked"
                 rules={[
-                  { validator: (_, v) => (v ? Promise.resolve() : Promise.reject(new Error('请核对授权范围'))) },
+                  {
+                    validator: (_, v) =>
+                      v ? Promise.resolve() : Promise.reject(new Error('请核对授权范围')),
+                  },
                 ]}
               >
                 <Checkbox>已核对岗位分工、现有权限、审批人及知识库范围</Checkbox>
@@ -501,7 +568,6 @@ export function BranchReport() {
   }, [admin]);
   useEffect(() => {
     let ok = true;
-    set([]);
     if (month)
       get<Report[]>('/report?month=' + month)
         .then((r) => {

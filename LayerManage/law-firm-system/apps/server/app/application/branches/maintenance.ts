@@ -351,7 +351,7 @@ export async function retire(tx: Tx, actor: string, backup: Awaited<ReturnType<t
     data: {
       revokedAt: new Date(),
       revokedByUserId: actor,
-      revokeReason: '试运行重新初始化',
+      revokeReason: '分所试运行重新初始化，撤销原岗位授权',
       version: { increment: 1 },
     },
   });

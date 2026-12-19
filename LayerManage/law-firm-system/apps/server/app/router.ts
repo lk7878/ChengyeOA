@@ -331,6 +331,11 @@ export default (app: Application) => {
   // 组织架构模块
   router.get('/api/v1/organizations/options', requirePermission('organization.read'), controller.organization.options);
   router.get('/api/v1/organizations/manager-options', requireOrganizationSuperAdmin, requirePermission('organization.read'), controller.organization.managerOptions);
+  router.get('/api/v1/branch-templates', requireOrganizationSuperAdmin, requirePermission('organization.read'), controller.organization.templateCatalog);
+  router.post('/api/v1/branch-templates/publish', requireOrganizationSuperAdmin, requirePermission('organization.create'), controller.organization.templatePublish);
+  router.post('/api/v1/branch-templates/preview', requireOrganizationSuperAdmin, requirePermission('organization.create'), controller.organization.templatePreview);
+  router.post('/api/v1/branch-templates/apply', requireOrganizationSuperAdmin, requirePermission('organization.create'), controller.organization.templateApply);
+  router.get('/api/v1/branch-templates/payroll', requirePermission('payroll.create'), controller.organization.payrollTemplate);
   router.get('/api/v1/branches', requireOrganizationSuperAdmin, controller.organization.branchList);
   router.get('/api/v1/branches/:id/preview', requireOrganizationSuperAdmin, controller.organization.branchPreview);
   router.post('/api/v1/branches/:id/install', requireOrganizationSuperAdmin, requirePermission('organization.create'), controller.organization.branchInstall);

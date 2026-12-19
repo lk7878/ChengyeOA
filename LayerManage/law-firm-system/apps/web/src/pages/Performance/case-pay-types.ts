@@ -112,6 +112,7 @@ export type RoutingConfig = Pick<Policy, 'scopeId' | 'financeIds' | 'directorId'
   'routingVersion' | 'exceptionReviewerId'>;
 export type RoutingStatus = { scopeId: string; message: string | null };
 export type PayView = {
+  branchPreset?: { version:number;formula:string;fields:string[];scopes:string[] };
   person: Person | null;
   leads: string[];
   memberTeams?: string[];

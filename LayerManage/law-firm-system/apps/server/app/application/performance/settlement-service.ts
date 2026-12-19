@@ -1,3 +1,5 @@
+import { primaryOffice } from '../branches/scope';
+import type { Structure } from '../branches/template';
 import { lockCaseReceiptLedger, readCaseReceiptTotals } from '../finance/case-net-receipts';
 import { requireCurrentSettlementReceipts, settlementReceiptIsCurrent } from './settlement-receipt-basis';
 import { handlingLawyers } from '../case/handling-lawyer';
@@ -145,6 +147,24 @@ export class SettlementService {
       firmRouting, firmRoutingVersion, person, employeeId };
   }
 
+  private async branchPreset(tx: Tx, employeeId: string | undefined, leads: string[], personal: boolean) {
+    if (!employeeId || !(leads.length || personal)) return;
+    const office = await primaryOffice(tx, employeeId);
+    if (!office || office.isHeadquarters) return;
+    const profile = await tx.branchProfile.findUnique({where:{organizationId:office.id}});
+    const release = (profile?.structure as unknown as Structure)?.rollout;
+    if (!release?.performance) return;
+    const teams = await tx.professionalTeam.findMany({
+      where: { id: { in: leads }, ...activeTeam }, select: { id: true, homeOrganizationId: true },
+    });
+    const departments = await tx.organization.findMany({where:{id:{in:teams.map(t=>t.homeOrganizationId)},status:'ENABLED'},
+      select:{id:true,path:true}});
+    const local = teams.filter(t=>departments.some(d=>d.id===t.homeOrganizationId&&d.path.split('/').includes(office.id)));
+    return {...release.performance, version: release.version, scopes:[
+      ...local.map(t=>t.id), ...(personal?[personalScope(employeeId)]:[]),
+    ]};
+  }
+
   async view(period: string) {
     payPeriod(period);
     const r = await this.rights();
@@ -155,7 +175,13 @@ export class SettlementService {
         payroll: { select: { workflow: { select: { status: true } }, instance: { select: { status: true } } } },
         case: { select: { lawyerId: true } },
         shares: { where: { ...r.share, canEdit: true }, select: { userId: true } },
-        adjustments: { orderBy: { createdAt: 'desc' } },
+        adjustments: {
+          orderBy: { createdAt: 'desc' },
+          select: {
+            id: true, settlementId: true, period: true, changes: true, reason: true, status: true, version: true,
+            createdBy: true, reviewerId: true, netAmount: true, payrollId: true, createdAt: true, updatedAt: true,
+          },
+        },
       },
       orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
     });
@@ -271,7 +297,7 @@ export class SettlementService {
         adjustments: adjustments.filter(adjustment => r.admin || r.finance.includes(row.policyId) ||
           adjustment.reviewerId === this.actor.userId || this.managesRow(r, row) ||
           (row.teamId !== null && r.memberTeams.includes(row.teamId) && matter.lawyerId === r.employeeId))
-          .map(({ reviewerId, directorId: _directorId, createdBy, financeCheckedBy: _checkedBy, ...adjustment }) => ({
+          .map(({ reviewerId, createdBy, ...adjustment }) => ({
             ...adjustment,
             netAmount: adjustment.netAmount.toFixed(2),
             canReview: reviewerId === this.actor.userId,
@@ -288,6 +314,7 @@ export class SettlementService {
       person: r.person || null,
       leads: r.lead,
       memberTeams: r.memberTeams,
+      branchPreset: await this.branchPreset(this.db,r.employeeId,r.lead,r.canPersonal),
       canFirm: r.canFirm,
       canPersonal: r.canPersonal,
       directory,
@@ -576,8 +603,12 @@ export class SettlementService {
       const old = await tx.casePayPolicy.findUnique({ where: { scopeId } });
       check((old?.version ?? 0) === b.version, '规则已更新，请刷新', 409);
       const terms = policyTerms(b.configuration ?? {}, scopeId === FIRM_POLICY);
-      const fields = membersOnly ? policyFields(old?.fields ?? []) : structured && !b.advanced ? [] : policyFields(b.fields);
-      const formula = membersOnly ? old?.formula ?? '基数' : structured && !b.advanced
+      const preset=b.branchTemplateVersion===undefined?undefined:
+        await this.branchPreset(tx,r.employeeId,r.lead,r.canPersonal);
+      if(b.branchTemplateVersion!==undefined)check(membersOnly&&!old&&preset?.version===b.branchTemplateVersion&&
+        preset?.scopes.includes(scopeId),'分所模板已变化或当前范围不适用，请重新核对',409);
+      const fields = membersOnly ? policyFields(old?.fields ?? preset?.fields ?? []) : structured && !b.advanced ? [] : policyFields(b.fields);
+      const formula = membersOnly ? old?.formula ?? preset?.formula ?? '基数' : structured && !b.advanced
         ? terms.distributionRate === null ? '基数' : '基数 * ' + terms.distributionRate + ' / 100'
         : text(b.formula, 250);
       calculate(formula, Object.fromEntries(['基数', ...fields].map(f => [f, new D(1)])), true);
@@ -609,7 +640,7 @@ export class SettlementService {
       }
       const routing = changeRouting ? await this.routingValues(tx, b, scopeId) : undefined;
       const configuration = membersOnly
-        ? old ? undefined : { ...policyTerms({}, false), advanced: false }
+        ? old ? undefined : { ...policyTerms({}, false), advanced: !!preset }
         : structured ? { ...terms, advanced: b.advanced === true } : undefined;
       const data = { basis: 'received', formula, fields, memberRules, configuration };
       await tx.casePayPolicy.upsert({

@@ -3498,3 +3498,15 @@ model BranchStatement {
   @@id([organizationId,month])
   @@map("branch_statement")
 }
+
+// Immutable reviewed snapshots. Drafts are derived from the current HQ structure.
+model BranchTemplateRelease {
+  version Int @id
+  title String
+  digest String
+  manifest Json
+  changes Json
+  publishedBy String
+  publishedAt DateTime @default(now())
+  @@map("branch_template_release")
+}

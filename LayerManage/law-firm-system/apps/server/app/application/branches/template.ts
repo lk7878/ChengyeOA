@@ -65,6 +65,7 @@ export type Structure = {
   root?: string;
   bases: Record<string, string>;
   expense?: string;
+  rollout?: import('./catalog').Rollout;
 };
 export const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 export const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');

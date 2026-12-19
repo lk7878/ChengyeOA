@@ -1,3 +1,4 @@
+import type { Structure } from '../../app/application/branches/template';
 import { CaseService } from '../../app/application/case/case-service';
 import { CaseRegistrationService } from '../../app/application/case/registration-service';
 import { CaseNumberingService } from '../../app/application/case/case-numbering';
@@ -78,6 +79,7 @@ test('分所开通、分岗、库存、审批、付款、智慧办案月结与�
       name: '律师部',
       type: 'DEPARTMENT',
       parentId: a.id,
+      level: a.level + 1,
       path: a.path + '/' + dept,
       code: key(),
     },
@@ -138,7 +140,7 @@ test('分所开通、分岗、库存、审批、付款、智慧办案月结与�
   assert.equal((await install(a.id, 2, 2)).repeated, true);
   async function setup(id: string, lawyerOrg: string) {
     const p = await svc.preview(id);
-    const { departments, bases } = p.structure as any;
+    const { departments, bases } = p.structure as unknown as Structure;
     assert.equal(departments['律师部'], lawyerOrg || departments['律师部']);
     const lawyer = await user(departments['律师部'], '律师', 'LAWYER'),
       front = await user(departments['行政部'], '前台'),
@@ -456,10 +458,10 @@ test('分所开通、分岗、库存、审批、付款、智慧办案月结与�
   const read = () => svc.preview(trial.id);
   const initial = await read();
   const branchA = await db.branchProfile.findUniqueOrThrow({ where: { organizationId: a.id } });
-  const ts = initial.structure as any;
+  const ts = initial.structure as unknown as Structure;
   const ct = await db.collabTable.findFirstOrThrow({ where: { baseId: T.cases, source: 'CASES' } });
   const data = await db.collabRecord.create({
-    data: { tableId: ts.expense, createdBy: root, updatedBy: root, ownerId: root, values: { note: '测试费用' } },
+    data: { tableId: ts.expense!, createdBy: root, updatedBy: root, ownerId: root, values: { note: '测试费用' } },
   });
   await t.test('检查与增量更新保留自定义列、业务记录和人员，重复执行无变化', async () => {
     const clean = await svc.updates(trial.id);
@@ -532,9 +534,9 @@ test('分所开通、分岗、库存、审批、付款、智慧办案月结与�
     const fresh = await read();
     assert.equal(fresh.people.length, initial.people.length);
     assert.deepEqual(fresh.settings, {});
-    assert.notEqual((fresh.structure as any).bases.INVENTORY_ITEMS, T.base);
+    assert.notEqual((fresh.structure as unknown as Structure).bases.INVENTORY_ITEMS, T.base);
     assert.equal(
-      await db.inventoryItem.count({ where: { baseId: (fresh.structure as any).bases.INVENTORY_ITEMS } }),
+      await db.inventoryItem.count({ where: { baseId: (fresh.structure as unknown as Structure).bases.INVENTORY_ITEMS } }),
       0,
     );
     assert.equal((await db.collabRecord.findUniqueOrThrow({ where: { id: data.id } })).archived, true);
