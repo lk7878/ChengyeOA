@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { caseReceiptRollup } from './case-net-receipts';
+import { caseCollectionTarget, caseReceiptRollup } from './case-net-receipts';
 
 export type CaseFinanceProgress = {
   collectionTarget: string;
@@ -31,7 +31,7 @@ export async function caseFinancePage(
   const [page] = await tx.$queryRaw<{ total: number; items: Row[] }[]>`
     WITH totals AS (
       SELECT t.id, t."caseId", c."caseNo", t."customerName", t."createdAt", k."contractNo", t.amount,
-        GREATEST(0, COALESCE(NULLIF(k.amount, 0), t.amount) - COALESCE(discounts.waived, 0)) AS collection_target,
+        fees.target AS collection_target,
         ledger.gross, ledger.net,
         COALESCE(invoices.issued, receipts.issued, 0) AS issued,
         COALESCE(receipts.pending, false) AS pending_receipt,
@@ -45,11 +45,7 @@ export async function caseFinancePage(
       JOIN "case" c ON c.id = t."caseId"
       LEFT JOIN contract k ON k.id = c."contractId"
       CROSS JOIN LATERAL (${caseReceiptRollup(Prisma.sql`c.id`, Prisma.sql`c."contractId"`)}) ledger
-      LEFT JOIN LATERAL (
-        SELECT sum(r.amount) AS waived
-        FROM refund_request r
-        WHERE r."contractId" = k.id AND r.type = 'WAIVER' AND r.status = 'EXECUTED'
-      ) discounts ON true
+      CROSS JOIN LATERAL (${caseCollectionTarget(Prisma.sql`k.id`, Prisma.sql`k.amount`, Prisma.sql`t.amount`)}) fees
       LEFT JOIN LATERAL (
         SELECT bool_or(p.status = 'PENDING') AS pending,
           sum(p.amount) FILTER (WHERE p.status IN ('CONFIRMED', 'REFUNDED')

@@ -18,6 +18,17 @@ export const paymentRefunds = Prisma.sql`
   WHERE f."paymentId"=p.id AND f.type='REFUND' AND f.status='EXECUTED'
     AND NOT EXISTS (SELECT 1 FROM refund_allocation a WHERE a."refundId"=f.id)`;
 
+// Both finance tasks and reminders use the agreed fee less executed waivers.
+// Refunds affect net performance income, not the amount already collected.
+export function caseCollectionTarget(contractId: Prisma.Sql, contractAmount: Prisma.Sql, fallback: Prisma.Sql) {
+  return Prisma.sql`
+    SELECT GREATEST(0, COALESCE(NULLIF(${contractAmount}, 0), ${fallback}, 0) - waived) AS target, waived
+    FROM (
+      SELECT COALESCE(sum(r.amount), 0) AS waived FROM refund_request r
+      WHERE r."contractId" = ${contractId} AND r.type = 'WAIVER' AND r.status = 'EXECUTED'
+    ) discounts`;
+}
+
 export function caseReceiptRollup(caseId: Prisma.Sql, contractId: Prisma.Sql) {
   return Prisma.sql`
     SELECT COALESCE(sum(p.amount),0) AS gross, COALESCE(sum(r.refunded),0) AS refunded,

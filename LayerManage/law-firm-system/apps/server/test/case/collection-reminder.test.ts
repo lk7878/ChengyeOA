@@ -61,11 +61,11 @@ test('签约满七日首次提示主办律师，重试、并发和查看通知�
   assert.equal(await db.notification.count(),4);
 });
 
-test('按累计确认到账口径，待确认不算到账，任务或合同到账后停止，退款不重新触发', async()=>{
+test('按累计确认到账口径，待确认不算到账，任务或合同足额到账后停止，退款不重新触发', async()=>{
   await fixture(); await fixture('B','常规代理','PROCESSING');
   await db.contract.create({data:{id:'k',contractNo:'K',contractType:'FORMAL',signDate:start,title:'测试',customerId:'customer',createdBy:'creator'}});
   await db.case.update({where:{id:'B'},data:{contractId:'k'}});
-  const payment={customerId:'customer',createdBy:'creator',amount:'0.01'};
+  const payment={customerId:'customer',createdBy:'creator',amount:'4000.00'};
   await db.payment.create({data:{...payment,paymentNo:'a',financeTaskId:'fA',status:'PENDING'}});
   await db.payment.create({data:{...payment,paymentNo:'b',contractId:'k',status:'CONFIRMED'}});
   assert.equal(await scan(7),1);
@@ -80,6 +80,8 @@ test('按累计确认到账口径，待确认不算到账，任务或合同到�
 
 test('其他代理方式、草稿、已结案、已归档、撤销、已删除、无需收款及停用账户均不通知',async()=>{
   await fixture('risk','半风险代理');
+  await fixture('infinite');
+  await db.case.update({where:{id:'infinite'},data:{intakeData:{feeCollectionMethod:'常规代理',signedDate:'-infinity'}}});
   await fixture('invalid');
   await db.case.update({where:{id:'invalid'},data:{intakeData:{feeCollectionMethod:'常规代理',signedDate:'2026-02-31'}}});
   for (const status of ['PENDING','CLOSED','ARCHIVED']) await fixture(status,'常规代理',status);
@@ -173,4 +175,69 @@ test('一案写入失败不回滚其他案件，下一次仅补发失败案件',
   assert.equal(await scan(7), 0);
   assert.equal(await db.notification.count({ where: { relatedId: 'A' } }), 2);
   assert.equal(await db.notification.count({ where: { relatedId: 'B' } }), 2);
+});
+
+test('同案从未收款到尾款沿用七天间隔，双方各收一次，混合来源足额到账后停发', async () => {
+  await fixture();
+  await grantFinance();
+  await db.contract.create({ data: {
+    id: 'k', contractNo: 'K', contractType: 'FORMAL', signDate: start, title: '测试',
+    customerId: 'customer', createdBy: 'creator', amount: '45000.00',
+  } });
+  await db.case.update({ where: { id: 'A' }, data: { contractId: 'k' } });
+  const payment = { customerId: 'customer', createdBy: 'fin' };
+  await db.payment.create({ data: {
+    ...payment, paymentNo: 'first', contractId: 'k', amount: '10000.00', status: 'PENDING',
+  } });
+  assert.equal(await scan(6), 0);
+  assert.equal(await scan(7), 2);
+  assert.equal(await db.notification.count({ where: { title: '常规代理案件收款提醒' } }), 2);
+  await db.payment.update({ where: { paymentNo: 'first' }, data: { status: 'CONFIRMED' } });
+  await db.payment.create({ data: {
+    ...payment, paymentNo: 'rest', financeTaskId: 'fA', amount: '35000.00', status: 'PENDING',
+  } });
+  assert.equal(await scan(13), 0);
+  assert.equal(await scan(14), 2);
+  assert.equal(await scan(14), 0);
+  await db.notification.updateMany({ data: { isRead: true } });
+  assert.equal(await scan(21), 2);
+  for (const n of [14, 21]) {
+    const rows = await db.notification.findMany({ where: { createdAt: day(n) }, orderBy: { userId: 'asc' } });
+    assert.deepEqual(rows.map(r => r.userId), ['fin', 'lead']);
+    assert.equal(rows[0].routeUrl, '/payments?caseFinance=1&task=fA');
+    assert.equal(rows[1].routeUrl, '/cases?base=base&table=table&record=A');
+    for (const row of rows) {
+      assert.equal(row.relatedType, 'CASE_COLLECTION');
+      assert.equal(row.title, '常规代理案件尾款提醒');
+      assert.match(row.content, /部分到账/);
+    }
+  }
+  await db.payment.update({ where: { paymentNo: 'rest' }, data: { status: 'CONFIRMED' } });
+  assert.equal(await scan(28), 0);
+  assert.equal(await scan(70), 0);
+  assert.equal(await db.notification.count(), 6);
+});
+
+test('差一分钱仍催尾款，只有已执行的减免抵扣应收，全额减免后不再催款', async () => {
+  await fixture();
+  await db.contract.create({ data: {
+    id: 'k', contractNo: 'K', contractType: 'FORMAL', signDate: start, title: '测试',
+    customerId: 'customer', createdBy: 'creator', amount: 4000,
+  } });
+  await db.case.update({ where: { id: 'A' }, data: { contractId: 'k' } });
+  await db.payment.create({ data: {
+    customerId: 'customer', createdBy: 'creator', paymentNo: 'part', contractId: 'k',
+    amount: '3999.99', status: 'CONFIRMED',
+  } });
+  await db.refundRequest.create({ data: {
+    requestNo: 'waiver', type: 'WAIVER', contractId: 'k', customerId: 'customer', amount: '0.01',
+    status: 'APPROVED', reason: '合成减免', createdBy: 'creator',
+  } });
+  assert.equal(await scan(7), 1);
+  assert.equal((await db.notification.findFirstOrThrow()).title, '常规代理案件尾款提醒');
+  await db.refundRequest.update({ where: { requestNo: 'waiver' }, data: { status: 'EXECUTED' } });
+  assert.equal(await scan(14), 0);
+  await db.payment.update({ where: { paymentNo: 'part' }, data: { status: 'VOIDED' } });
+  await db.refundRequest.update({ where: { requestNo: 'waiver' }, data: { amount: '4000.00' } });
+  assert.equal(await scan(21), 0);
 });

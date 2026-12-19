@@ -1,14 +1,14 @@
 import { Prisma, PrismaClient } from '@prisma/client';
 import { AuthorizationContextLoader } from '../authorization/authorization-context-loader';
 import { caseFinanceScope } from '../finance/case-finance-scope';
-import { caseReceiptRollup, lockCaseReceiptLedger } from '../finance/case-net-receipts';
+import { caseCollectionTarget, caseReceiptRollup, lockCaseReceiptLedger } from '../finance/case-net-receipts';
 import { CollaborationService } from '../collaboration/collaboration-service';
 import { worksheetContext } from '../collaboration/worksheet-business-grants';
 
 const week = 7 * 24 * 60 * 60 * 1000;
 type DueCase = {
   id: string; lawyerUser: string | null; taskId: string | null; caseNo: string;
-  tableId: string; baseId: string; signedAt: Date;
+  tableId: string; baseId: string; signedAt: Date; partial: boolean;
 };
 
 export function dueCollections(now: Date, caseId?: string) {
@@ -17,7 +17,7 @@ export function dueCollections(now: Date, caseId?: string) {
   // Match the worksheet's signed date (including date-only values in Beijing) and gross receipts.
   return Prisma.sql`
     SELECT c.id, c."caseNo", u.id AS "lawyerUser", ft.id AS "taskId",
-           t.id AS "tableId", t."baseId", dates.signed AS "signedAt"
+           t.id AS "tableId", t."baseId", dates.signed AS "signedAt", ledger.gross > 0 AS partial
     FROM "case" c
     JOIN LATERAL (
       SELECT id, "tableId", status FROM case_registration
@@ -36,12 +36,16 @@ export function dueCollections(now: Date, caseId?: string) {
       WHEN length(d.value)=10 THEN d.value::timestamp AT TIME ZONE 'Asia/Shanghai'
       ELSE d.value::timestamptz END AS signed) dates
     CROSS JOIN LATERAL (${caseReceiptRollup(Prisma.sql`c.id`, Prisma.sql`c."contractId"`)}) ledger
+    CROSS JOIN LATERAL (${caseCollectionTarget(
+      Prisma.sql`k.id`, Prisma.sql`k.amount`, Prisma.sql`COALESCE(ft.amount, c.fee)`,
+    )}) fees
     WHERE ${caseId === undefined ? Prisma.sql`TRUE` : Prisma.sql`c.id=${caseId}`}
       AND c."deletedAt" IS NULL AND c.status IN ('ACCEPTED','PROCESSING')
       AND c."intakeData"->>'feeCollectionMethod'='常规代理'
       AND (c."contractId" IS NULL OR (k."deletedAt" IS NULL AND k.status NOT IN ('VOID','TERMINATED')))
-      AND ft."collectionNotRequiredReason" IS NULL AND ledger.gross=0
-      AND dates.signed<=${cutoff}::timestamptz
+      AND ft."collectionNotRequiredReason" IS NULL
+      AND (ledger.gross < fees.target OR (ledger.gross = 0 AND fees.target = 0 AND fees.waived = 0))
+      AND isfinite(dates.signed) AND dates.signed<=${cutoff}::timestamptz
       AND NOT EXISTS (SELECT 1 FROM notification n
         WHERE n."relatedType"='CASE_COLLECTION' AND n."relatedId"=c.id
           AND n."createdAt">${cutoff}::timestamp)`;
@@ -95,8 +99,10 @@ async function deliverCase(tx: Prisma.TransactionClient, candidate: DueCase, now
       row.tableId !== candidate.tableId || row.baseId !== candidate.baseId) return 0;
   const period = Math.floor((now.getTime() - row.signedAt.getTime()) / week);
   const data = Array.from(routes, ([userId, routeUrl]) => ({
-    userId, type: 'REMINDER', title: '常规代理案件收款提醒',
-    content: '案件 ' + row.caseNo + ' 自签约起累计确认到账仍为 0 元，请及时跟进收款。',
+    userId, type: 'REMINDER', title: row.partial ? '常规代理案件尾款提醒' : '常规代理案件收款提醒',
+    content: '案件 ' + row.caseNo + (row.partial
+      ? ' 已部分到账，仍有尾款未收齐，请及时跟进。'
+      : ' 自签约起累计确认到账仍为 0 元，请及时跟进收款。'),
     relatedType: 'CASE_COLLECTION', relatedId: row.id, createdAt: now, routeUrl,
     deduplicationKey: ['case-collection', row.id, row.signedAt.getTime(), period, userId].join(':'),
   }));
